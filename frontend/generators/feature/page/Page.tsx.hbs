@@ -1,0 +1,12 @@
+import { useTranslation } from 'react-i18next';
+import styles from './{{pascalCase name}}Page.module.scss';
+
+export function {{pascalCase name}}Page() {
+  const { t } = useTranslation('{{kebabCase module}}');
+
+  return (
+    <div className={styles.page}>
+      <h1>{t('{{camelCase name}}.title', { defaultValue: '{{titleCase name}}' })}</h1>
+    </div>
+  );
+}

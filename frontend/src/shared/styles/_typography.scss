@@ -1,0 +1,28 @@
+// Font stacks. Arabic first in the Arabic stack so mixed text keeps Arabic glyph shaping.
+// PLACEHOLDER: swap for the Figma fonts (self-hosted from shared/assets/fonts) when available.
+$font-arabic: 'Noto Sans Arabic', 'Segoe UI', tahoma, sans-serif;
+$font-latin: 'Inter', system-ui, 'Segoe UI', roboto, sans-serif;
+$font-mono: ui-monospace, 'Cascadia Code', consolas, monospace;
+$type-scale: (
+  'xs': 0.75rem,
+  'sm': 0.875rem,
+  'md': 1rem,
+  'lg': 1.125rem,
+  'xl': 1.375rem,
+  '2xl': 1.75rem,
+);
+
+@mixin emit-typography {
+  :root {
+    --font-body: #{$font-latin};
+    --font-mono: #{$font-mono};
+
+    @each $name, $size in $type-scale {
+      --text-#{$name}: #{$size};
+    }
+  }
+
+  :root[lang='ar'] {
+    --font-body: #{$font-arabic};
+  }
+}

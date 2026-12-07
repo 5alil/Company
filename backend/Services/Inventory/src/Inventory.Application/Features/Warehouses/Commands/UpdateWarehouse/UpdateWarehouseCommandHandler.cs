@@ -1,0 +1,33 @@
+using BB.Domain;
+using Inventory.Application.Abstractions;
+using Inventory.Domain.Warehouses;
+
+namespace Inventory.Application.Features.Warehouses.Commands.UpdateWarehouse;
+
+/// <summary>Handles <see cref="UpdateWarehouseCommand"/>.</summary>
+public sealed class UpdateWarehouseCommandHandler(IWarehouseRepository warehouses, IUnitOfWork unitOfWork, IClock clock)
+{
+    public async Task<Result<WarehouseDto>> Handle(UpdateWarehouseCommand command, CancellationToken cancellationToken)
+    {
+        var id = new WarehouseId(command.Id);
+        var warehouse = await warehouses.GetByIdAsync(id, cancellationToken);
+        if (warehouse is null)
+        {
+            return WarehouseErrors.NotFound(id);
+        }
+
+        var updated = warehouse.Update(command.Code, command.Name, command.Location, clock.UtcNow);
+        if (updated.IsFailure)
+        {
+            return Result.Failure<WarehouseDto>([.. updated.Errors]);
+        }
+
+        if (await warehouses.CodeExistsAsync(warehouse.Code, excludeId: id, cancellationToken))
+        {
+            return WarehouseErrors.CodeTaken;
+        }
+
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+        return warehouse.ToDto();
+    }
+}

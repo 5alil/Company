@@ -1,0 +1,33 @@
+# Repository-wide safety net. backend/.gitignore and frontend/.gitignore hold the detailed rules.
+
+# Build output and dependencies (any folder)
+bin/
+obj/
+node_modules/
+dist/
+coverage/
+TestResults/
+
+# IDE / editor
+.vs/
+.idea/
+*.user
+*.suo
+*.swp
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local-only settings and secrets
+*.local
+.env.local
+.env.*.local
+appsettings.*.local.json
+*.pfx
+*.key
+.claude/settings.local.json
+
+# Logs
+*.log

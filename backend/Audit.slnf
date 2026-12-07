@@ -1,0 +1,23 @@
+{
+  "solution": {
+    "path": "Company.sln",
+    "projects": [
+      "BuildingBlocks\\BB.Domain\\BB.Domain.csproj",
+      "BuildingBlocks\\BB.Application\\BB.Application.csproj",
+      "BuildingBlocks\\BB.Infrastructure\\BB.Infrastructure.csproj",
+      "BuildingBlocks\\BB.Messaging\\BB.Messaging.csproj",
+      "BuildingBlocks\\BB.Security\\BB.Security.csproj",
+      "BuildingBlocks\\BB.Observability\\BB.Observability.csproj",
+      "BuildingBlocks\\BB.Web\\BB.Web.csproj",
+      "Platform\\Audit\\src\\Audit.Domain\\Audit.Domain.csproj",
+      "Platform\\Audit\\src\\Audit.Application\\Audit.Application.csproj",
+      "Platform\\Audit\\src\\Audit.Infrastructure\\Audit.Infrastructure.csproj",
+      "Platform\\Audit\\src\\Audit.Api\\Audit.Api.csproj",
+      "Platform\\Audit\\src\\Audit.Contracts\\Audit.Contracts.csproj",
+      "Platform\\Audit\\tests\\Audit.Application.Tests\\Audit.Application.Tests.csproj",
+      "Platform\\Audit\\tests\\Audit.IntegrationTests\\Audit.IntegrationTests.csproj",
+      "Platform\\Audit\\src\\Platform.Audit.Client\\Platform.Audit.Client.csproj",
+      "Platform\\Audit\\tests\\Platform.Audit.Client.Tests\\Platform.Audit.Client.Tests.csproj"
+    ]
+  }
+}

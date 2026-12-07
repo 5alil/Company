@@ -1,0 +1,156 @@
+import { useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import type { CustomerDto } from '@shared/api/generated/sales/model';
+import { isApiError } from '@shared/api/problemDetails';
+import { Can } from '@shared/auth/permissions';
+import { useDebounce } from '@shared/hooks/useDebounce';
+import { Alert, Button, ConfirmDialog, EmptyState, Input, Pagination } from '@shared/ui';
+import { salesPermissions } from '../../permissions';
+import { useCreateCustomerMutation, useDeleteCustomerMutation, useUpdateCustomerMutation } from './api/useCustomerMutations';
+import { useCustomersQuery } from './api/useCustomersQuery';
+import { CustomerFormDialog } from './components/CustomerFormDialog';
+import { CustomersTable } from './components/CustomersTable';
+import type { CustomerFormValues } from './schema';
+import styles from './CustomersPage.module.scss';
+
+const PAGE_SIZE = 10;
+
+type FormState = { mode: 'closed' } | { mode: 'create' } | { mode: 'edit'; customer: CustomerDto };
+
+/** Turns a failed save into per-field messages: 409 → "email taken", 400 → the server's field messages. */
+function toFieldErrors(error: unknown): Partial<Record<keyof CustomerFormValues, string>> | undefined {
+  if (!isApiError(error)) return undefined;
+  if (error.status === 409) return { email: 'customers.validation.emailTaken' };
+  return error.fieldErrors;
+}
+
+/** Customers CRUD: list + search + paging, create/edit in a dialog, delete with confirmation. */
+export function CustomersPage() {
+  const { t } = useTranslation('sales');
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [form, setForm] = useState<FormState>({ mode: 'closed' });
+  const [toDelete, setToDelete] = useState<CustomerDto | null>(null);
+  const debouncedSearch = useDebounce(search.trim(), 300);
+
+  const customersQuery = useCustomersQuery({ search: debouncedSearch || undefined, page, pageSize: PAGE_SIZE });
+  const createMutation = useCreateCustomerMutation();
+  const updateMutation = useUpdateCustomerMutation();
+  const deleteMutation = useDeleteCustomerMutation();
+  const saveMutation = form.mode === 'edit' ? updateMutation : createMutation;
+
+  const openForm = (next: FormState) => {
+    createMutation.reset();
+    updateMutation.reset();
+    setForm(next);
+  };
+
+  const handleSubmit = (values: CustomerFormValues) => {
+    const onSuccess = () => setForm({ mode: 'closed' });
+    if (form.mode === 'edit') updateMutation.mutate({ id: form.customer.id, request: values }, { onSuccess });
+    else createMutation.mutate(values, { onSuccess });
+  };
+
+  const handleDelete = () => {
+    if (!toDelete) return;
+    deleteMutation.mutate(toDelete.id, {
+      onSuccess: () => {
+        setToDelete(null);
+        // Deleting the last row of a page moves back one page.
+        if (customersQuery.data?.items.length === 1 && page > 1) setPage(page - 1);
+      },
+    });
+  };
+
+  // Stable references: the dialog resets / sets errors when these change, not on every render.
+  const editedCustomer = form.mode === 'edit' ? form.customer : undefined;
+  const initialValues = useMemo<CustomerFormValues | undefined>(
+    () => (editedCustomer ? { name: editedCustomer.name, email: editedCustomer.email, phone: editedCustomer.phone } : undefined),
+    [editedCustomer],
+  );
+  const fieldErrors = useMemo(() => toFieldErrors(saveMutation.error), [saveMutation.error]);
+  const hasFieldErrors = fieldErrors && Object.keys(fieldErrors).length > 0;
+  const data = customersQuery.data;
+
+  return (
+    <div className={styles.page}>
+      <header className={styles.header}>
+        <div>
+          <h1>{t('customers.title')}</h1>
+          <p className={styles.subtitle}>{t('customers.subtitle')}</p>
+        </div>
+        <Can permission={salesPermissions.customers.manage}>
+          <Button variant="primary" onClick={() => openForm({ mode: 'create' })}>
+            {t('customers.new')}
+          </Button>
+        </Can>
+      </header>
+
+      <Input
+        type="search"
+        className={styles.search}
+        value={search}
+        placeholder={t('customers.searchPlaceholder')}
+        aria-label={t('customers.searchLabel')}
+        onChange={(event) => {
+          setSearch(event.target.value);
+          setPage(1);
+        }}
+      />
+
+      {customersQuery.isError ? (
+        <Alert
+          tone="danger"
+          title={t('customers.loadFailed')}
+          action={<Button onClick={() => void customersQuery.refetch()}>{t('common:actions.retry')}</Button>}
+        />
+      ) : (
+        <>
+          <CustomersTable
+            customers={data?.items}
+            isLoading={customersQuery.isPending}
+            onEdit={(customer) => openForm({ mode: 'edit', customer })}
+            onDelete={(customer) => {
+              deleteMutation.reset();
+              setToDelete(customer);
+            }}
+            empty={
+              debouncedSearch ? (
+                <EmptyState title={t('customers.noMatches')} />
+              ) : (
+                <EmptyState title={t('customers.emptyTitle')}>{t('customers.emptyBody')}</EmptyState>
+              )
+            }
+          />
+          {data && data.totalCount > 0 && (
+            <Pagination page={data.page} pageSize={data.pageSize} totalCount={data.totalCount} onPageChange={setPage} />
+          )}
+        </>
+      )}
+
+      <CustomerFormDialog
+        open={form.mode !== 'closed'}
+        title={form.mode === 'edit' ? t('customers.editTitle') : t('customers.createTitle')}
+        initialValues={initialValues}
+        isPending={saveMutation.isPending}
+        fieldErrors={fieldErrors}
+        formError={saveMutation.isError && !hasFieldErrors ? <Alert tone="danger" title={t('customers.saveFailed')} /> : undefined}
+        onSubmit={handleSubmit}
+        onClose={() => setForm({ mode: 'closed' })}
+      />
+
+      <ConfirmDialog
+        open={toDelete !== null}
+        title={t('customers.deleteTitle')}
+        tone="danger"
+        confirmLabel={t('customers.delete')}
+        isPending={deleteMutation.isPending}
+        error={deleteMutation.isError ? <Alert tone="danger" title={t('customers.deleteFailed')} /> : undefined}
+        onConfirm={handleDelete}
+        onCancel={() => setToDelete(null)}
+      >
+        <p>{t('customers.deleteBody', { name: toDelete?.name ?? '' })}</p>
+      </ConfirmDialog>
+    </div>
+  );
+}

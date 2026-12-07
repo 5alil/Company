@@ -1,0 +1,10 @@
+using System.ComponentModel;
+
+namespace Sales.Api.Requests;
+
+/// <summary>Body of the create and update customer requests.</summary>
+[Description("Customer data for create and update.")]
+public sealed record CustomerRequest(
+    [property: Description("Full name, 1-200 characters.")] string Name,
+    [property: Description("Email address; stored lower-case, unique across customers.")] string Email,
+    [property: Description("Phone: digits, spaces, '+', '-' and parentheses, 5-30 characters.")] string Phone);

@@ -1,0 +1,41 @@
+{
+  "nav": {
+    "section": "المخازن",
+    "warehouses": "المستودعات"
+  },
+  "warehouses": {
+    "title": "المستودعات",
+    "subtitle": "مستودعات خدمة المخازن، محفوظة في مخطط INVENTORY.",
+    "new": "مستودع جديد",
+    "edit": "تعديل",
+    "delete": "حذف",
+    "searchLabel": "البحث عن المستودعات",
+    "searchPlaceholder": "ابحث بالكود أو الاسم أو الموقع",
+    "actionsColumn": "الإجراءات",
+    "emptyTitle": "لا توجد مستودعات بعد",
+    "emptyBody": "أضف أول مستودع للبدء.",
+    "noMatches": "لا توجد مستودعات مطابقة للبحث.",
+    "loadFailed": "تعذّر تحميل المستودعات.",
+    "fields": {
+      "code": "الكود",
+      "name": "الاسم",
+      "location": "الموقع"
+    },
+    "codeHint": "مثال: WH-CAI-01. حروف إنجليزية وأرقام و-.",
+    "createTitle": "مستودع جديد",
+    "editTitle": "تعديل المستودع",
+    "deleteTitle": "حذف المستودع",
+    "deleteBody": "هل تريد حذف {{name}} ({{code}})؟ لا يمكن التراجع عن ذلك.",
+    "saveFailed": "تعذّر حفظ المستودع.",
+    "deleteFailed": "تعذّر حذف المستودع.",
+    "validation": {
+      "codeRequired": "الكود مطلوب.",
+      "codeInvalid": "استخدم من 2 إلى 20 خانة: حروف إنجليزية وأرقام و-.",
+      "codeTaken": "هذا الكود مستخدم لمستودع آخر.",
+      "nameRequired": "الاسم مطلوب.",
+      "nameTooLong": "يجب ألا يتجاوز الاسم 200 حرف.",
+      "locationRequired": "الموقع مطلوب.",
+      "locationTooLong": "يجب ألا يتجاوز الموقع 200 حرف."
+    }
+  }
+}

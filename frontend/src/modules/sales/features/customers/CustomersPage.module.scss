@@ -1,0 +1,24 @@
+.page {
+  display: grid;
+
+  // minmax(0, …): grid items may shrink below their content, so the table scrolls inside its card on narrow screens.
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.subtitle {
+  margin-block-start: var(--space-1);
+  color: var(--color-text-muted);
+}
+
+.search {
+  max-inline-size: 24rem;
+}

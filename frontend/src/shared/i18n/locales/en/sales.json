@@ -1,0 +1,40 @@
+{
+  "nav": {
+    "section": "Sales",
+    "customers": "Customers"
+  },
+  "customers": {
+    "title": "Customers",
+    "subtitle": "Customers of the sales module, stored in the SALES schema.",
+    "new": "New customer",
+    "edit": "Edit",
+    "delete": "Delete",
+    "searchLabel": "Search customers",
+    "searchPlaceholder": "Search by name, email or phone",
+    "actionsColumn": "Actions",
+    "emptyTitle": "No customers yet",
+    "emptyBody": "Add the first customer to get started.",
+    "noMatches": "No customers match your search.",
+    "loadFailed": "Customers could not be loaded.",
+    "fields": {
+      "name": "Name",
+      "email": "Email",
+      "phone": "Phone"
+    },
+    "createTitle": "New customer",
+    "editTitle": "Edit customer",
+    "deleteTitle": "Delete customer",
+    "deleteBody": "Delete {{name}}? This cannot be undone.",
+    "saveFailed": "The customer could not be saved.",
+    "deleteFailed": "The customer could not be deleted.",
+    "validation": {
+      "nameRequired": "Name is required.",
+      "nameTooLong": "Name must be at most 200 characters.",
+      "emailRequired": "Email is required.",
+      "emailInvalid": "Enter a valid email address.",
+      "emailTaken": "Another customer already uses this email.",
+      "phoneRequired": "Phone is required.",
+      "phoneInvalid": "Use digits, spaces, +, - and parentheses (at least 5)."
+    }
+  }
+}

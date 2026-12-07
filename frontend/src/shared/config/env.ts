@@ -1,0 +1,34 @@
+import { z } from 'zod';
+
+/**
+ * Typed, validated access to build-time settings. The only reader of import.meta.env.
+ * Values are public: they are compiled into the bundle.
+ */
+const schema = z.object({
+  VITE_APP_NAME: z.string().min(1).default('Company'),
+  VITE_API_BASE_URL: z.string().min(1).default('/api'),
+  VITE_AUTH_BASE_URL: z.string().min(1).default('/bff/auth'),
+  VITE_DEFAULT_LOCALE: z.enum(['ar', 'en']).default('ar'),
+  VITE_API_MOCKING: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((value) => value === 'true'),
+});
+
+const parsed = schema.safeParse(import.meta.env);
+
+if (!parsed.success) {
+  throw new Error(`Invalid environment configuration:\n${z.prettifyError(parsed.error)}`);
+}
+
+export const env = Object.freeze({
+  appName: parsed.data.VITE_APP_NAME,
+  apiBaseUrl: parsed.data.VITE_API_BASE_URL.replace(/\/$/, ''),
+  authBaseUrl: parsed.data.VITE_AUTH_BASE_URL.replace(/\/$/, ''),
+  defaultLocale: parsed.data.VITE_DEFAULT_LOCALE,
+  apiMocking: parsed.data.VITE_API_MOCKING,
+  isDev: import.meta.env.DEV,
+  isTest: import.meta.env.MODE === 'test',
+});
+
+export type Locale = typeof env.defaultLocale;

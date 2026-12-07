@@ -1,0 +1,7 @@
+// Entry for component styles: `@use '@shared/styles' as *;`
+// Forwards only mixins, functions and variables: nothing here emits CSS, so it is safe to
+// @use from every .module.scss file.
+@forward 'tokens';
+@forward 'breakpoints';
+@forward 'mixins';
+@forward 'typography';

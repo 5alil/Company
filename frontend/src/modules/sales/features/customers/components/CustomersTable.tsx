@@ -1,0 +1,46 @@
+import type { ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
+import type { CustomerDto } from '@shared/api/generated/sales/model';
+import { Can } from '@shared/auth/permissions';
+import { Button, DataTable, type Column } from '@shared/ui';
+import { salesPermissions } from '../../../permissions';
+import styles from './CustomersTable.module.scss';
+
+export interface CustomersTableProps {
+  customers: readonly CustomerDto[] | undefined;
+  isLoading: boolean;
+  empty: ReactNode;
+  onEdit: (customer: CustomerDto) => void;
+  onDelete: (customer: CustomerDto) => void;
+}
+
+/** Presentational: props in, events out. No API calls. */
+export function CustomersTable({ customers, isLoading, empty, onEdit, onDelete }: CustomersTableProps) {
+  const { t } = useTranslation('sales');
+
+  const columns: Column<CustomerDto>[] = [
+    { key: 'name', header: t('customers.fields.name'), cell: (c) => c.name },
+    { key: 'email', header: t('customers.fields.email'), cell: (c) => c.email },
+    { key: 'phone', header: t('customers.fields.phone'), cell: (c) => <bdi dir="ltr">{c.phone}</bdi> },
+    {
+      key: 'actions',
+      header: t('customers.actionsColumn'),
+      align: 'end',
+      width: '11rem',
+      cell: (c) => (
+        <Can permission={salesPermissions.customers.manage}>
+          <div className={styles.actions}>
+            <Button size="sm" variant="ghost" onClick={() => onEdit(c)} aria-label={`${t('customers.edit')} ${c.name}`}>
+              {t('customers.edit')}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => onDelete(c)} aria-label={`${t('customers.delete')} ${c.name}`}>
+              {t('customers.delete')}
+            </Button>
+          </div>
+        </Can>
+      ),
+    },
+  ];
+
+  return <DataTable columns={columns} rows={customers} getRowId={(c) => c.id} isLoading={isLoading} empty={empty} caption={t('customers.title')} />;
+}

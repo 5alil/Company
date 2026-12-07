@@ -1,0 +1,708 @@
+# Company backend - scaffold review
+
+## Solution Explorer (Company.sln)
+
+```
+Company.sln
+├── 📁 BFF/
+│   └── Web.Bff
+├── 📁 BuildingBlocks/
+│   ├── BB.Application
+│   ├── BB.Domain
+│   ├── BB.Infrastructure
+│   ├── BB.Messaging
+│   ├── BB.Observability
+│   ├── BB.Security
+│   └── BB.Web
+├── 📁 Platform/
+│   ├── 📁 Audit/
+│   │   ├── 📁 deploy/
+│   │   │   ├── 📁 helm/
+│   │   │   │   └── .gitkeep
+│   │   │   └── Dockerfile
+│   │   ├── 📁 docs/
+│   │   │   └── .gitkeep
+│   │   ├── 📁 src/
+│   │   │   ├── Audit.Api
+│   │   │   ├── Audit.Application
+│   │   │   ├── Audit.Contracts
+│   │   │   ├── Audit.Domain
+│   │   │   ├── Audit.Infrastructure
+│   │   │   └── Platform.Audit.Client
+│   │   └── 📁 tests/
+│   │       ├── Audit.Application.Tests
+│   │       ├── Audit.IntegrationTests
+│   │       └── Platform.Audit.Client.Tests
+│   ├── 📁 Authorization/
+│   │   ├── 📁 deploy/
+│   │   │   ├── 📁 helm/
+│   │   │   │   └── .gitkeep
+│   │   │   └── Dockerfile
+│   │   ├── 📁 docs/
+│   │   │   ├── UBIQUITOUS-LANGUAGE.md
+│   │   │   └── CONTEXT-MAP.md
+│   │   ├── 📁 src/
+│   │   │   ├── AuthZ.Api
+│   │   │   ├── AuthZ.Application
+│   │   │   ├── AuthZ.Contracts
+│   │   │   ├── AuthZ.Domain
+│   │   │   ├── AuthZ.Infrastructure
+│   │   │   └── Platform.Authorization.Client
+│   │   └── 📁 tests/
+│   │       ├── AuthZ.Application.Tests
+│   │       ├── AuthZ.Domain.Tests
+│   │       ├── AuthZ.IntegrationTests
+│   │       └── Platform.Authorization.Client.Tests
+│   ├── 📁 Files/
+│   │   └── README.md
+│   ├── 📁 MasterData/
+│   │   └── README.md
+│   ├── 📁 Notification/
+│   │   └── README.md
+│   ├── 📁 Scheduler/
+│   │   └── README.md
+│   └── 📁 Workflow/
+│       └── README.md
+├── 📁 Services/
+│   ├── 📁 Inventory/
+│   │   ├── 📁 deploy/
+│   │   │   ├── 📁 helm/
+│   │   │   │   └── .gitkeep
+│   │   │   └── Dockerfile
+│   │   ├── 📁 docs/
+│   │   │   ├── UBIQUITOUS-LANGUAGE.md
+│   │   │   └── CONTEXT-MAP.md
+│   │   ├── 📁 src/
+│   │   │   ├── Inventory.Api
+│   │   │   ├── Inventory.Application
+│   │   │   ├── Inventory.Contracts
+│   │   │   ├── Inventory.Domain
+│   │   │   └── Inventory.Infrastructure
+│   │   └── 📁 tests/
+│   │       ├── Inventory.Application.Tests
+│   │       ├── Inventory.ArchitectureTests
+│   │       ├── Inventory.Domain.Tests
+│   │       └── Inventory.IntegrationTests
+│   ├── 📁 Payments/
+│   │   ├── 📁 deploy/
+│   │   │   ├── 📁 helm/
+│   │   │   │   └── .gitkeep
+│   │   │   └── Dockerfile
+│   │   ├── 📁 docs/
+│   │   │   ├── UBIQUITOUS-LANGUAGE.md
+│   │   │   └── CONTEXT-MAP.md
+│   │   ├── 📁 src/
+│   │   │   ├── Payments.Api
+│   │   │   ├── Payments.Application
+│   │   │   ├── Payments.Contracts
+│   │   │   ├── Payments.Domain
+│   │   │   └── Payments.Infrastructure
+│   │   └── 📁 tests/
+│   │       ├── Payments.Application.Tests
+│   │       ├── Payments.ArchitectureTests
+│   │       ├── Payments.Domain.Tests
+│   │       └── Payments.IntegrationTests
+│   └── 📁 Sales/
+│       ├── 📁 deploy/
+│       │   ├── 📁 helm/
+│       │   │   └── .gitkeep
+│       │   └── Dockerfile
+│       ├── 📁 docs/
+│       │   ├── UBIQUITOUS-LANGUAGE.md
+│       │   └── CONTEXT-MAP.md
+│       ├── 📁 src/
+│       │   ├── Sales.Api
+│       │   ├── Sales.Application
+│       │   ├── Sales.Contracts
+│       │   ├── Sales.Domain
+│       │   └── Sales.Infrastructure
+│       └── 📁 tests/
+│           ├── Sales.Application.Tests
+│           ├── Sales.ArchitectureTests
+│           ├── Sales.Domain.Tests
+│           └── Sales.IntegrationTests
+├── 📁 Solution Items/
+│   ├── Directory.Build.props
+│   ├── Directory.Packages.props
+│   ├── .editorconfig
+│   ├── README.md
+│   └── global.json
+└── 📁 Tests/
+    └── Solution.ArchitectureTests
+```
+
+## Directory tree (bin/ and obj/ excluded)
+
+```
+backend/
+├── BFF/
+│   └── Web.Bff/
+│       ├── Auth/
+│       │   └── .gitkeep
+│       ├── Caching/
+│       │   └── .gitkeep
+│       ├── Properties/
+│       │   └── launchSettings.json
+│       ├── RateLimiting/
+│       │   └── .gitkeep
+│       ├── Routes/
+│       │   └── .gitkeep
+│       ├── appsettings.Development.json
+│       ├── appsettings.json
+│       ├── Program.cs
+│       └── Web.Bff.csproj
+├── BuildingBlocks/
+│   ├── BB.Application/
+│   │   └── BB.Application.csproj
+│   ├── BB.Domain/
+│   │   ├── AggregateRoot.cs
+│   │   ├── BB.Domain.csproj
+│   │   ├── Entity.cs
+│   │   ├── Enumeration.cs
+│   │   ├── Error.cs
+│   │   ├── IBusinessRule.cs
+│   │   ├── IDomainEvent.cs
+│   │   ├── IRepository.cs
+│   │   ├── Result.cs
+│   │   ├── Specification.cs
+│   │   ├── StronglyTypedId.cs
+│   │   └── ValueObject.cs
+│   ├── BB.Infrastructure/
+│   │   └── BB.Infrastructure.csproj
+│   ├── BB.Messaging/
+│   │   └── BB.Messaging.csproj
+│   ├── BB.Observability/
+│   │   └── BB.Observability.csproj
+│   ├── BB.Security/
+│   │   └── BB.Security.csproj
+│   └── BB.Web/
+│       └── BB.Web.csproj
+├── Platform/
+│   ├── Audit/
+│   │   ├── deploy/
+│   │   │   ├── helm/
+│   │   │   │   └── .gitkeep
+│   │   │   └── Dockerfile
+│   │   ├── docs/
+│   │   │   └── .gitkeep
+│   │   ├── src/
+│   │   │   ├── Audit.Api/
+│   │   │   │   ├── Endpoints/
+│   │   │   │   │   └── .gitkeep
+│   │   │   │   ├── Properties/
+│   │   │   │   │   └── launchSettings.json
+│   │   │   │   ├── appsettings.Development.json
+│   │   │   │   ├── appsettings.json
+│   │   │   │   ├── Audit.Api.csproj
+│   │   │   │   └── Program.cs
+│   │   │   ├── Audit.Application/
+│   │   │   │   ├── Features/
+│   │   │   │   │   └── AuditRecords/
+│   │   │   │   │       └── Queries/
+│   │   │   │   │           ├── GetEntityHistory/
+│   │   │   │   │           │   ├── GetEntityHistoryQuery.cs
+│   │   │   │   │           │   └── GetEntityHistoryQueryHandler.cs
+│   │   │   │   │           └── SearchAuditTrail/
+│   │   │   │   │               ├── AuditRecordDto.cs
+│   │   │   │   │               ├── SearchAuditTrailQuery.cs
+│   │   │   │   │               └── SearchAuditTrailQueryHandler.cs
+│   │   │   │   ├── IntegrationEventHandlers/
+│   │   │   │   │   └── AuditEntryReceivedHandler.cs
+│   │   │   │   └── Audit.Application.csproj
+│   │   │   ├── Audit.Contracts/
+│   │   │   │   ├── Events/
+│   │   │   │   │   └── AuditEntryRecorded.cs
+│   │   │   │   ├── Audit.Contracts.csproj
+│   │   │   │   └── Topics.cs
+│   │   │   ├── Audit.Domain/
+│   │   │   │   ├── AuditRecords/
+│   │   │   │   │   ├── Enums/
+│   │   │   │   │   │   └── AuditOperation.cs
+│   │   │   │   │   ├── ValueObjects/
+│   │   │   │   │   │   ├── Actor.cs
+│   │   │   │   │   │   ├── EntityReference.cs
+│   │   │   │   │   │   └── PropertyChange.cs
+│   │   │   │   │   ├── AuditRecord.cs
+│   │   │   │   │   ├── AuditRecordId.cs
+│   │   │   │   │   └── IAuditRecordRepository.cs
+│   │   │   │   ├── RetentionPolicies/
+│   │   │   │   │   └── RetentionPolicy.cs
+│   │   │   │   └── Audit.Domain.csproj
+│   │   │   ├── Audit.Infrastructure/
+│   │   │   │   ├── BackgroundJobs/
+│   │   │   │   │   └── PartitionMaintenanceJob.cs
+│   │   │   │   ├── Inbox/
+│   │   │   │   │   └── .gitkeep
+│   │   │   │   ├── Messaging/
+│   │   │   │   │   └── Consumers/
+│   │   │   │   │       └── .gitkeep
+│   │   │   │   ├── Persistence/
+│   │   │   │   │   └── .gitkeep
+│   │   │   │   └── Audit.Infrastructure.csproj
+│   │   │   └── Platform.Audit.Client/
+│   │   │       ├── Capture/
+│   │   │       │   ├── AuditSaveChangesInterceptor.cs
+│   │   │       │   └── ChangeExtractor.cs
+│   │   │       ├── Configuration/
+│   │   │       │   ├── AuditableAttribute.cs
+│   │   │       │   └── NotAuditedAttribute.cs
+│   │   │       ├── Outbox/
+│   │   │       │   └── AuditOutboxWriter.cs
+│   │   │       ├── DependencyInjection.cs
+│   │   │       └── Platform.Audit.Client.csproj
+│   │   └── tests/
+│   │       ├── Audit.Application.Tests/
+│   │       │   ├── Audit.Application.Tests.csproj
+│   │       │   └── UnitTest1.cs
+│   │       ├── Audit.IntegrationTests/
+│   │       │   ├── Audit.IntegrationTests.csproj
+│   │       │   └── UnitTest1.cs
+│   │       └── Platform.Audit.Client.Tests/
+│   │           ├── Platform.Audit.Client.Tests.csproj
+│   │           └── UnitTest1.cs
+│   ├── Authorization/
+│   │   ├── deploy/
+│   │   │   ├── helm/
+│   │   │   │   └── .gitkeep
+│   │   │   └── Dockerfile
+│   │   ├── docs/
+│   │   │   ├── CONTEXT-MAP.md
+│   │   │   └── UBIQUITOUS-LANGUAGE.md
+│   │   ├── src/
+│   │   │   ├── AuthZ.Api/
+│   │   │   │   ├── Endpoints/
+│   │   │   │   │   ├── Catalog/
+│   │   │   │   │   │   └── .gitkeep
+│   │   │   │   │   ├── Roles/
+│   │   │   │   │   │   └── .gitkeep
+│   │   │   │   │   └── UserAccess/
+│   │   │   │   │       └── .gitkeep
+│   │   │   │   ├── Properties/
+│   │   │   │   │   └── launchSettings.json
+│   │   │   │   ├── appsettings.Development.json
+│   │   │   │   ├── appsettings.json
+│   │   │   │   ├── AuthZ.Api.csproj
+│   │   │   │   └── Program.cs
+│   │   │   ├── AuthZ.Application/
+│   │   │   │   ├── DomainEventHandlers/
+│   │   │   │   │   └── PublishEffectivePermissionsSnapshot.cs
+│   │   │   │   ├── Features/
+│   │   │   │   │   ├── PermissionCatalog/
+│   │   │   │   │   │   └── Queries/
+│   │   │   │   │   │       └── .gitkeep
+│   │   │   │   │   ├── Roles/
+│   │   │   │   │   │   ├── Commands/
+│   │   │   │   │   │   │   └── .gitkeep
+│   │   │   │   │   │   └── Queries/
+│   │   │   │   │   │       └── .gitkeep
+│   │   │   │   │   └── UserAccess/
+│   │   │   │   │       ├── Commands/
+│   │   │   │   │       │   └── .gitkeep
+│   │   │   │   │       └── Queries/
+│   │   │   │   │           └── .gitkeep
+│   │   │   │   ├── IntegrationEventHandlers/
+│   │   │   │   │   └── PermissionsManifestReceivedHandler.cs
+│   │   │   │   └── AuthZ.Application.csproj
+│   │   │   ├── AuthZ.Contracts/
+│   │   │   │   ├── Events/
+│   │   │   │   │   ├── EffectivePermissionsSnapshot.cs
+│   │   │   │   │   └── PermissionsManifest.cs
+│   │   │   │   ├── AuthZ.Contracts.csproj
+│   │   │   │   └── Topics.cs
+│   │   │   ├── AuthZ.Domain/
+│   │   │   │   ├── PermissionCatalog/
+│   │   │   │   │   ├── Events/
+│   │   │   │   │   │   └── .gitkeep
+│   │   │   │   │   ├── ValueObjects/
+│   │   │   │   │   │   └── PermissionCode.cs
+│   │   │   │   │   ├── IPermissionCatalogRepository.cs
+│   │   │   │   │   └── PermissionCatalog.cs
+│   │   │   │   ├── Roles/
+│   │   │   │   │   ├── Events/
+│   │   │   │   │   │   ├── PermissionGrantedToRole.cs
+│   │   │   │   │   │   └── RoleCreated.cs
+│   │   │   │   │   ├── Rules/
+│   │   │   │   │   │   └── RoleNameMustBeUnique.cs
+│   │   │   │   │   ├── ValueObjects/
+│   │   │   │   │   │   └── RoleName.cs
+│   │   │   │   │   ├── IRoleRepository.cs
+│   │   │   │   │   ├── Role.cs
+│   │   │   │   │   ├── RoleErrors.cs
+│   │   │   │   │   └── RoleId.cs
+│   │   │   │   ├── Services/
+│   │   │   │   │   └── EffectivePermissionsCalculator.cs
+│   │   │   │   ├── UserAccess/
+│   │   │   │   │   ├── Events/
+│   │   │   │   │   │   ├── RoleAssignedToUser.cs
+│   │   │   │   │   │   └── UserPermissionsChanged.cs
+│   │   │   │   │   ├── IUserAccessRepository.cs
+│   │   │   │   │   ├── UserAccess.cs
+│   │   │   │   │   ├── UserAccessErrors.cs
+│   │   │   │   │   └── UserId.cs
+│   │   │   │   └── AuthZ.Domain.csproj
+│   │   │   ├── AuthZ.Infrastructure/
+│   │   │   │   ├── Inbox/
+│   │   │   │   │   └── .gitkeep
+│   │   │   │   ├── Messaging/
+│   │   │   │   │   ├── Consumers/
+│   │   │   │   │   │   └── .gitkeep
+│   │   │   │   │   └── Publishers/
+│   │   │   │   │       └── .gitkeep
+│   │   │   │   ├── Outbox/
+│   │   │   │   │   └── .gitkeep
+│   │   │   │   ├── Persistence/
+│   │   │   │   │   └── .gitkeep
+│   │   │   │   └── AuthZ.Infrastructure.csproj
+│   │   │   └── Platform.Authorization.Client/
+│   │   │       ├── Cache/
+│   │   │       │   ├── PermissionCache.cs
+│   │   │       │   └── SnapshotConsumer.cs
+│   │   │       ├── Endpoints/
+│   │   │       │   └── MePermissionsEndpoint.cs
+│   │   │       ├── Enforcement/
+│   │   │       │   ├── HasPermissionAttribute.cs
+│   │   │       │   ├── IPermissionChecker.cs
+│   │   │       │   └── PermissionAuthorizationHandler.cs
+│   │   │       ├── Manifest/
+│   │   │       │   ├── ManifestPublisher.cs
+│   │   │       │   └── PermissionsRegistry.cs
+│   │   │       ├── DependencyInjection.cs
+│   │   │       └── Platform.Authorization.Client.csproj
+│   │   └── tests/
+│   │       ├── AuthZ.Application.Tests/
+│   │       │   ├── AuthZ.Application.Tests.csproj
+│   │       │   └── UnitTest1.cs
+│   │       ├── AuthZ.Domain.Tests/
+│   │       │   ├── AuthZ.Domain.Tests.csproj
+│   │       │   └── UnitTest1.cs
+│   │       ├── AuthZ.IntegrationTests/
+│   │       │   ├── AuthZ.IntegrationTests.csproj
+│   │       │   └── UnitTest1.cs
+│   │       └── Platform.Authorization.Client.Tests/
+│   │           ├── Platform.Authorization.Client.Tests.csproj
+│   │           └── UnitTest1.cs
+│   ├── Files/
+│   │   └── README.md
+│   ├── MasterData/
+│   │   └── README.md
+│   ├── Notification/
+│   │   └── README.md
+│   ├── Scheduler/
+│   │   └── README.md
+│   └── Workflow/
+│       └── README.md
+├── Services/
+│   ├── Inventory/
+│   │   ├── deploy/
+│   │   │   ├── helm/
+│   │   │   │   └── .gitkeep
+│   │   │   └── Dockerfile
+│   │   ├── docs/
+│   │   │   ├── CONTEXT-MAP.md
+│   │   │   └── UBIQUITOUS-LANGUAGE.md
+│   │   ├── src/
+│   │   │   ├── Inventory.Api/
+│   │   │   │   ├── Properties/
+│   │   │   │   │   └── launchSettings.json
+│   │   │   │   ├── appsettings.Development.json
+│   │   │   │   ├── appsettings.json
+│   │   │   │   ├── Inventory.Api.csproj
+│   │   │   │   └── Program.cs
+│   │   │   ├── Inventory.Application/
+│   │   │   │   └── Inventory.Application.csproj
+│   │   │   ├── Inventory.Contracts/
+│   │   │   │   └── Inventory.Contracts.csproj
+│   │   │   ├── Inventory.Domain/
+│   │   │   │   └── Inventory.Domain.csproj
+│   │   │   └── Inventory.Infrastructure/
+│   │   │       └── Inventory.Infrastructure.csproj
+│   │   └── tests/
+│   │       ├── Inventory.Application.Tests/
+│   │       │   ├── Inventory.Application.Tests.csproj
+│   │       │   └── UnitTest1.cs
+│   │       ├── Inventory.ArchitectureTests/
+│   │       │   ├── Inventory.ArchitectureTests.csproj
+│   │       │   └── UnitTest1.cs
+│   │       ├── Inventory.Domain.Tests/
+│   │       │   ├── Inventory.Domain.Tests.csproj
+│   │       │   └── UnitTest1.cs
+│   │       └── Inventory.IntegrationTests/
+│   │           ├── Inventory.IntegrationTests.csproj
+│   │           └── UnitTest1.cs
+│   ├── Payments/
+│   │   ├── deploy/
+│   │   │   ├── helm/
+│   │   │   │   └── .gitkeep
+│   │   │   └── Dockerfile
+│   │   ├── docs/
+│   │   │   ├── CONTEXT-MAP.md
+│   │   │   └── UBIQUITOUS-LANGUAGE.md
+│   │   ├── src/
+│   │   │   ├── Payments.Api/
+│   │   │   │   ├── Properties/
+│   │   │   │   │   └── launchSettings.json
+│   │   │   │   ├── appsettings.Development.json
+│   │   │   │   ├── appsettings.json
+│   │   │   │   ├── Payments.Api.csproj
+│   │   │   │   └── Program.cs
+│   │   │   ├── Payments.Application/
+│   │   │   │   └── Payments.Application.csproj
+│   │   │   ├── Payments.Contracts/
+│   │   │   │   └── Payments.Contracts.csproj
+│   │   │   ├── Payments.Domain/
+│   │   │   │   └── Payments.Domain.csproj
+│   │   │   └── Payments.Infrastructure/
+│   │   │       └── Payments.Infrastructure.csproj
+│   │   └── tests/
+│   │       ├── Payments.Application.Tests/
+│   │       │   ├── Payments.Application.Tests.csproj
+│   │       │   └── UnitTest1.cs
+│   │       ├── Payments.ArchitectureTests/
+│   │       │   ├── Payments.ArchitectureTests.csproj
+│   │       │   └── UnitTest1.cs
+│   │       ├── Payments.Domain.Tests/
+│   │       │   ├── Payments.Domain.Tests.csproj
+│   │       │   └── UnitTest1.cs
+│   │       └── Payments.IntegrationTests/
+│   │           ├── Payments.IntegrationTests.csproj
+│   │           └── UnitTest1.cs
+│   └── Sales/
+│       ├── deploy/
+│       │   ├── helm/
+│       │   │   └── .gitkeep
+│       │   └── Dockerfile
+│       ├── docs/
+│       │   ├── CONTEXT-MAP.md
+│       │   └── UBIQUITOUS-LANGUAGE.md
+│       ├── src/
+│       │   ├── Sales.Api/
+│       │   │   ├── Endpoints/
+│       │   │   │   ├── Customers/
+│       │   │   │   │   └── .gitkeep
+│       │   │   │   └── Orders/
+│       │   │   │       └── .gitkeep
+│       │   │   ├── Middleware/
+│       │   │   │   └── .gitkeep
+│       │   │   ├── Permissions/
+│       │   │   │   └── SalesPermissions.cs
+│       │   │   ├── Properties/
+│       │   │   │   └── launchSettings.json
+│       │   │   ├── Requests/
+│       │   │   │   └── .gitkeep
+│       │   │   ├── Responses/
+│       │   │   │   └── .gitkeep
+│       │   │   ├── appsettings.Development.json
+│       │   │   ├── appsettings.json
+│       │   │   ├── Program.cs
+│       │   │   └── Sales.Api.csproj
+│       │   ├── Sales.Application/
+│       │   │   ├── Abstractions/
+│       │   │   │   ├── IClock.cs
+│       │   │   │   ├── ICurrentUser.cs
+│       │   │   │   └── IUnitOfWork.cs
+│       │   │   ├── Features/
+│       │   │   │   ├── Customers/
+│       │   │   │   │   ├── Commands/
+│       │   │   │   │   │   └── .gitkeep
+│       │   │   │   │   ├── DomainEventHandlers/
+│       │   │   │   │   │   └── .gitkeep
+│       │   │   │   │   └── Queries/
+│       │   │   │   │       └── .gitkeep
+│       │   │   │   └── Orders/
+│       │   │   │       ├── Commands/
+│       │   │   │       │   ├── CancelOrder/
+│       │   │   │       │   │   ├── CancelOrderCommand.cs
+│       │   │   │       │   │   ├── CancelOrderCommandHandler.cs
+│       │   │   │       │   │   └── CancelOrderCommandValidator.cs
+│       │   │   │       │   └── PlaceOrder/
+│       │   │   │       │       ├── PlaceOrderCommand.cs
+│       │   │   │       │       ├── PlaceOrderCommandHandler.cs
+│       │   │   │       │       └── PlaceOrderCommandValidator.cs
+│       │   │   │       ├── DomainEventHandlers/
+│       │   │   │       │   └── .gitkeep
+│       │   │   │       └── Queries/
+│       │   │   │           ├── GetOrderById/
+│       │   │   │           │   ├── GetOrderByIdQuery.cs
+│       │   │   │           │   ├── GetOrderByIdQueryHandler.cs
+│       │   │   │           │   └── OrderDto.cs
+│       │   │   │           └── SearchOrders/
+│       │   │   │               ├── SearchOrdersQuery.cs
+│       │   │   │               └── SearchOrdersQueryHandler.cs
+│       │   │   ├── IntegrationEventHandlers/
+│       │   │   │   └── .gitkeep
+│       │   │   ├── ProcessManagers/
+│       │   │   │   └── OrderFulfillmentProcess.cs
+│       │   │   └── Sales.Application.csproj
+│       │   ├── Sales.Contracts/
+│       │   │   ├── Dtos/
+│       │   │   │   └── .gitkeep
+│       │   │   ├── IntegrationEvents/
+│       │   │   │   └── .gitkeep
+│       │   │   ├── Sales.Contracts.csproj
+│       │   │   └── Topics.cs
+│       │   ├── Sales.Domain/
+│       │   │   ├── Customers/
+│       │   │   │   ├── Events/
+│       │   │   │   │   └── .gitkeep
+│       │   │   │   ├── Rules/
+│       │   │   │   │   └── .gitkeep
+│       │   │   │   ├── ValueObjects/
+│       │   │   │   │   └── .gitkeep
+│       │   │   │   ├── Customer.cs
+│       │   │   │   ├── CustomerErrors.cs
+│       │   │   │   ├── CustomerId.cs
+│       │   │   │   └── ICustomerRepository.cs
+│       │   │   ├── Orders/
+│       │   │   │   ├── Enums/
+│       │   │   │   │   └── OrderStatus.cs
+│       │   │   │   ├── Events/
+│       │   │   │   │   ├── OrderCancelled.cs
+│       │   │   │   │   └── OrderPlaced.cs
+│       │   │   │   ├── Factories/
+│       │   │   │   │   └── OrderFactory.cs
+│       │   │   │   ├── Policies/
+│       │   │   │   │   └── DiscountPolicy.cs
+│       │   │   │   ├── Rules/
+│       │   │   │   │   ├── OrderMustHaveAtLeastOneLine.cs
+│       │   │   │   │   └── ShippedOrderCannotBeCancelled.cs
+│       │   │   │   ├── Specifications/
+│       │   │   │   │   └── OverdueOrderSpecification.cs
+│       │   │   │   ├── ValueObjects/
+│       │   │   │   │   ├── Quantity.cs
+│       │   │   │   │   └── ShippingAddress.cs
+│       │   │   │   ├── IOrderRepository.cs
+│       │   │   │   ├── Order.cs
+│       │   │   │   ├── OrderErrors.cs
+│       │   │   │   ├── OrderId.cs
+│       │   │   │   └── OrderLine.cs
+│       │   │   ├── Ports/
+│       │   │   │   └── IExchangeRateProvider.cs
+│       │   │   ├── Services/
+│       │   │   │   └── PricingService.cs
+│       │   │   ├── Shared/
+│       │   │   │   └── ValueObjects/
+│       │   │   │       ├── Email.cs
+│       │   │   │       └── Money.cs
+│       │   │   └── Sales.Domain.csproj
+│       │   └── Sales.Infrastructure/
+│       │       ├── AntiCorruptionLayer/
+│       │       │   └── MasterData/
+│       │       │       ├── ExchangeRateProvider.cs
+│       │       │       └── MasterDataTranslator.cs
+│       │       ├── BackgroundJobs/
+│       │       │   └── .gitkeep
+│       │       ├── Inbox/
+│       │       │   └── .gitkeep
+│       │       ├── Messaging/
+│       │       │   ├── Consumers/
+│       │       │   │   └── .gitkeep
+│       │       │   └── Publishers/
+│       │       │       └── .gitkeep
+│       │       ├── Outbox/
+│       │       │   └── .gitkeep
+│       │       ├── Persistence/
+│       │       │   ├── Configurations/
+│       │       │   │   └── .gitkeep
+│       │       │   ├── Migrations/
+│       │       │   │   └── .gitkeep
+│       │       │   ├── ReadModels/
+│       │       │   │   └── .gitkeep
+│       │       │   ├── Repositories/
+│       │       │   │   └── .gitkeep
+│       │       │   ├── SalesDbContext.cs
+│       │       │   ├── SpecificationEvaluator.cs
+│       │       │   └── UnitOfWork.cs
+│       │       ├── Projections/
+│       │       │   └── .gitkeep
+│       │       ├── DependencyInjection.cs
+│       │       └── Sales.Infrastructure.csproj
+│       └── tests/
+│           ├── Sales.Application.Tests/
+│           │   ├── Sales.Application.Tests.csproj
+│           │   └── UnitTest1.cs
+│           ├── Sales.ArchitectureTests/
+│           │   ├── Sales.ArchitectureTests.csproj
+│           │   └── UnitTest1.cs
+│           ├── Sales.Domain.Tests/
+│           │   ├── Sales.Domain.Tests.csproj
+│           │   └── UnitTest1.cs
+│           └── Sales.IntegrationTests/
+│               ├── Sales.IntegrationTests.csproj
+│               └── UnitTest1.cs
+├── Tests/
+│   └── Solution.ArchitectureTests/
+│       ├── Solution.ArchitectureTests.csproj
+│       └── UnitTest1.cs
+├── .editorconfig
+├── .gitignore
+├── Audit.slnf
+├── Authorization.slnf
+├── Company.sln
+├── Directory.Build.props
+├── Directory.Packages.props
+├── global.json
+├── Inventory.slnf
+├── Payments.slnf
+├── README.md
+└── Sales.slnf
+```
+
+## Projects and references
+
+| Project | Template | References |
+|---|---|---|
+| BB.Domain | classlib | — |
+| BB.Application | classlib | BB.Domain |
+| BB.Infrastructure | classlib | BB.Domain, BB.Application |
+| BB.Messaging | classlib | BB.Infrastructure |
+| BB.Security | classlib | — |
+| BB.Observability | classlib | — |
+| BB.Web | classlib | BB.Application |
+| Sales.Domain | classlib | BB.Domain |
+| Sales.Application | classlib | Sales.Domain, Sales.Contracts, BB.Application |
+| Sales.Contracts | classlib | — |
+| Sales.Infrastructure | classlib | Sales.Application, BB.Infrastructure, BB.Messaging, Platform.Audit.Client |
+| Sales.Api | web | Sales.Application, Sales.Infrastructure, BB.Web, BB.Security, BB.Observability, Platform.Authorization.Client |
+| Sales.Domain.Tests | xunit | Sales.Domain |
+| Sales.Application.Tests | xunit | Sales.Application |
+| Sales.IntegrationTests | xunit | Sales.Api |
+| Sales.ArchitectureTests | xunit | Sales.Domain, Sales.Application, Sales.Infrastructure, Sales.Api |
+| Inventory.Domain | classlib | BB.Domain |
+| Inventory.Application | classlib | Inventory.Domain, Inventory.Contracts, BB.Application |
+| Inventory.Contracts | classlib | — |
+| Inventory.Infrastructure | classlib | Inventory.Application, BB.Infrastructure, BB.Messaging, Platform.Audit.Client |
+| Inventory.Api | web | Inventory.Application, Inventory.Infrastructure, BB.Web, BB.Security, BB.Observability, Platform.Authorization.Client |
+| Inventory.Domain.Tests | xunit | Inventory.Domain |
+| Inventory.Application.Tests | xunit | Inventory.Application |
+| Inventory.IntegrationTests | xunit | Inventory.Api |
+| Inventory.ArchitectureTests | xunit | Inventory.Domain, Inventory.Application, Inventory.Infrastructure, Inventory.Api |
+| Payments.Domain | classlib | BB.Domain |
+| Payments.Application | classlib | Payments.Domain, Payments.Contracts, BB.Application |
+| Payments.Contracts | classlib | — |
+| Payments.Infrastructure | classlib | Payments.Application, BB.Infrastructure, BB.Messaging, Platform.Audit.Client |
+| Payments.Api | web | Payments.Application, Payments.Infrastructure, BB.Web, BB.Security, BB.Observability, Platform.Authorization.Client |
+| Payments.Domain.Tests | xunit | Payments.Domain |
+| Payments.Application.Tests | xunit | Payments.Application |
+| Payments.IntegrationTests | xunit | Payments.Api |
+| Payments.ArchitectureTests | xunit | Payments.Domain, Payments.Application, Payments.Infrastructure, Payments.Api |
+| AuthZ.Domain | classlib | BB.Domain |
+| AuthZ.Application | classlib | AuthZ.Domain, AuthZ.Contracts, BB.Application |
+| AuthZ.Infrastructure | classlib | AuthZ.Application, BB.Infrastructure, BB.Messaging |
+| AuthZ.Api | web | AuthZ.Application, AuthZ.Infrastructure, BB.Web, BB.Security, BB.Observability |
+| AuthZ.Domain.Tests | xunit | AuthZ.Domain |
+| AuthZ.Application.Tests | xunit | AuthZ.Application |
+| AuthZ.IntegrationTests | xunit | AuthZ.Api |
+| Platform.Authorization.Client.Tests | xunit | Platform.Authorization.Client |
+| Audit.Domain | classlib | BB.Domain |
+| Audit.Application | classlib | Audit.Domain, Audit.Contracts, BB.Application |
+| Audit.Infrastructure | classlib | Audit.Application, BB.Infrastructure, BB.Messaging |
+| Audit.Api | web | Audit.Application, Audit.Infrastructure, BB.Web, BB.Security, BB.Observability |
+| Audit.Application.Tests | xunit | Audit.Application |
+| Audit.IntegrationTests | xunit | Audit.Api |
+| Platform.Audit.Client.Tests | xunit | Platform.Audit.Client |
+| Web.Bff | web | BB.Security, BB.Observability, pkg: Yarp.ReverseProxy |
+| Solution.ArchitectureTests | xunit | BB.Domain, BB.Application, BB.Infrastructure, BB.Messaging, BB.Security, BB.Observability, BB.Web, Sales.Domain, Sales.Application, Sales.Infrastructure, Sales.Api, Sales.Contracts, Inventory.Domain, Inventory.Application, Inventory.Infrastructure, Inventory.Api, Inventory.Contracts, Payments.Domain, Payments.Application, Payments.Infrastructure, Payments.Api, Payments.Contracts, AuthZ.Domain, AuthZ.Application, AuthZ.Infrastructure, AuthZ.Api, AuthZ.Contracts, Audit.Domain, Audit.Application, Audit.Infrastructure, Audit.Api, Audit.Contracts, Platform.Authorization.Client, Platform.Audit.Client, Web.Bff |
+| AuthZ.Contracts | classlib | — |
+| Platform.Authorization.Client | classlib | AuthZ.Contracts, BB.Messaging, BB.Security |
+| Audit.Contracts | classlib | — |
+| Platform.Audit.Client | classlib | Audit.Contracts, BB.Infrastructure |

@@ -1,0 +1,37 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Sales.Application.Abstractions;
+using Sales.Application.Features.Customers.Queries;
+using Sales.Domain.Customers;
+using Sales.Infrastructure.Persistence;
+using Sales.Infrastructure.Persistence.ReadModels;
+using Sales.Infrastructure.Persistence.Repositories;
+using Sales.Infrastructure.Time;
+
+namespace Sales.Infrastructure;
+
+/// <summary>Registers the Sales infrastructure services (Oracle persistence, repositories, clock).</summary>
+public static class DependencyInjection
+{
+    public const string ConnectionStringName = "SalesDb";
+
+    public static IServiceCollection AddSalesInfrastructure(this IServiceCollection services, IConfiguration configuration)
+    {
+        var connectionString = configuration.GetConnectionString(ConnectionStringName)
+            ?? throw new InvalidOperationException($"Connection string '{ConnectionStringName}' is not configured.");
+
+        services.AddDbContext<SalesDbContext>(options =>
+            options.UseOracle(connectionString, oracle =>
+            {
+                oracle.MigrationsHistoryTable("__EFMigrationsHistory", SalesDbContext.Schema);
+                oracle.UseOracleSQLCompatibility(OracleSQLCompatibility.DatabaseVersion23);
+            }));
+
+        services.AddScoped<ICustomerRepository, CustomerRepository>();
+        services.AddScoped<ICustomerReadStore, CustomerReadStore>();
+        services.AddScoped<IUnitOfWork, UnitOfWork>();
+        services.AddSingleton<IClock, SystemClock>();
+        return services;
+    }
+}

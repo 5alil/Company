@@ -1,0 +1,20 @@
+@use 'sass:map';
+
+$breakpoints: (
+  'tablet': 768px,
+  'desktop': 1200px,
+);
+
+/// Mobile-first: `@include up(tablet) { ... }` applies from tablet width and wider.
+@mixin up($name) {
+  @media (width >= map.get($breakpoints, $name)) {
+    @content;
+  }
+}
+
+/// `@include down(tablet) { ... }` applies below tablet width (mobile only).
+@mixin down($name) {
+  @media (width < map.get($breakpoints, $name)) {
+    @content;
+  }
+}

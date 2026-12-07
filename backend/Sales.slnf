@@ -1,0 +1,27 @@
+{
+  "solution": {
+    "path": "Company.sln",
+    "projects": [
+      "BuildingBlocks\\BB.Domain\\BB.Domain.csproj",
+      "BuildingBlocks\\BB.Application\\BB.Application.csproj",
+      "BuildingBlocks\\BB.Infrastructure\\BB.Infrastructure.csproj",
+      "BuildingBlocks\\BB.Messaging\\BB.Messaging.csproj",
+      "BuildingBlocks\\BB.Security\\BB.Security.csproj",
+      "BuildingBlocks\\BB.Observability\\BB.Observability.csproj",
+      "BuildingBlocks\\BB.Web\\BB.Web.csproj",
+      "Services\\Sales\\src\\Sales.Domain\\Sales.Domain.csproj",
+      "Services\\Sales\\src\\Sales.Application\\Sales.Application.csproj",
+      "Services\\Sales\\src\\Sales.Infrastructure\\Sales.Infrastructure.csproj",
+      "Services\\Sales\\src\\Sales.Api\\Sales.Api.csproj",
+      "Services\\Sales\\src\\Sales.Contracts\\Sales.Contracts.csproj",
+      "Services\\Sales\\tests\\Sales.Domain.Tests\\Sales.Domain.Tests.csproj",
+      "Services\\Sales\\tests\\Sales.Application.Tests\\Sales.Application.Tests.csproj",
+      "Services\\Sales\\tests\\Sales.IntegrationTests\\Sales.IntegrationTests.csproj",
+      "Services\\Sales\\tests\\Sales.ArchitectureTests\\Sales.ArchitectureTests.csproj",
+      "Platform\\Authorization\\src\\AuthZ.Contracts\\AuthZ.Contracts.csproj",
+      "Platform\\Audit\\src\\Audit.Contracts\\Audit.Contracts.csproj",
+      "Platform\\Authorization\\src\\Platform.Authorization.Client\\Platform.Authorization.Client.csproj",
+      "Platform\\Audit\\src\\Platform.Audit.Client\\Platform.Audit.Client.csproj"
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+import type { AppModule } from '@shared/types/module';
+import { {{camelCase name}}Nav } from './nav';
+import { {{camelCase name}}Permissions } from './permissions';
+import { {{camelCase name}}Routes } from './routes';
+
+/** Public API of the module: the only thing app/ imports. */
+export const {{camelCase name}}Module = {
+  name: '{{kebabCase name}}',
+  routes: {{camelCase name}}Routes,
+  nav: {{camelCase name}}Nav,
+  permissions: {{camelCase name}}Permissions,
+} satisfies AppModule;

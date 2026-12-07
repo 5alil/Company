@@ -1,0 +1,32 @@
+.page {
+  display: grid;
+  gap: var(--space-3);
+  place-content: center;
+  justify-items: center;
+  min-block-size: 60vh;
+  padding: var(--space-6);
+  text-align: center;
+}
+
+.code {
+  font-size: var(--text-2xl);
+  font-weight: 700;
+  color: var(--color-text-muted);
+}
+
+.title {
+  font-size: var(--text-xl);
+}
+
+.body {
+  display: grid;
+  gap: var(--space-2);
+  max-inline-size: 48ch;
+  color: var(--color-text-muted);
+}
+
+.actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-block-start: var(--space-2);
+}

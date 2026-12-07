@@ -1,0 +1,52 @@
+import { fileURLToPath, URL } from 'node:url';
+import react from '@vitejs/plugin-react-swc';
+import { defineConfig, loadEnv } from 'vite';
+
+const fromSrc = (path: string) => fileURLToPath(new URL(`./src/${path}`, import.meta.url));
+
+const chunkGroups: Array<[name: string, pattern: RegExp]> = [
+  ['react', /[\\/]node_modules[\\/](react|react-dom|scheduler|react-router)[\\/]/],
+  ['query', /[\\/]node_modules[\\/]@tanstack[\\/]/],
+  ['i18n', /[\\/]node_modules[\\/](i18next|react-i18next)[\\/]/],
+  ['forms', /[\\/]node_modules[\\/](zod|react-hook-form|@hookform)[\\/]/],
+];
+
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), '');
+  // Web.Bff (YARP) address for the dev proxy. Not a VITE_ variable, so it never reaches the bundle.
+  const bffUrl = env.BFF_URL ?? 'http://localhost:5016';
+
+  return {
+    plugins: [react()],
+    resolve: {
+      // Same aliases as tsconfig.app.json "paths". Declared here (not via a tsconfig-paths plugin)
+      // so they also work inside SCSS: `@use '@shared/styles' as *;`.
+      alias: {
+        '@app': fromSrc('app'),
+        '@modules': fromSrc('modules'),
+        '@shared': fromSrc('shared'),
+        '@test': fromSrc('test'),
+      },
+    },
+    server: {
+      port: 5173,
+      proxy: {
+        '/api': { target: bffUrl, changeOrigin: true },
+        '/bff': { target: bffUrl, changeOrigin: true },
+      },
+    },
+    css: {
+      modules: { localsConvention: 'camelCaseOnly' as const },
+    },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (!id.includes('node_modules')) return undefined;
+            return chunkGroups.find(([, pattern]) => pattern.test(id))?.[0] ?? 'vendor';
+          },
+        },
+      },
+    },
+  };
+});

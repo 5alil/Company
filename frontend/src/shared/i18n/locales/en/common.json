@@ -1,0 +1,68 @@
+{
+  "app": {
+    "name": "Company",
+    "skipToContent": "Skip to content"
+  },
+  "actions": {
+    "save": "Save",
+    "cancel": "Cancel",
+    "confirm": "Confirm",
+    "retry": "Try again",
+    "back": "Back",
+    "search": "Search",
+    "clear": "Clear",
+    "close": "Close",
+    "add": "Add",
+    "remove": "Remove"
+  },
+  "nav": {
+    "label": "Main navigation",
+    "openMenu": "Open menu",
+    "closeMenu": "Close menu"
+  },
+  "user": {
+    "menu": "User menu",
+    "logout": "Sign out",
+    "language": "Language",
+    "theme": "Theme",
+    "themeLight": "Light",
+    "themeDark": "Dark"
+  },
+  "languages": {
+    "ar": "العربية",
+    "en": "English"
+  },
+  "auth": {
+    "signingIn": "Signing you in…",
+    "redirecting": "Redirecting to sign in…",
+    "callbackFailed": "Sign-in could not be completed.",
+    "signInAgain": "Sign in again",
+    "loggedOutTitle": "You are signed out",
+    "loggedOutBody": "Your session has ended. Sign in again to continue."
+  },
+  "errors": {
+    "notFoundTitle": "Page not found",
+    "notFoundBody": "The page you are looking for does not exist or was moved.",
+    "forbiddenTitle": "Access denied",
+    "forbiddenBody": "You do not have permission to view this page.",
+    "unexpectedTitle": "Something went wrong",
+    "unexpectedBody": "An unexpected error occurred. Try again, or contact support with the reference below.",
+    "reference": "Reference: {{id}}",
+    "network": "Cannot reach the server. Check your connection.",
+    "goHome": "Go to home"
+  },
+  "table": {
+    "empty": "No results",
+    "loading": "Loading…"
+  },
+  "pagination": {
+    "label": "Pagination",
+    "previous": "Previous",
+    "next": "Next",
+    "summary": "{{from}}–{{to}} of {{total}}"
+  },
+  "home": {
+    "title": "Welcome",
+    "body": "Choose a section from the menu."
+  }
+}

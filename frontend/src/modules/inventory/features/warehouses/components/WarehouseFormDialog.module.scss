@@ -1,0 +1,9 @@
+.form {
+  display: grid;
+  gap: var(--space-4);
+  min-inline-size: min(28rem, 80vw);
+}
+
+.code {
+  text-transform: uppercase;
+}

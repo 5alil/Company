@@ -1,0 +1,41 @@
+{
+  "nav": {
+    "section": "Inventory",
+    "warehouses": "Warehouses"
+  },
+  "warehouses": {
+    "title": "Warehouses",
+    "subtitle": "Warehouses of the inventory service, stored in the INVENTORY schema.",
+    "new": "New warehouse",
+    "edit": "Edit",
+    "delete": "Delete",
+    "searchLabel": "Search warehouses",
+    "searchPlaceholder": "Search by code, name or location",
+    "actionsColumn": "Actions",
+    "emptyTitle": "No warehouses yet",
+    "emptyBody": "Add the first warehouse to get started.",
+    "noMatches": "No warehouses match your search.",
+    "loadFailed": "Warehouses could not be loaded.",
+    "fields": {
+      "code": "Code",
+      "name": "Name",
+      "location": "Location"
+    },
+    "codeHint": "For example WH-CAI-01. Letters, digits and '-'.",
+    "createTitle": "New warehouse",
+    "editTitle": "Edit warehouse",
+    "deleteTitle": "Delete warehouse",
+    "deleteBody": "Delete {{name}} ({{code}})? This cannot be undone.",
+    "saveFailed": "The warehouse could not be saved.",
+    "deleteFailed": "The warehouse could not be deleted.",
+    "validation": {
+      "codeRequired": "Code is required.",
+      "codeInvalid": "Use 2-20 characters: letters, digits and '-'.",
+      "codeTaken": "Another warehouse already uses this code.",
+      "nameRequired": "Name is required.",
+      "nameTooLong": "Name must be at most 200 characters.",
+      "locationRequired": "Location is required.",
+      "locationTooLong": "Location must be at most 200 characters."
+    }
+  }
+}

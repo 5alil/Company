@@ -1,0 +1,8 @@
+import { useTranslation } from 'react-i18next';
+import { Button } from '@shared/ui';
+
+/** Action feature: used inside other pages through this feature's index.ts. Wrap in <Can> for its permission. */
+export function {{pascalCase name}}() {
+  const { t } = useTranslation('{{kebabCase module}}');
+  return <Button>{t('{{camelCase name}}.button', { defaultValue: '{{titleCase name}}' })}</Button>;
+}

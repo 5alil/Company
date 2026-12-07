@@ -1,0 +1,34 @@
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { createWarehouse, deleteWarehouse, updateWarehouse } from '@shared/api/generated/inventory/inventory';
+import type { WarehouseRequest } from '@shared/api/generated/inventory/model';
+import { inventoryKeys } from '../../../shared/api/queryKeys';
+
+/** Create, update and delete. Each one refreshes every warehouses list on success. */
+
+export function useCreateWarehouseMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (request: WarehouseRequest) => createWarehouse(request),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: inventoryKeys.warehouses.lists() }),
+  });
+}
+
+export function useUpdateWarehouseMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, request }: { id: string; request: WarehouseRequest }) => updateWarehouse(id, request),
+    onSuccess: (warehouse) =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: inventoryKeys.warehouses.lists() }),
+        queryClient.invalidateQueries({ queryKey: inventoryKeys.warehouses.detail(warehouse.id) }),
+      ]),
+  });
+}
+
+export function useDeleteWarehouseMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => deleteWarehouse(id),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: inventoryKeys.warehouses.lists() }),
+  });
+}

@@ -1,0 +1,10 @@
+import { screen } from '@testing-library/react';
+import { renderWithProviders } from '@test/render';
+import { {{pascalCase name}}Page } from '.';
+
+describe('{{kebabCase name}}', () => {
+  it('renders the page heading', async () => {
+    renderWithProviders(<{{pascalCase name}}Page />);
+    expect(await screen.findByRole('heading', { level: 1 })).toBeInTheDocument();
+  });
+});

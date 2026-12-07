@@ -1,0 +1,28 @@
+@use '@shared/styles' as *;
+
+.topbar {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 11;
+  display: flex;
+  grid-area: topbar;
+  gap: var(--space-3);
+  align-items: center;
+  min-inline-size: 0;
+  padding-inline: var(--space-4);
+  background: var(--color-surface);
+  border-block-end: 1px solid var(--color-border);
+}
+
+.menu-button {
+  @include up(tablet) {
+    display: none;
+  }
+}
+
+.brand {
+  @include truncate;
+
+  min-inline-size: 0;
+  font-weight: 700;
+}

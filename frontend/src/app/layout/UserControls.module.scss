@@ -1,0 +1,49 @@
+@use '@shared/styles' as *;
+
+.controls {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.user {
+  @include truncate;
+
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}
+
+// Topbar row: from tablet width up.
+.bar {
+  margin-inline-start: auto;
+
+  .language {
+    inline-size: auto;
+  }
+
+  .user {
+    max-inline-size: 16ch;
+  }
+
+  @include down(tablet) {
+    display: none;
+  }
+}
+
+// Mobile nav drawer: stacked, full width, below the nav sections.
+.drawer {
+  flex-direction: column;
+  align-items: stretch;
+  padding-block-start: var(--space-4);
+  padding-inline: var(--space-3);
+  border-block-start: 1px solid var(--color-border);
+
+  .user {
+    font-weight: 600;
+    color: var(--color-text);
+  }
+
+  @include up(tablet) {
+    display: none;
+  }
+}

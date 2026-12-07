@@ -1,0 +1,57 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\BuildingBlocks\BB.Domain\BB.Domain.csproj" />
+    <ProjectReference Include="..\..\BuildingBlocks\BB.Application\BB.Application.csproj" />
+    <ProjectReference Include="..\..\BuildingBlocks\BB.Infrastructure\BB.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\BuildingBlocks\BB.Messaging\BB.Messaging.csproj" />
+    <ProjectReference Include="..\..\BuildingBlocks\BB.Security\BB.Security.csproj" />
+    <ProjectReference Include="..\..\BuildingBlocks\BB.Observability\BB.Observability.csproj" />
+    <ProjectReference Include="..\..\BuildingBlocks\BB.Web\BB.Web.csproj" />
+    <ProjectReference Include="..\..\Services\Sales\src\Sales.Domain\Sales.Domain.csproj" />
+    <ProjectReference Include="..\..\Services\Sales\src\Sales.Application\Sales.Application.csproj" />
+    <ProjectReference Include="..\..\Services\Sales\src\Sales.Infrastructure\Sales.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\Services\Sales\src\Sales.Api\Sales.Api.csproj" />
+    <ProjectReference Include="..\..\Services\Sales\src\Sales.Contracts\Sales.Contracts.csproj" />
+    <ProjectReference Include="..\..\Services\Inventory\src\Inventory.Domain\Inventory.Domain.csproj" />
+    <ProjectReference Include="..\..\Services\Inventory\src\Inventory.Application\Inventory.Application.csproj" />
+    <ProjectReference Include="..\..\Services\Inventory\src\Inventory.Infrastructure\Inventory.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\Services\Inventory\src\Inventory.Api\Inventory.Api.csproj" />
+    <ProjectReference Include="..\..\Services\Inventory\src\Inventory.Contracts\Inventory.Contracts.csproj" />
+    <ProjectReference Include="..\..\Services\Payments\src\Payments.Domain\Payments.Domain.csproj" />
+    <ProjectReference Include="..\..\Services\Payments\src\Payments.Application\Payments.Application.csproj" />
+    <ProjectReference Include="..\..\Services\Payments\src\Payments.Infrastructure\Payments.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\Services\Payments\src\Payments.Api\Payments.Api.csproj" />
+    <ProjectReference Include="..\..\Services\Payments\src\Payments.Contracts\Payments.Contracts.csproj" />
+    <ProjectReference Include="..\..\Platform\Authorization\src\AuthZ.Domain\AuthZ.Domain.csproj" />
+    <ProjectReference Include="..\..\Platform\Authorization\src\AuthZ.Application\AuthZ.Application.csproj" />
+    <ProjectReference Include="..\..\Platform\Authorization\src\AuthZ.Infrastructure\AuthZ.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\Platform\Authorization\src\AuthZ.Api\AuthZ.Api.csproj" />
+    <ProjectReference Include="..\..\Platform\Authorization\src\AuthZ.Contracts\AuthZ.Contracts.csproj" />
+    <ProjectReference Include="..\..\Platform\Audit\src\Audit.Domain\Audit.Domain.csproj" />
+    <ProjectReference Include="..\..\Platform\Audit\src\Audit.Application\Audit.Application.csproj" />
+    <ProjectReference Include="..\..\Platform\Audit\src\Audit.Infrastructure\Audit.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\Platform\Audit\src\Audit.Api\Audit.Api.csproj" />
+    <ProjectReference Include="..\..\Platform\Audit\src\Audit.Contracts\Audit.Contracts.csproj" />
+    <ProjectReference Include="..\..\Platform\Authorization\src\Platform.Authorization.Client\Platform.Authorization.Client.csproj" />
+    <ProjectReference Include="..\..\Platform\Audit\src\Platform.Audit.Client\Platform.Audit.Client.csproj" />
+    <ProjectReference Include="..\..\BFF\Web.Bff\Web.Bff.csproj" />
+  </ItemGroup>
+
+</Project>

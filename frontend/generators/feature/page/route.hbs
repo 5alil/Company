@@ -1,0 +1,6 @@
+
+  {
+    path: '{{kebabCase name}}',
+    // handle: { permission: {{camelCase module}}Permissions.<resource>.<action> },
+    lazy: () => import('./features/{{kebabCase name}}').then((m) => ({ Component: m.{{pascalCase name}}Page })),
+  },$1

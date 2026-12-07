@@ -1,0 +1,68 @@
+{
+  "app": {
+    "name": "الشركة",
+    "skipToContent": "انتقل إلى المحتوى"
+  },
+  "actions": {
+    "save": "حفظ",
+    "cancel": "إلغاء",
+    "confirm": "تأكيد",
+    "retry": "حاول مرة أخرى",
+    "back": "رجوع",
+    "search": "بحث",
+    "clear": "مسح",
+    "close": "إغلاق",
+    "add": "إضافة",
+    "remove": "حذف"
+  },
+  "nav": {
+    "label": "القائمة الرئيسية",
+    "openMenu": "فتح القائمة",
+    "closeMenu": "إغلاق القائمة"
+  },
+  "user": {
+    "menu": "قائمة المستخدم",
+    "logout": "تسجيل الخروج",
+    "language": "اللغة",
+    "theme": "المظهر",
+    "themeLight": "فاتح",
+    "themeDark": "داكن"
+  },
+  "languages": {
+    "ar": "العربية",
+    "en": "English"
+  },
+  "auth": {
+    "signingIn": "جارٍ تسجيل الدخول…",
+    "redirecting": "جارٍ التحويل إلى صفحة الدخول…",
+    "callbackFailed": "تعذّر إكمال تسجيل الدخول.",
+    "signInAgain": "سجّل الدخول مرة أخرى",
+    "loggedOutTitle": "تم تسجيل خروجك",
+    "loggedOutBody": "انتهت جلستك. سجّل الدخول مرة أخرى للمتابعة."
+  },
+  "errors": {
+    "notFoundTitle": "الصفحة غير موجودة",
+    "notFoundBody": "الصفحة التي تبحث عنها غير موجودة أو تم نقلها.",
+    "forbiddenTitle": "غير مصرّح",
+    "forbiddenBody": "ليست لديك صلاحية لعرض هذه الصفحة.",
+    "unexpectedTitle": "حدث خطأ ما",
+    "unexpectedBody": "حدث خطأ غير متوقع. حاول مرة أخرى، أو تواصل مع الدعم مع ذكر المرجع أدناه.",
+    "reference": "المرجع: {{id}}",
+    "network": "تعذّر الوصول إلى الخادم. تحقق من الاتصال.",
+    "goHome": "الذهاب إلى الرئيسية"
+  },
+  "table": {
+    "empty": "لا توجد نتائج",
+    "loading": "جارٍ التحميل…"
+  },
+  "pagination": {
+    "label": "التنقل بين الصفحات",
+    "previous": "السابق",
+    "next": "التالي",
+    "summary": "{{from}}–{{to}} من {{total}}"
+  },
+  "home": {
+    "title": "مرحبًا",
+    "body": "اختر قسمًا من القائمة."
+  }
+}

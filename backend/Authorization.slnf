@@ -1,0 +1,24 @@
+{
+  "solution": {
+    "path": "Company.sln",
+    "projects": [
+      "BuildingBlocks\\BB.Domain\\BB.Domain.csproj",
+      "BuildingBlocks\\BB.Application\\BB.Application.csproj",
+      "BuildingBlocks\\BB.Infrastructure\\BB.Infrastructure.csproj",
+      "BuildingBlocks\\BB.Messaging\\BB.Messaging.csproj",
+      "BuildingBlocks\\BB.Security\\BB.Security.csproj",
+      "BuildingBlocks\\BB.Observability\\BB.Observability.csproj",
+      "BuildingBlocks\\BB.Web\\BB.Web.csproj",
+      "Platform\\Authorization\\src\\AuthZ.Domain\\AuthZ.Domain.csproj",
+      "Platform\\Authorization\\src\\AuthZ.Application\\AuthZ.Application.csproj",
+      "Platform\\Authorization\\src\\AuthZ.Infrastructure\\AuthZ.Infrastructure.csproj",
+      "Platform\\Authorization\\src\\AuthZ.Api\\AuthZ.Api.csproj",
+      "Platform\\Authorization\\src\\AuthZ.Contracts\\AuthZ.Contracts.csproj",
+      "Platform\\Authorization\\tests\\AuthZ.Domain.Tests\\AuthZ.Domain.Tests.csproj",
+      "Platform\\Authorization\\tests\\AuthZ.Application.Tests\\AuthZ.Application.Tests.csproj",
+      "Platform\\Authorization\\tests\\AuthZ.IntegrationTests\\AuthZ.IntegrationTests.csproj",
+      "Platform\\Authorization\\src\\Platform.Authorization.Client\\Platform.Authorization.Client.csproj",
+      "Platform\\Authorization\\tests\\Platform.Authorization.Client.Tests\\Platform.Authorization.Client.Tests.csproj"
+    ]
+  }
+}
