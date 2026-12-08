@@ -71,3 +71,21 @@ export async function toApiError(response: Response, correlationId: string | nul
   }
   return new ApiError(response.status, problem, correlationId);
 }
+
+/** Known error code → the form field it belongs to and the i18n key of its message. */
+export type ErrorCodeMap = Readonly<Record<string, readonly [field: string, messageKey: string]>>;
+
+/**
+ * Field errors of a failed save, for react-hook-form: the server's messages keyed by camelCase field, where an error
+ * code listed in `known` is replaced by its i18n key on its field (the server's text is English only). Undefined when
+ * the error is not an API error. A message for no field is under the key ''.
+ */
+export function fieldErrorsFor(error: unknown, known: ErrorCodeMap): Record<string, string> | undefined {
+  if (!isApiError(error)) return undefined;
+  const result = { ...error.fieldErrors };
+  for (const code of error.problem.codes ?? []) {
+    const match = known[code];
+    if (match) result[match[0]] = match[1];
+  }
+  return result;
+}

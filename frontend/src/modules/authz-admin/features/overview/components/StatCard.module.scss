@@ -1,0 +1,33 @@
+.card {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-4);
+  color: inherit;
+  text-decoration: none;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.link:hover {
+  border-color: var(--color-primary);
+}
+
+.value {
+  font-size: var(--text-2xl);
+  font-weight: 700;
+}
+
+.label {
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}
+
+.neutral {
+  border-color: var(--color-border);
+}
+
+.warning {
+  color: var(--color-warning);
+  background: var(--color-warning-bg);
+}

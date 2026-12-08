@@ -115,7 +115,7 @@ export const getListCustomersQueryKey = (params?: ListCustomersParams,) => {
     }
 
 
-export const getListCustomersQueryOptions = <TData = Awaited<ReturnType<typeof listCustomers>>, TError = unknown>(params?: ListCustomersParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listCustomers>>, TError, TData>>, request?: SecondParameter<typeof httpRequest>}
+export const getListCustomersQueryOptions = <TData = Awaited<ReturnType<typeof listCustomers>>, TError = ProblemDetails>(params?: ListCustomersParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listCustomers>>, TError, TData>>, request?: SecondParameter<typeof httpRequest>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -134,14 +134,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type ListCustomersQueryResult = NonNullable<Awaited<ReturnType<typeof listCustomers>>>
-export type ListCustomersQueryError = unknown
+export type ListCustomersQueryError = ProblemDetails
 
 
 /**
  * One page of customers ordered by name. `search` matches name or email (case-insensitive) or phone.
  * @summary List customers
  */
-export function useListCustomers<TData = Awaited<ReturnType<typeof listCustomers>>, TError = unknown>(
+export function useListCustomers<TData = Awaited<ReturnType<typeof listCustomers>>, TError = ProblemDetails>(
  params: undefined |  ListCustomersParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listCustomers>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof listCustomers>>,
@@ -155,7 +155,7 @@ export function useListCustomers<TData = Awaited<ReturnType<typeof listCustomers
  * One page of customers ordered by name. `search` matches name or email (case-insensitive) or phone.
  * @summary List customers
  */
-export function useListCustomers<TData = Awaited<ReturnType<typeof listCustomers>>, TError = unknown>(
+export function useListCustomers<TData = Awaited<ReturnType<typeof listCustomers>>, TError = ProblemDetails>(
  params?: ListCustomersParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listCustomers>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof listCustomers>>,
@@ -169,7 +169,7 @@ export function useListCustomers<TData = Awaited<ReturnType<typeof listCustomers
  * One page of customers ordered by name. `search` matches name or email (case-insensitive) or phone.
  * @summary List customers
  */
-export function useListCustomers<TData = Awaited<ReturnType<typeof listCustomers>>, TError = unknown>(
+export function useListCustomers<TData = Awaited<ReturnType<typeof listCustomers>>, TError = ProblemDetails>(
  params?: ListCustomersParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listCustomers>>, TError, TData>>, request?: SecondParameter<typeof httpRequest>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -177,7 +177,7 @@ export function useListCustomers<TData = Awaited<ReturnType<typeof listCustomers
  * One page of customers ordered by name. `search` matches name or email (case-insensitive) or phone.
  * @summary List customers
  */
-export function useListCustomers<TData = Awaited<ReturnType<typeof listCustomers>>, TError = unknown>(
+export function useListCustomers<TData = Awaited<ReturnType<typeof listCustomers>>, TError = ProblemDetails>(
  params?: ListCustomersParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listCustomers>>, TError, TData>>, request?: SecondParameter<typeof httpRequest>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -224,7 +224,7 @@ export const createCustomer = async (customerRequest: CustomerRequest, options?:
 
 export const getCreateCustomerMutationKey = () => ['createCustomer'] as const;
 
-export const getCreateCustomerMutationOptions = <TError = HttpValidationProblemDetails,
+export const getCreateCustomerMutationOptions = <TError = HttpValidationProblemDetails | ProblemDetails,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createCustomer>>, TError,CreateCustomerMutationVariables, TContext>, request?: SecondParameter<typeof httpRequest>}
 ): UseMutationOptions<Awaited<ReturnType<typeof createCustomer>>, TError,CreateCustomerMutationVariables, TContext> => {
 
@@ -253,14 +253,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type CreateCustomerMutationResult = NonNullable<Awaited<ReturnType<typeof createCustomer>>>
     export type CreateCustomerMutationBody = CustomerRequest
-    export type CreateCustomerMutationError = HttpValidationProblemDetails
+    export type CreateCustomerMutationError = HttpValidationProblemDetails | ProblemDetails
     export type CreateCustomerMutationVariables = {data: CustomerRequest}
 
     /**
  * Name, email and phone are required. The email is stored lower-case and must be unique. `defaultWarehouseId` is optional and must be an active warehouse from GET /warehouses. 400: invalid fields (`errors` is keyed by field). 409: the email is already used.
  * @summary Create a customer
  */
-export const useCreateCustomer = <TError = HttpValidationProblemDetails,
+export const useCreateCustomer = <TError = HttpValidationProblemDetails | ProblemDetails,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createCustomer>>, TError,CreateCustomerMutationVariables, TContext>, request?: SecondParameter<typeof httpRequest>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof createCustomer>>,
@@ -555,7 +555,7 @@ export const getListSalesWarehousesQueryKey = () => {
     }
 
 
-export const getListSalesWarehousesQueryOptions = <TData = Awaited<ReturnType<typeof listSalesWarehouses>>, TError = unknown>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listSalesWarehouses>>, TError, TData>>, request?: SecondParameter<typeof httpRequest>}
+export const getListSalesWarehousesQueryOptions = <TData = Awaited<ReturnType<typeof listSalesWarehouses>>, TError = ProblemDetails>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listSalesWarehouses>>, TError, TData>>, request?: SecondParameter<typeof httpRequest>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -574,14 +574,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type ListSalesWarehousesQueryResult = NonNullable<Awaited<ReturnType<typeof listSalesWarehouses>>>
-export type ListSalesWarehousesQueryError = unknown
+export type ListSalesWarehousesQueryError = ProblemDetails
 
 
 /**
  * Active warehouses ordered by code, as received from Inventory on Kafka topic `inventory.warehouses.v1`. Used to pick a customer's default warehouse. Changes made in Inventory show up here after the event is consumed (about a second).
  * @summary List warehouses (copy from Inventory)
  */
-export function useListSalesWarehouses<TData = Awaited<ReturnType<typeof listSalesWarehouses>>, TError = unknown>(
+export function useListSalesWarehouses<TData = Awaited<ReturnType<typeof listSalesWarehouses>>, TError = ProblemDetails>(
   options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listSalesWarehouses>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof listSalesWarehouses>>,
@@ -595,7 +595,7 @@ export function useListSalesWarehouses<TData = Awaited<ReturnType<typeof listSal
  * Active warehouses ordered by code, as received from Inventory on Kafka topic `inventory.warehouses.v1`. Used to pick a customer's default warehouse. Changes made in Inventory show up here after the event is consumed (about a second).
  * @summary List warehouses (copy from Inventory)
  */
-export function useListSalesWarehouses<TData = Awaited<ReturnType<typeof listSalesWarehouses>>, TError = unknown>(
+export function useListSalesWarehouses<TData = Awaited<ReturnType<typeof listSalesWarehouses>>, TError = ProblemDetails>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listSalesWarehouses>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof listSalesWarehouses>>,
@@ -609,7 +609,7 @@ export function useListSalesWarehouses<TData = Awaited<ReturnType<typeof listSal
  * Active warehouses ordered by code, as received from Inventory on Kafka topic `inventory.warehouses.v1`. Used to pick a customer's default warehouse. Changes made in Inventory show up here after the event is consumed (about a second).
  * @summary List warehouses (copy from Inventory)
  */
-export function useListSalesWarehouses<TData = Awaited<ReturnType<typeof listSalesWarehouses>>, TError = unknown>(
+export function useListSalesWarehouses<TData = Awaited<ReturnType<typeof listSalesWarehouses>>, TError = ProblemDetails>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listSalesWarehouses>>, TError, TData>>, request?: SecondParameter<typeof httpRequest>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -617,7 +617,7 @@ export function useListSalesWarehouses<TData = Awaited<ReturnType<typeof listSal
  * Active warehouses ordered by code, as received from Inventory on Kafka topic `inventory.warehouses.v1`. Used to pick a customer's default warehouse. Changes made in Inventory show up here after the event is consumed (about a second).
  * @summary List warehouses (copy from Inventory)
  */
-export function useListSalesWarehouses<TData = Awaited<ReturnType<typeof listSalesWarehouses>>, TError = unknown>(
+export function useListSalesWarehouses<TData = Awaited<ReturnType<typeof listSalesWarehouses>>, TError = ProblemDetails>(
   options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listSalesWarehouses>>, TError, TData>>, request?: SecondParameter<typeof httpRequest>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {

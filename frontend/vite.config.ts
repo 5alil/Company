@@ -35,7 +35,8 @@ export default defineConfig(({ mode }) => {
         '/bff': { target: bffUrl, changeOrigin: true },
         // Identity's sign-in pages (authorize, account) through the gateway. Host is kept (no changeOrigin) so
         // Identity sees this origin in X-Forwarded-Host and sends the browser back here, not to :5016.
-        '/identity': { target: bffUrl, changeOrigin: false },
+        // A regex anchored on "/identity/" so app pages such as /identity-admin/users stay with the SPA.
+        '^/identity/': { target: bffUrl, changeOrigin: false },
       },
     },
     css: {

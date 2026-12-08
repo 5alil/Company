@@ -25,8 +25,9 @@ public static class RoleEndpoints
         group.MapGet("/", ListRoles)
             .WithName("ListRoles")
             .WithSummary("List roles")
-            .WithDescription("System roles first, then by name, with their permission codes and number of users.")
-            .RequirePermission(AuthorizationPermissions.RolesView);
+            .WithDescription("System roles first, then by name, with their permission codes and number of users. "
+                + "Also readable with `Authorization.UserRoles.Manage`, to pick the roles to assign.")
+            .RequirePermission(AuthorizationPermissions.RolesView, AuthorizationPermissions.UserRolesManage);
 
         group.MapGet("/{id:guid}", GetRoleById)
             .WithName("GetRoleById")

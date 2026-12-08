@@ -411,12 +411,14 @@ Open http://localhost:5173: you land on the login page. Sign in as `admin` (firs
 
 - http://localhost:5173/sales/customers
 - http://localhost:5173/inventory/warehouses
+- http://localhost:5173/authz-admin/overview (**Administration**: users, sessions, roles, user roles, permissions; see
+  [Admin console](#admin-console-auth-plan-phase-4))
 - http://localhost:8080 (Kafka UI)
 
 Try the Kafka example: add a warehouse in **Inventory → Warehouses**, then open **Sales → Customers → New customer**:
 the new warehouse is in the **Default warehouse** drop-down.
 
-The Vite dev server proxies `/api`, `/bff` and `/identity` to `Web.Bff`, so the SPA, the sign-in endpoints and
+The Vite dev server proxies `/api`, `/bff` and `/identity/` to `Web.Bff`, so the SPA, the sign-in endpoints and
 Identity's sign-in pages share one origin. `VITE_API_MOCKING` is `false`; set it to `true` in `.env.development` only to
 work on the UI without the backend (MSW then mocks the `/bff/auth` endpoints with a dev user).
 
@@ -478,8 +480,28 @@ names, and the token carries none.
 - The SPA hides what the user may not do (`<Can>`, route and sidebar permissions); the API enforces.
 
 Admin API (Swagger → Authorization): `/catalog`, `/roles` (CRUD, `/roles/{id}/users`), `/users` (search, a user's roles
-and effective permissions with their source role), `POST /users/{id}/roles`, `DELETE /users/{id}/roles/{roleId}`. The
-admin screens come in phase 4.
+and effective permissions with their source role), `POST /users/{id}/roles`, `DELETE /users/{id}/roles/{roleId}`,
+`/overview` (counters for the admin home).
+
+### Admin console (auth plan, phase 4)
+
+The sidebar shows **Administration** (الإدارة) only to users holding an admin permission; each screen and action needs
+its own permission, and the API enforces the same ones.
+
+| Screen | URL | Permission |
+|---|---|---|
+| Overview | `/authz-admin/overview` | `Authorization.Catalog.View` |
+| Users (create local user with a temporary password, edit, disable/enable, reset password, unlock) | `/identity-admin/users` | `Identity.Users.View` / `Manage` |
+| Sessions (end one or all) | `/identity-admin/sessions` | `Identity.Sessions.Manage` |
+| Roles (permissions grouped by service; system role read-only) | `/authz-admin/roles` | `Authorization.Roles.View` / `Manage` |
+| User roles (assign / remove, users with no role) | `/authz-admin/user-roles` | `Authorization.UserRoles.Manage` |
+| User permissions (read-only, with the source role) | `/authz-admin/user-permissions` | `Authorization.Roles.View` or `UserRoles.Manage` |
+| Permission catalog | `/authz-admin/permissions-catalog` | `Authorization.Catalog.View` |
+
+Try it: as `admin`, create a user in **Users**, create a role in **Roles** (for example `Sales.Customers.View` +
+`Inventory.Warehouses.Manage`), assign it in **User roles**, and sign in as that user (they must change the temporary
+password). Remove the role while they are signed in: their next action shows they lost access, within about a second.
+The Overview lists services whose manifest has not arrived, compared with `AuthZ:Catalog:ExpectedServices`.
 
 ---
 

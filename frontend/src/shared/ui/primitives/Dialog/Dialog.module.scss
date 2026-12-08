@@ -19,6 +19,10 @@
   }
 }
 
+.wide {
+  inline-size: min(44rem, calc(100vw - 2rem));
+}
+
 .content {
   display: grid;
   gap: var(--space-4);

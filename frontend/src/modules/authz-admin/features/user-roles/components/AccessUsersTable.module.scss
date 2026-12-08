@@ -1,0 +1,34 @@
+.user {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.name {
+  font-weight: 600;
+}
+
+.user-name {
+  font-family: ui-monospace, monospace;
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+.badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.link {
+  padding-inline: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--color-primary);
+}

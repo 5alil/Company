@@ -18,7 +18,8 @@
   "nav": {
     "label": "Main navigation",
     "openMenu": "Open menu",
-    "closeMenu": "Close menu"
+    "closeMenu": "Close menu",
+    "administration": "Administration"
   },
   "user": {
     "menu": "User menu",
@@ -75,7 +76,9 @@
     "unexpectedBody": "An unexpected error occurred. Try again, or contact support with the reference below.",
     "reference": "Reference: {{id}}",
     "network": "Cannot reach the server. Check your connection.",
-    "goHome": "Go to home"
+    "goHome": "Go to home",
+    "forbiddenAction": "You do not have permission to do this.",
+    "forbiddenActionBody": "Ask an administrator for access."
   },
   "table": {
     "empty": "No results",

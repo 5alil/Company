@@ -1,6 +1,9 @@
 # Company — Frontend
 
-Skeleton built from `FRONTEND-STRUCTURE.md`: folders, files, tooling and app wiring. Business features are stubs (marked `TODO`).
+Built from `FRONTEND-STRUCTURE.md`. Modules: `sales` (customers), `inventory` (warehouses), and the admin console
+`authz-admin` (overview, roles, user roles, user permissions, permission catalog) and `identity-admin` (users,
+sessions). The two admin modules set `navSection: 'common:nav.administration'`, so the sidebar shows them as one
+**Administration** section.
 
 ## Run
 
@@ -9,7 +12,7 @@ npm install
 npm run dev        # http://localhost:5173
 ```
 
-The dev server proxies `/api`, `/bff` and `/identity` to Web.Bff (`BFF_URL`, default `http://localhost:5016`), and you sign in for real on `/login` (Identity + Web.Bff must run, see the root README). `VITE_API_MOCKING=true` in `.env.development` serves the `/bff/auth` endpoints from MSW instead, to work on the UI without the backend.
+The dev server proxies `/api`, `/bff` and `/identity/` (anchored, so `/identity-admin/...` pages stay with the SPA) to Web.Bff (`BFF_URL`, default `http://localhost:5016`), and you sign in for real on `/login` (Identity + Web.Bff must run, see the root README). `VITE_API_MOCKING=true` in `.env.development` serves the `/bff/auth` endpoints from MSW instead, to work on the UI without the backend.
 
 | Script | What it does |
 |---|---|
@@ -17,7 +20,7 @@ The dev server proxies `/api`, `/bff` and `/identity` to Web.Bff (`BFF_URL`, def
 | `npm run build` | Typecheck + production build to `dist/` |
 | `npm test` | Vitest (jsdom + MSW) |
 | `npm run lint` | ESLint (incl. folder boundaries) + stylelint |
-| `npm run generate:api` | Orval: OpenAPI → `src/shared/api/generated/<service>/` |
+| `npm run generate:api` | Orval: OpenAPI of Sales, Inventory, Identity and Authorization (through Web.Bff, which must run) → `src/shared/api/generated/<service>/` |
 | `npm run generate:module -- <name>` | New business module |
 | `npm run generate:feature -- <module> <feature> [page\|action]` | New feature slice + route |
 
@@ -34,4 +37,6 @@ The dev server proxies `/api`, `/bff` and `/identity` to Web.Bff (`BFF_URL`, def
 ## Open items for the backend team
 
 - Web.Bff auth contract: see the comment at the top of `src/app/auth/authApi.ts` (`/bff/auth/login|token|refresh|me|logout`, Identity's `/account/login|change-password`). Silent refresh lives in `shared/api/httpClient.ts` (`setSessionRefresher`, `refreshSession`).
-- OpenAPI URL per service, routed through YARP. `orval.config.ts` has the expected entries commented out.
+- OpenAPI URL per service, routed through YARP (`orval.config.ts`).
+- A `403` from any API call refetches `/bff/auth/me` (`onForbidden` in `shared/api/httpClient.ts`, used by
+  `AuthProvider`), so the menu and route guards follow a removed role on the user's next action.

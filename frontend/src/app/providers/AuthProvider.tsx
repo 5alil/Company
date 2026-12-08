@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { authApi, authKeys, type CallbackParams } from '@app/auth/authApi';
 import { AuthContext, type AuthContextValue, type AuthStatus } from '@app/auth/useAuth';
-import { onUnauthorized, refreshSession, setSessionRefresher } from '@shared/api/httpClient';
+import { onForbidden, onUnauthorized, refreshSession, setSessionRefresher } from '@shared/api/httpClient';
 import { isApiError } from '@shared/api/problemDetails';
 import { PermissionsProvider } from '@shared/auth/permissions';
 import { tokenStorage } from '@shared/auth/tokenStorage';
@@ -57,6 +57,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [queryClient],
   );
 
+  // A 403 may mean the user's roles changed since /me was read: read the permissions again, so the menu and the route
+  // guards follow (the API already refuses). Several 403s at once share one refetch.
+  useEffect(
+    () =>
+      onForbidden(() => {
+        if (!queryClient.isFetching({ queryKey: authKeys.me })) void queryClient.invalidateQueries({ queryKey: authKeys.me });
+      }),
+    [queryClient],
+  );
+
   const {
     data: user,
     isError,
@@ -67,6 +77,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     queryFn: ({ signal }) => authApi.me(signal),
     enabled: hasToken === true,
     staleTime: 5 * 60_000,
+    // Coming back to the tab picks up role changes made meanwhile.
+    refetchOnWindowFocus: 'always',
     retry: false,
   });
 

@@ -1,0 +1,13 @@
+.form {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.fields {
+  display: grid;
+  gap: var(--space-4);
+  min-inline-size: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}

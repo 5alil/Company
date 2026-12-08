@@ -154,9 +154,24 @@ internal sealed class FakeUserAccessRepository : IUserAccessRepository, IUserAcc
 
     public void Add(UserAccessAggregate user) => All.Add(user);
 
+    /// <summary>Filters and pages like the Oracle read store; role names are left empty (not needed by the tests).</summary>
     public Task<PagedResult<UserSummaryDto>> ListAsync(
-        string? search, bool? withoutRoles, int page, int pageSize, CancellationToken cancellationToken) =>
-        throw new NotSupportedException("Read models are covered against Oracle.");
+        string? search, bool? withoutRoles, int page, int pageSize, CancellationToken cancellationToken)
+    {
+        var matches = All
+            .Where(u => search is null || u.UserName.Contains(search, StringComparison.OrdinalIgnoreCase))
+            .Where(u => withoutRoles is null || (u.Roles.Count == 0) == withoutRoles)
+            .OrderBy(u => u.UserName, StringComparer.Ordinal)
+            .ToList();
+        var items = matches
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .Select(u => new UserSummaryDto(
+                u.Id.Value, u.UserName, u.Email, u.DisplayName, u.IsActive, u.IsExternal,
+                [.. u.RoleIds.Select(r => new RoleRefDto(r.Value, string.Empty))]))
+            .ToList();
+        return Task.FromResult(new PagedResult<UserSummaryDto>(items, matches.Count, page, pageSize));
+    }
 
     Task<IReadOnlyList<UserSummaryDto>> IUserAccessReadStore.ListByRoleAsync(Guid roleId, CancellationToken cancellationToken) =>
         throw new NotSupportedException("Read models are covered against Oracle.");

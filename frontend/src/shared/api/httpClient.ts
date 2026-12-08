@@ -24,6 +24,18 @@ export function onUnauthorized(listener: UnauthorizedListener): () => void {
   return () => unauthorizedListeners.delete(listener);
 }
 
+type ForbiddenListener = () => void;
+const forbiddenListeners = new Set<ForbiddenListener>();
+
+/**
+ * app/auth subscribes here to re-read the user's permissions on 403: a role taken away by an administrator reaches the
+ * services within about a second, and the screens follow on the next refused call. Returns an unsubscribe function.
+ */
+export function onForbidden(listener: ForbiddenListener): () => void {
+  forbiddenListeners.add(listener);
+  return () => forbiddenListeners.delete(listener);
+}
+
 /** Gets a new access token and saves it in tokenStorage. Resolves false when the session is over. */
 export type SessionRefresher = () => Promise<boolean>;
 
@@ -98,6 +110,8 @@ async function send(url: string, options: HttpRequestOptions = {}, isRetry = fal
     await tokenStorage.clear();
     unauthorizedListeners.forEach((listener) => listener());
   }
+
+  if (response.status === 403 && !anonymous) forbiddenListeners.forEach((listener) => listener());
 
   if (!response.ok) {
     throw await toApiError(response, response.headers.get(CORRELATION_HEADER) ?? correlationId);

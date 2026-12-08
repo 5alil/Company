@@ -1,6 +1,8 @@
 import { salesModule } from '@modules/sales';
 import type { AppModule } from '@shared/types/module';
 import { inventoryModule } from '@modules/inventory';
+import { identityAdminModule } from '@modules/identity-admin';
+import { authzAdminModule } from '@modules/authz-admin';
 // plop:module-imports
 
 /**
@@ -10,5 +12,8 @@ import { inventoryModule } from '@modules/inventory';
 export const appModules: readonly AppModule[] = [
   salesModule,
   inventoryModule,
+  // Administration: the overview first, then roles and access, then users and sessions.
+  authzAdminModule,
+  identityAdminModule,
   // plop:module-list
 ];

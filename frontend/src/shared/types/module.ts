@@ -29,5 +29,10 @@ export interface AppModule {
   name: string;
   routes: ModuleRoute[];
   nav: NavItem[];
+  /**
+   * i18n key of the sidebar heading. Default: `<name>:nav.section`. Modules with the same key share one section, in
+   * module order (e.g. `identity-admin` and `authz-admin` under "Administration").
+   */
+  navSection?: string;
   permissions: Record<string, unknown>;
 }

@@ -31,8 +31,9 @@ const bffUrl = process.env.BFF_URL ?? 'http://localhost:5016';
 export default defineConfig({
   sales: service('sales', `${bffUrl}/api/sales/openapi/v1.json`),
   inventory: service('inventory', `${bffUrl}/api/inventory/openapi/v1.json`),
+  identity: service('identity', `${bffUrl}/api/identity/openapi/v1.json`),
+  authz: service('authz', `${bffUrl}/api/authz/openapi/v1.json`),
   // workflow: service('workflow', 'http://localhost:5016/api/workflow/openapi/v1.json'),
-  // authz: service('authz', 'http://localhost:5016/api/authz/openapi/v1.json'),
   // audit: service('audit', 'http://localhost:5016/api/audit/openapi/v1.json'),
 });
 

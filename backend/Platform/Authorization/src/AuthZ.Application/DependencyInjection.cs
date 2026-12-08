@@ -1,4 +1,6 @@
 using AuthZ.Application.DomainEventHandlers;
+using AuthZ.Application.Features.Overview.Queries.GetOverview;
+using AuthZ.Application.Features.PermissionCatalog;
 using AuthZ.Application.Features.PermissionCatalog.Queries.GetCatalog;
 using AuthZ.Application.Features.Roles.Commands.CreateRole;
 using AuthZ.Application.Features.Roles.Commands.DeleteRole;
@@ -19,15 +21,18 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace AuthZ.Application;
 
-/// <summary>Registers the Authorization use-case handlers, event handlers and the seed settings.</summary>
+/// <summary>Registers the Authorization use-case handlers, event handlers, and the seed and catalog settings.</summary>
 public static class DependencyInjection
 {
-    public static IServiceCollection AddAuthZApplication(this IServiceCollection services, AuthorizationSeed seed)
+    public static IServiceCollection AddAuthZApplication(
+        this IServiceCollection services, AuthorizationSeed seed, CatalogSettings? catalogSettings = null)
     {
         services.AddSingleton(seed);
+        services.AddSingleton(catalogSettings ?? new CatalogSettings());
         services.AddScoped<PublishEffectivePermissionsSnapshot>();
 
         services.AddScoped<GetCatalogQueryHandler>();
+        services.AddScoped<GetOverviewQueryHandler>();
 
         services.AddScoped<ListRolesQueryHandler>();
         services.AddScoped<GetRoleByIdQueryHandler>();

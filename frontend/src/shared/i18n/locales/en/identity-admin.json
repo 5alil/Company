@@ -1,0 +1,112 @@
+{
+  "nav": {
+    "section": "Administration",
+    "users": "Users",
+    "sessions": "Sessions"
+  },
+  "users": {
+    "title": "Users",
+    "subtitle": "People who can sign in. Local users sign in with a password, SSO users with their company account. What they may do comes from their roles.",
+    "new": "New user",
+    "searchLabel": "Search users",
+    "searchPlaceholder": "Search by user name, email or name",
+    "statusFilter": "Status",
+    "statusAll": "All statuses",
+    "status": {
+      "Active": "Active",
+      "Disabled": "Disabled",
+      "locked": "Locked",
+      "mustChangePassword": "Must change password"
+    },
+    "source": {
+      "Local": "Local",
+      "External": "SSO"
+    },
+    "fields": {
+      "user": "User",
+      "userName": "User name",
+      "displayName": "Display name",
+      "email": "Email",
+      "source": "Sign-in",
+      "status": "Status",
+      "lastSignIn": "Last sign-in",
+      "initialPassword": "Temporary password",
+      "newPassword": "New temporary password"
+    },
+    "never": "Never",
+    "actionsColumn": "Actions",
+    "edit": "Edit",
+    "disable": "Disable",
+    "enable": "Enable",
+    "resetPassword": "Reset password",
+    "unlock": "Unlock",
+    "sessions": "Sessions",
+    "createTitle": "New local user",
+    "editTitle": "Edit user",
+    "userNameHint": "3-64 characters: letters, digits, '.', '_', '@' or '-'. It cannot be changed later.",
+    "passwordHint": "Temporary: the user must change it at the first sign-in. At least 10 characters, with an upper-case letter, a lower-case letter and a digit.",
+    "created": "User {{name}} was created. Give them the temporary password: they must change it at the first sign-in. They have no access until a role is assigned.",
+    "assignRoles": "Assign roles",
+    "resetTitle": "Reset the password of {{name}}",
+    "resetBody": "Sets a temporary password, unlocks the user and ends their sessions. They must choose a new password at the next sign-in.",
+    "resetDone": "A temporary password was set for {{name}}.",
+    "disableTitle": "Disable user",
+    "disableBody": "Disable {{name}} ({{userName}})? They can no longer sign in, and their open sessions end now.",
+    "emptyTitle": "No users yet",
+    "noMatches": "No users match your search.",
+    "loadFailed": "Users could not be loaded.",
+    "saveFailed": "The user could not be saved.",
+    "actionFailed": "The action could not be completed.",
+    "validation": {
+      "userNameRequired": "User name is required.",
+      "userNameInvalid": "Use 3-64 characters: letters, digits, '.', '_', '@' or '-', starting with a letter or digit.",
+      "userNameTaken": "Another user already uses this user name.",
+      "displayNameRequired": "Display name is required.",
+      "displayNameTooLong": "Display name must be at most 200 characters.",
+      "emailRequired": "Email is required.",
+      "emailInvalid": "Email is not a valid address.",
+      "emailTaken": "Another user already uses this email.",
+      "passwordRequired": "Password is required.",
+      "passwordTooShort": "The password is too short.",
+      "passwordTooLong": "The password is too long.",
+      "passwordUppercase": "The password must contain an upper-case letter.",
+      "passwordLowercase": "The password must contain a lower-case letter.",
+      "passwordDigit": "The password must contain a digit.",
+      "passwordSymbol": "The password must contain a character that is not a letter or a digit."
+    }
+  },
+  "sessions": {
+    "title": "Sessions",
+    "subtitle": "Every sign-in opens a session. Ending a session stops its refresh at once; an access token already issued expires within 15 minutes.",
+    "pickUser": "Choose a user",
+    "searchLabel": "Search users",
+    "searchPlaceholder": "Search by user name, email or name",
+    "show": "Show sessions",
+    "showFor": "Show sessions of {{name}}",
+    "selectedUser": "Sessions of {{name}}",
+    "changeUser": "Choose another user",
+    "fields": {
+      "id": "Session",
+      "client": "Application",
+      "createdAt": "Started",
+      "status": "Status"
+    },
+    "status": {
+      "valid": "Active",
+      "revoked": "Ended",
+      "inactive": "Inactive",
+      "rejected": "Rejected"
+    },
+    "revoke": "End session",
+    "revokeLabel": "End session {{id}}",
+    "revokeAll": "End all sessions",
+    "revokeAllTitle": "End all sessions",
+    "revokeAllBody": "End every open session of {{name}}? They must sign in again.",
+    "revokedAll": "{{count}} sessions ended.",
+    "empty": "This user has no sessions.",
+    "noUsers": "No users match your search.",
+    "loadFailed": "Sessions could not be loaded.",
+    "usersLoadFailed": "Users could not be loaded.",
+    "actionFailed": "The session could not be ended."
+  }
+}

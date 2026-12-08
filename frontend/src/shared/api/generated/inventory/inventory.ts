@@ -115,7 +115,7 @@ export const getListWarehousesQueryKey = (params?: ListWarehousesParams,) => {
     }
 
 
-export const getListWarehousesQueryOptions = <TData = Awaited<ReturnType<typeof listWarehouses>>, TError = unknown>(params?: ListWarehousesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listWarehouses>>, TError, TData>>, request?: SecondParameter<typeof httpRequest>}
+export const getListWarehousesQueryOptions = <TData = Awaited<ReturnType<typeof listWarehouses>>, TError = ProblemDetails>(params?: ListWarehousesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listWarehouses>>, TError, TData>>, request?: SecondParameter<typeof httpRequest>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -134,14 +134,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type ListWarehousesQueryResult = NonNullable<Awaited<ReturnType<typeof listWarehouses>>>
-export type ListWarehousesQueryError = unknown
+export type ListWarehousesQueryError = ProblemDetails
 
 
 /**
  * One page of warehouses ordered by code. `search` matches code, name or location (case-insensitive).
  * @summary List warehouses
  */
-export function useListWarehouses<TData = Awaited<ReturnType<typeof listWarehouses>>, TError = unknown>(
+export function useListWarehouses<TData = Awaited<ReturnType<typeof listWarehouses>>, TError = ProblemDetails>(
  params: undefined |  ListWarehousesParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listWarehouses>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof listWarehouses>>,
@@ -155,7 +155,7 @@ export function useListWarehouses<TData = Awaited<ReturnType<typeof listWarehous
  * One page of warehouses ordered by code. `search` matches code, name or location (case-insensitive).
  * @summary List warehouses
  */
-export function useListWarehouses<TData = Awaited<ReturnType<typeof listWarehouses>>, TError = unknown>(
+export function useListWarehouses<TData = Awaited<ReturnType<typeof listWarehouses>>, TError = ProblemDetails>(
  params?: ListWarehousesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listWarehouses>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof listWarehouses>>,
@@ -169,7 +169,7 @@ export function useListWarehouses<TData = Awaited<ReturnType<typeof listWarehous
  * One page of warehouses ordered by code. `search` matches code, name or location (case-insensitive).
  * @summary List warehouses
  */
-export function useListWarehouses<TData = Awaited<ReturnType<typeof listWarehouses>>, TError = unknown>(
+export function useListWarehouses<TData = Awaited<ReturnType<typeof listWarehouses>>, TError = ProblemDetails>(
  params?: ListWarehousesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listWarehouses>>, TError, TData>>, request?: SecondParameter<typeof httpRequest>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
@@ -177,7 +177,7 @@ export function useListWarehouses<TData = Awaited<ReturnType<typeof listWarehous
  * One page of warehouses ordered by code. `search` matches code, name or location (case-insensitive).
  * @summary List warehouses
  */
-export function useListWarehouses<TData = Awaited<ReturnType<typeof listWarehouses>>, TError = unknown>(
+export function useListWarehouses<TData = Awaited<ReturnType<typeof listWarehouses>>, TError = ProblemDetails>(
  params?: ListWarehousesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listWarehouses>>, TError, TData>>, request?: SecondParameter<typeof httpRequest>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
@@ -224,7 +224,7 @@ export const createWarehouse = async (warehouseRequest: WarehouseRequest, option
 
 export const getCreateWarehouseMutationKey = () => ['createWarehouse'] as const;
 
-export const getCreateWarehouseMutationOptions = <TError = HttpValidationProblemDetails,
+export const getCreateWarehouseMutationOptions = <TError = HttpValidationProblemDetails | ProblemDetails,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createWarehouse>>, TError,CreateWarehouseMutationVariables, TContext>, request?: SecondParameter<typeof httpRequest>}
 ): UseMutationOptions<Awaited<ReturnType<typeof createWarehouse>>, TError,CreateWarehouseMutationVariables, TContext> => {
 
@@ -253,14 +253,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type CreateWarehouseMutationResult = NonNullable<Awaited<ReturnType<typeof createWarehouse>>>
     export type CreateWarehouseMutationBody = WarehouseRequest
-    export type CreateWarehouseMutationError = HttpValidationProblemDetails
+    export type CreateWarehouseMutationError = HttpValidationProblemDetails | ProblemDetails
     export type CreateWarehouseMutationVariables = {data: WarehouseRequest}
 
     /**
  * Code, name and location are required. The code is stored upper-case and must be unique. 400: invalid fields (`errors` is keyed by field). 409: the code is already used.
  * @summary Create a warehouse
  */
-export const useCreateWarehouse = <TError = HttpValidationProblemDetails,
+export const useCreateWarehouse = <TError = HttpValidationProblemDetails | ProblemDetails,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createWarehouse>>, TError,CreateWarehouseMutationVariables, TContext>, request?: SecondParameter<typeof httpRequest>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof createWarehouse>>,
@@ -550,7 +550,7 @@ export const republishWarehouses = async ( options?: Parameters<typeof httpReque
 
 export const getRepublishWarehousesMutationKey = () => ['republishWarehouses'] as const;
 
-export const getRepublishWarehousesMutationOptions = <TError = unknown,
+export const getRepublishWarehousesMutationOptions = <TError = ProblemDetails,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof republishWarehouses>>, TError,void, TContext>, request?: SecondParameter<typeof httpRequest>}
 ): UseMutationOptions<Awaited<ReturnType<typeof republishWarehouses>>, TError,void, TContext> => {
 
@@ -579,14 +579,14 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type RepublishWarehousesMutationResult = NonNullable<Awaited<ReturnType<typeof republishWarehouses>>>
 
-    export type RepublishWarehousesMutationError = unknown
+    export type RepublishWarehousesMutationError = ProblemDetails
 
 
     /**
  * Queues a `WarehouseUpdated` event for each warehouse on topic `inventory.warehouses.v1`, so consumers (e.g. Sales) can rebuild their copy. Returns how many events were queued.
  * @summary Republish every warehouse to Kafka
  */
-export const useRepublishWarehouses = <TError = unknown,
+export const useRepublishWarehouses = <TError = ProblemDetails,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof republishWarehouses>>, TError,void, TContext>, request?: SecondParameter<typeof httpRequest>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof republishWarehouses>>,

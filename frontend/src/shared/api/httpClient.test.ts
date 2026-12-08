@@ -1,6 +1,6 @@
 import { http, HttpResponse } from 'msw';
 import { server } from '@test/setup';
-import { CORRELATION_HEADER, httpRequest, onUnauthorized, setSessionRefresher } from './httpClient';
+import { CORRELATION_HEADER, httpRequest, onForbidden, onUnauthorized, setSessionRefresher } from './httpClient';
 import { ApiError } from './problemDetails';
 
 // tokenStorage in memory instead of IndexedDB + localStorage (not available in jsdom).
@@ -65,6 +65,19 @@ describe('httpClient', () => {
 
     await expect(httpRequest('/ping')).resolves.toEqual({ ok: true });
     expect(correlationId).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('tells the forbidden listeners about a 403 (the user permissions may have changed)', async () => {
+    stored = valid('good');
+    server.use(http.get('/api/ping', () => HttpResponse.json({ title: 'Forbidden', status: 403 }, { status: 403 })));
+    const listener = vi.fn();
+    const unsubscribe = onForbidden(listener);
+
+    await expect(httpRequest('/ping')).rejects.toMatchObject({ status: 403 });
+    unsubscribe();
+    await expect(httpRequest('/ping')).rejects.toBeInstanceOf(ApiError);
+
+    expect(listener).toHaveBeenCalledTimes(1);
   });
 
   it('turns RFC 7807 responses into ApiError with field errors', async () => {

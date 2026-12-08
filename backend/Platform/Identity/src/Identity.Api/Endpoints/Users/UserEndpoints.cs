@@ -25,7 +25,8 @@ namespace Identity.Api.Endpoints.Users;
 public static class UserEndpoints
 {
     // Access token from this server (AdminApiPolicy) plus a permission per endpoint (docs/AUTH-PLAN.md §7):
-    // reads need Identity.Users.View (or Manage), changes Identity.Users.Manage, sessions Identity.Sessions.Manage.
+    // reads need Identity.Users.View (or Manage, or Sessions.Manage to find a user), changes Identity.Users.Manage,
+    // sessions Identity.Sessions.Manage.
     public static IEndpointRouteBuilder MapUserEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/users")
@@ -37,14 +38,15 @@ public static class UserEndpoints
             .WithName("ListUsers")
             .WithSummary("List users")
             .WithDescription("One page of users ordered by user name. `search` matches user name, email or display name "
-                + "(case-insensitive); `status` is `Active` or `Disabled`.")
-            .RequirePermission(IdentityPermissions.UsersView, IdentityPermissions.UsersManage);
+                + "(case-insensitive); `status` is `Active` or `Disabled`. Also readable with `Identity.Sessions.Manage`, "
+                + "to find the user whose sessions to manage.")
+            .RequirePermission(IdentityPermissions.UsersView, IdentityPermissions.UsersManage, IdentityPermissions.SessionsManage);
 
         group.MapGet("/{id:guid}", GetUserById)
             .WithName("GetUserById")
             .WithSummary("Get a user")
             .ProducesProblem(StatusCodes.Status404NotFound)
-            .RequirePermission(IdentityPermissions.UsersView, IdentityPermissions.UsersManage);
+            .RequirePermission(IdentityPermissions.UsersView, IdentityPermissions.UsersManage, IdentityPermissions.SessionsManage);
 
         group.MapPost("/", CreateUser)
             .WithName("CreateUser")

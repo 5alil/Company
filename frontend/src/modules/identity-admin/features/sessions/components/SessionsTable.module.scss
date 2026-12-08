@@ -1,0 +1,10 @@
+.id {
+  display: inline-block;
+  max-inline-size: 14rem;
+  overflow: hidden;
+  font-family: ui-monospace, monospace;
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
