@@ -514,6 +514,30 @@ Where phase L3 differs from, or adds to, the text above:
   unreadable message skipped with an id); `BB.Observability.Tests` +3 (run trace and `labels.job` in the ECS
   document, failed run logged once, Kafka fields as `labels`); `Audit.IntegrationTests` +2 (each retention run its own
   trace with the job label, failed run with an id). 375 tests in all.
+- **Security audit records get the trace too:** `SecurityEventsHandler` (Audit) stored Identity's security events
+  with no `CorrelationId` (Identity's events carry none; only data-change records got one, from the audit interceptor).
+  It now uses the current trace id, which inside the consumer is the request's (`Audit.Application.Tests` +1, 376 in
+  all).
+- **Demo (run without an account):** nobody could sign in as admin (the user was away; the admin password is not the
+  seeded one), so the live demo used a flow that needs no account: a failed sign-in for the made-up user name
+  `l3-demo-unknown`, posted like the sign-in page does (`POST /identity/account/login` through `Web.Bff`, with a
+  `traceparent`). Trace **`685387de952c38e80fb2b0f29088614d`** in Elasticsearch, in order: `identity` `HTTP POST
+  /account/login answered 401`, `web-bff` `HTTP POST /identity/account/{**catch-all} answered 401`, `identity`
+  `Published SignInFailed … to identity.security-events.v1 [partition 1 @ offset 19]`, `audit` `Consumed SignInFailed
+  …` with `labels.kafka_topic` / `kafka_partition` / `kafka_offset` / `event_type`. The audit record (Security,
+  `SignInFailed`, actor Anonymous `l3-demo-unknown`) has `CORRELATION_ID = 685387de952c38e80fb2b0f29088614d`.
+  Each `audit-retention` run (every minute in Development) is its own trace with `labels.job: audit-retention`
+  (e.g. `506b902ceb6df925125cbf83e1b31ea8`), and Inventory's `permissions-manifest` run
+  (`e482dd968ee99eef9fdfbfadd4dec758`) continues into Authorization's manifest consumer.
+- **Not shown live: the warehouse → Sales hop** (no admin session). The same code path (outbox row → header → inbox,
+  and an outbox message enqueued by a handler carrying the trace on) is covered by `BB.Messaging.Tests`. To run it:
+  sign in to the dashboard (`http://localhost:5173`) as a user who may edit warehouses, edit a warehouse, copy the
+  `traceId` of the `PUT` from the browser's network panel (or take the `inventory` request line in Kibana), and open
+  **Request story** with it: expect `web-bff` → `inventory` → `Published WarehouseUpdated` → `sales` `Consumed
+  WarehouseUpdated` → `audit` `Consumed AuditEntryRecorded`; in the dashboard's Audit log the warehouse change has that
+  correlation id.
+- The "Published …" line also carries `labels.job: outbox-publisher` (it is written inside the round's scope) while its
+  `trace.id` is the request's.
 
 ---
 
