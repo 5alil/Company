@@ -54,6 +54,13 @@ services:
         # events land on one partition and are consumed in order.
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
           --topic inventory.warehouses.v1 --partitions 3 --replication-factor 1
+        # User lifecycle events published by Identity (registered, updated, deactivated, reactivated). Key = user id.
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
+          --topic identity.users.v1 --partitions 3 --replication-factor 1
+        # Security events published by Identity for the audit trail (sign-ins, lockouts, password changes,
+        # revoked sessions). Key = user id, or "unknown:<user name>" for failed sign-ins of unknown users.
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
+          --topic identity.security-events.v1 --partitions 3 --replication-factor 1
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --list
     restart: "no"
 

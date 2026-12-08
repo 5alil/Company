@@ -49,6 +49,11 @@
     <ProjectReference Include="..\..\Platform\Audit\src\Audit.Infrastructure\Audit.Infrastructure.csproj" />
     <ProjectReference Include="..\..\Platform\Audit\src\Audit.Api\Audit.Api.csproj" />
     <ProjectReference Include="..\..\Platform\Audit\src\Audit.Contracts\Audit.Contracts.csproj" />
+    <ProjectReference Include="..\..\Platform\Identity\src\Identity.Domain\Identity.Domain.csproj" />
+    <ProjectReference Include="..\..\Platform\Identity\src\Identity.Application\Identity.Application.csproj" />
+    <ProjectReference Include="..\..\Platform\Identity\src\Identity.Infrastructure\Identity.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\Platform\Identity\src\Identity.Api\Identity.Api.csproj" />
+    <ProjectReference Include="..\..\Platform\Identity\src\Identity.Contracts\Identity.Contracts.csproj" />
     <ProjectReference Include="..\..\Platform\Authorization\src\Platform.Authorization.Client\Platform.Authorization.Client.csproj" />
     <ProjectReference Include="..\..\Platform\Audit\src\Platform.Audit.Client\Platform.Audit.Client.csproj" />
     <ProjectReference Include="..\..\BFF\Web.Bff\Web.Bff.csproj" />

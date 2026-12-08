@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Agreed plan, not implemented yet |
+| Status | Agreed plan. Phases 0 and 1 done (2026-12-08); phase 2 next |
 | Date | 2026-12-08 |
 | Scope | New `Platform/Identity` service, the existing `Platform/Authorization` scaffold, `Web.Bff`, `BB.Security`, frontend login and admin screens |
 
@@ -478,7 +478,7 @@ services.AddOpenIddict()
 // + IdentityDbContext: tables OIDC_*, upper snake case names, NCLOB for unbounded strings (findings 1, 2).
 ```
 
-Still to build in phase 1 (not covered by OpenIddict settings):
+Built in phase 1 on top of these settings (not covered by OpenIddict itself):
 - the **7-day absolute** refresh limit (D9): OpenIddict's refresh lifetime is rolling, so the token endpoint handler
   must reject a refresh when the authorization is older than 7 days;
 - real signing and encryption certificates and their rollover.
@@ -506,7 +506,7 @@ Every phase is delivered the same way:
 - **Demo (done):** a throwaway project issued tokens through code + PKCE against a throwaway schema, refreshed with
   rotation, detected replay, and a plain `JwtBearer` endpoint accepted the token and rejected a tampered one.
 
-### Phase 1: Identity service
+### Phase 1: Identity service (done 2026-12-08)
 
 - **Delivered:**
   - `backend/Platform/Identity/` with the same layout as the other services: `Identity.Domain`, `.Application`,
@@ -519,6 +519,28 @@ Every phase is delivered the same way:
   - `identity.users.v1` and `identity.security-events.v1` through the outbox; topics added to `docker-compose.kafka.yml`.
   - Swagger through the gateway; `Identity.Api` on **5061**.
 - **Demo:** sign in as the seeded admin through the code + PKCE flow and decode the token (claims of §5).
+
+- **Report (implementation notes):**
+  - **Session = one OpenIddict authorization** (ad-hoc, created explicitly by the authorization endpoint). Its id is
+    the `sid` claim; the users API lists and revokes these. Revoking one revokes its tokens, so the refresh token stops
+    at once.
+  - **Sign-in cookie is one-shot.** `/account/login` (and `/account/change-password`) set a 10-minute cookie that only
+    the authorization endpoint reads, and removes when it issues the code. There is no long-lived Identity session yet;
+    "remember me" / silent SSO is not in scope.
+  - **The token endpoint re-reads the user** on every code exchange and refresh: a disabled or deleted user gets
+    `invalid_grant`, profile changes reach the next token, and a session older than 7 days is revoked (D9 absolute limit).
+  - **Users admin API** accepts any valid access token from this server (OpenIddict validation, with authorization-entry
+    checks so a revoked session is refused at once). Permission checks (`identity.users.*`) come in phase 3.
+  - **Gateway:** only `/api/identity/*` (admin API + Swagger) is routed in phase 1. `/identity/connect/*` and
+    `/identity/account/*` are routed in phase 2, together with the BFF flow and the final issuer URL.
+  - **Keys:** OpenIddict development certificates in Development; PKCS#12 files from `Identity:Keys:*` elsewhere (start
+    fails without them). Rollover procedure still open (§15).
+  - **Demo run (2026-12-08):** discovery advertises S256 only; authorize without sign-in redirects to the login page;
+    seeded `admin` must change the password; code + PKCE gives a 1.5 KB JWT with the §5 claims and a 43-character
+    refresh token; refresh rotates; replaying an old refresh token revokes the whole session (and its access token is
+    refused by the admin API); disabling a user revokes their session and their refresh fails. Events reached
+    `identity.users.v1` and `identity.security-events.v1`.
+  - **Tests:** domain (19), application with in-memory ports (18), architecture / layer rules (10).
 
 ### Phase 2: Real sign-in (BFF, BB.Security, login page)
 
@@ -597,12 +619,15 @@ The Audit service is still a scaffold, so this phase includes its minimal implem
 
 ## 15. Still open
 
-Only phase 6 items; nothing blocks phases 0 to 5.
+Items 1 and 2 are for phase 6; item 3 is needed before the first deployment. Nothing blocks phases 2 to 5.
 
 1. **SSO details:** OIDC discovery URL or SAML metadata, which claims carry the user's id, name and email,
    and whether SSO groups should ever map to roles automatically (proposed: no, admins assign roles, per D4).
 2. **Linking a JIT user to an existing local user** with the same email: proposed only by an explicit admin action,
    never automatically.
+3. **Signing/encryption key rollover:** where the certificates live outside development (secret store), and how a new
+   key is published in JWKS before it signs (OpenIddict accepts several keys; the procedure is to write down before the
+   first deployment).
 
 Settled on 2026-12-08: token lifetimes (D9), access only through roles (D8), ports (D10).
 

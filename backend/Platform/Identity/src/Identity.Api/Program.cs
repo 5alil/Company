@@ -1,0 +1,56 @@
+using System.Text.Json.Serialization;
+using BB.Web;
+using Identity.Api.Endpoints.Account;
+using Identity.Api.Endpoints.Connect;
+using Identity.Api.Endpoints.Users;
+using Identity.Api.OpenIdConnect;
+using Identity.Api.Seeding;
+using Identity.Application;
+using Identity.Domain.Users.Policies;
+using Identity.Infrastructure;
+using Identity.Infrastructure.Persistence;
+
+const string ApiTitle = "Identity";
+
+var builder = WebApplication.CreateBuilder(args);
+
+var identitySection = builder.Configuration.GetSection(IdentityServerOptions.SectionName);
+var identityOptions = identitySection.Get<IdentityServerOptions>() ?? new IdentityServerOptions();
+builder.Services.Configure<IdentityServerOptions>(identitySection);
+
+// Strict numbers: the OpenAPI document then types ints as `integer` (not `integer | string`) for the generated TS client.
+builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.NumberHandling = JsonNumberHandling.Strict);
+builder.Services.AddProblemDetails();
+builder.Services.AddServiceApiDocs(ApiTitle,
+    "Identity service: users, local sign-in and the OpenID Connect server (our own tokens). Errors are RFC 7807 problem details. "
+    + "The /users API needs a bearer access token from this server.");
+builder.Services.AddIdentityApplication(
+    identitySection.GetSection("PasswordPolicy").Get<PasswordPolicy>() ?? new PasswordPolicy(),
+    identitySection.GetSection("LockoutPolicy").Get<LockoutPolicy>() ?? new LockoutPolicy());
+builder.Services.AddIdentityInfrastructure(builder.Configuration);
+builder.Services.AddSessionCookie(identityOptions.RequireHttps);
+builder.Services.AddIdentityOpenIdConnectServer(identityOptions, builder.Environment);
+
+var app = builder.Build();
+
+app.UseGatewayForwardedHeaders();
+app.UseExceptionHandler();
+app.UseStatusCodePages();
+app.UseAuthentication();
+app.UseAuthorization();
+
+if (app.Environment.IsDevelopment())
+{
+    // Dev convenience: bring the IDENTITY schema up to date on start. Other environments run migrations in the pipeline.
+    await app.Services.MigrateIdentityDatabaseAsync();
+}
+
+await app.Services.SeedIdentityAsync(identityOptions);
+
+app.MapServiceApiDocs(ApiTitle);
+app.MapGet("/health", () => TypedResults.Ok(new { status = "ok", service = "identity" })).ExcludeFromDescription();
+app.MapAccountEndpoints();
+app.MapConnectEndpoints();
+app.MapUserEndpoints();
+
+app.Run();

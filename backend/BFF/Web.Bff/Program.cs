@@ -15,6 +15,7 @@ if (app.Environment.IsDevelopment())
     {
         options.SwaggerEndpoint("/api/sales/openapi/v1.json", "Sales");
         options.SwaggerEndpoint("/api/inventory/openapi/v1.json", "Inventory");
+        options.SwaggerEndpoint("/api/identity/openapi/v1.json", "Identity");
         options.RoutePrefix = "swagger";
         options.DocumentTitle = "Company APIs";
         options.DisplayRequestDuration();

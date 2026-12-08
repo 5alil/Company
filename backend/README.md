@@ -6,7 +6,7 @@ Backend solution organised by Domain-Driven Design: one isolated service per bou
 |---|---|
 | `BuildingBlocks/` | Shared technical building blocks (`BB.*`). Must never reference a service. |
 | `Services/` | Business services (Sales, Inventory, Payments). Each has `docs/`, `src/`, `tests/`, `deploy/`. |
-| `Platform/` | Platform services (Authorization, Audit, ...) + the `Platform.*.Client` packages used by services. |
+| `Platform/` | Platform services (Identity, Authorization, Audit, ...) + the `Platform.*.Client` packages used by services. |
 | `BFF/` | `Web.Bff`: Backend for Frontend built on YARP. |
 | `Tests/` | `Solution.ArchitectureTests`: enforces isolation between services. |
 
@@ -14,7 +14,7 @@ Per service: `Domain` → `BB.Domain` only; `Contracts` → nothing; `Applicatio
 `Infrastructure` → `Application` + `BB.Infrastructure` + `BB.Messaging`; `Api` (host) → `Application` + `Infrastructure` + `BB.Web/Security/Observability`.
 Cross-service references are allowed **only** to another service's `*.Contracts` or a `Platform.*.Client` package.
 
-Solution filters: `Sales.slnf`, `Inventory.slnf`, `Payments.slnf`, `Authorization.slnf`, `Audit.slnf`.
+Solution filters: `Sales.slnf`, `Inventory.slnf`, `Payments.slnf`, `Identity.slnf`, `Authorization.slnf`, `Audit.slnf`.
 
 ```
 dotnet build Company.sln
@@ -57,13 +57,32 @@ docker exec company-oracle createAppUser INVENTORY InventoryDev123 FREEPDB1   # 
 dotnet run --project Services/Inventory/src/Inventory.Api --launch-profile http
 ```
 
+### Platform service: Identity (users, sign-in, our own tokens)
+
+`Platform/Identity`, phase 1 of [docs/AUTH-PLAN.md](../docs/AUTH-PLAN.md). Same layering:
+`Identity.Domain/Users` (aggregate, local credential, external login, password and lockout policies),
+`Identity.Application/Features/Account` (sign-in, change password) and `Features/Users` (admin commands and queries),
+`Identity.Infrastructure` (Oracle `IDENTITY` schema with the OpenIddict tables `OIDC_*`, password hasher, sessions),
+`Identity.Api` (`OpenIdConnect/` server setup, `Endpoints/Account`, `Endpoints/Connect`, `Endpoints/Users`).
+Own API on :5061, admin API routed by Web.Bff as `/api/identity/*`. Publishes `identity.users.v1` and
+`identity.security-events.v1` through the outbox.
+
+```
+docker exec company-oracle createAppUser IDENTITY IdentityDev123 FREEPDB1   # once
+dotnet run --project Platform/Identity/src/Identity.Api --launch-profile http   # migrations + seeded admin and web-bff client
+```
+
+- OpenIddict settings, and why: AUTH-PLAN §13 (spike report). The token endpoint re-reads the user on every refresh
+  (disabled → refused) and enforces the 7-day session limit.
+- Signing/encryption keys: development certificates in Development; `Identity:Keys:*` (PKCS#12 files) elsewhere.
+
 ### API documentation (Swagger UI, Development only)
 
 | URL | What |
 |---|---|
 | http://localhost:5016/swagger | All services on one page (gateway), pick one in "Select a definition" |
-| http://localhost:5016/api/sales/swagger, http://localhost:5016/api/inventory/swagger | One service, through the gateway |
-| http://localhost:5087/swagger, http://localhost:5071/swagger | One service, direct |
+| http://localhost:5016/api/sales/swagger, http://localhost:5016/api/inventory/swagger, http://localhost:5016/api/identity/swagger | One service, through the gateway |
+| http://localhost:5087/swagger, http://localhost:5071/swagger, http://localhost:5061/swagger | One service, direct |
 | `<service>/openapi/v1.json` | The OpenAPI document (also what orval reads) |
 
 - Set up once in `BB.Web/ApiDocumentationExtensions.cs` (`AddServiceApiDocs`, `UseGatewayForwardedHeaders`, `MapServiceApiDocs`); a new service calls these three in `Program.cs`.

@@ -1,0 +1,22 @@
+{
+  "solution": {
+    "path": "Company.sln",
+    "projects": [
+      "BuildingBlocks\\BB.Domain\\BB.Domain.csproj",
+      "BuildingBlocks\\BB.Application\\BB.Application.csproj",
+      "BuildingBlocks\\BB.Infrastructure\\BB.Infrastructure.csproj",
+      "BuildingBlocks\\BB.Messaging\\BB.Messaging.csproj",
+      "BuildingBlocks\\BB.Security\\BB.Security.csproj",
+      "BuildingBlocks\\BB.Observability\\BB.Observability.csproj",
+      "BuildingBlocks\\BB.Web\\BB.Web.csproj",
+      "Platform\\Identity\\src\\Identity.Domain\\Identity.Domain.csproj",
+      "Platform\\Identity\\src\\Identity.Application\\Identity.Application.csproj",
+      "Platform\\Identity\\src\\Identity.Infrastructure\\Identity.Infrastructure.csproj",
+      "Platform\\Identity\\src\\Identity.Api\\Identity.Api.csproj",
+      "Platform\\Identity\\src\\Identity.Contracts\\Identity.Contracts.csproj",
+      "Platform\\Identity\\tests\\Identity.Domain.Tests\\Identity.Domain.Tests.csproj",
+      "Platform\\Identity\\tests\\Identity.Application.Tests\\Identity.Application.Tests.csproj",
+      "Platform\\Identity\\tests\\Identity.ArchitectureTests\\Identity.ArchitectureTests.csproj"
+    ]
+  }
+}

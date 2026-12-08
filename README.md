@@ -142,9 +142,10 @@ Company/
 
 | Service | Port (dev) | Gateway route | Database schema | Status |
 |---|---|---|---|---|
-| `Web.Bff` (gateway) | 5016 | — | — | Running: routes Sales and Inventory, combined Swagger page |
+| `Web.Bff` (gateway) | 5016 | — | — | Running: routes Sales, Inventory and Identity, combined Swagger page |
 | `Sales.Api` | 5087 | `/api/sales/*` | `SALES` | Working: Customers CRUD; **consumes** warehouse events from Kafka |
 | `Inventory.Api` | 5071 | `/api/inventory/*` | `INVENTORY` | Working: Warehouses CRUD; **publishes** warehouse events to Kafka |
+| `Identity.Api` | 5061 | `/api/identity/*` | `IDENTITY` | Phase 1 of [docs/AUTH-PLAN.md](docs/AUTH-PLAN.md): users, local sign-in, OpenID Connect server (code + PKCE, refresh, revoke); **publishes** user and security events. Not used by the SPA yet (phase 2) |
 | `Payments.Api` | — | — | — | Scaffolded |
 | `AuthZ.Api` (Authorization) | — | — | — | Scaffolded |
 | `Audit.Api` | — | — | — | Scaffolded |
@@ -158,6 +159,7 @@ Company/
 | 5016 | `Web.Bff` gateway | `dotnet run` |
 | 5087 | `Sales.Api` | `dotnet run` |
 | 5071 | `Inventory.Api` | `dotnet run` |
+| 5061 | `Identity.Api` | `dotnet run` |
 | 1521 | Oracle Free 23 (`FREEPDB1`) | Docker container `company-oracle` |
 | **9092** | **Kafka broker**, for the services on the host (`Kafka:BootstrapServers = localhost:9092`) | Docker container `company-kafka` |
 | 19092 | Kafka broker, for containers on the compose network (`kafka:19092`, used by Kafka UI) | same container, not published |
@@ -286,6 +288,8 @@ sequenceDiagram
 | Topic | Producer | Events | Key | Consumer group |
 |---|---|---|---|---|
 | `inventory.warehouses.v1` (3 partitions) | `Inventory.Api` | `WarehouseCreated`, `WarehouseUpdated`, `WarehouseDeleted` | warehouse id | `sales-service` (`Sales.Api`) |
+| `identity.users.v1` (3 partitions) | `Identity.Api` | `UserRegistered`, `UserUpdated`, `UserDeactivated`, `UserReactivated` | user id | none yet (Authorization, phase 3) |
+| `identity.security-events.v1` (3 partitions) | `Identity.Api` | `SignInSucceeded`, `SignInFailed`, `UserLockedOut`, `PasswordChanged`, `SessionRevoked` | user id | none yet (Audit, phase 5) |
 
 How it stays reliable:
 
@@ -337,6 +341,7 @@ docker run -d --name company-oracle -p 1521:1521 \
 
 # once the container is healthy:
 docker exec company-oracle createAppUser INVENTORY InventoryDev123 FREEPDB1
+docker exec company-oracle createAppUser IDENTITY IdentityDev123 FREEPDB1
 ```
 
 > These passwords are throwaway local values. They match the `appsettings.Development.json` files.
@@ -350,7 +355,8 @@ From the `backend/` folder:
 docker compose -f docker-compose.kafka.yml up -d
 ```
 
-This starts the broker on **localhost:9092**, creates the topic `inventory.warehouses.v1` (3 partitions), and opens
+This starts the broker on **localhost:9092**, creates the topics (`inventory.warehouses.v1`, `identity.users.v1`,
+`identity.security-events.v1`, 3 partitions each), and opens
 **Kafka UI on http://localhost:8080**. `docker compose -f docker-compose.kafka.yml down` removes them, including
 the topic's messages (see the republish note below).
 
@@ -364,10 +370,12 @@ dotnet build Company.sln
 
 dotnet run --project Services/Sales/src/Sales.Api --launch-profile http          # :5087, applies migrations, starts the Kafka consumer
 dotnet run --project Services/Inventory/src/Inventory.Api --launch-profile http  # :5071, applies migrations, starts the outbox publisher
+dotnet run --project Platform/Identity/src/Identity.Api --launch-profile http    # :5061, applies migrations, seeds admin + web-bff client
 dotnet run --project BFF/Web.Bff --launch-profile http                           # :5016 gateway
 ```
 
-Health checks: `http://localhost:5016/health`, `http://localhost:5087/health`, `http://localhost:5071/health`.
+Health checks: `http://localhost:5016/health`, `http://localhost:5087/health`, `http://localhost:5071/health`,
+`http://localhost:5061/health`.
 
 First time only (or after `docker compose … down`): send the existing warehouses to Sales with
 `POST http://localhost:5016/api/inventory/warehouses/republish` (Swagger → Inventory → "Republish every warehouse to Kafka").
@@ -389,7 +397,24 @@ Open:
 Try the Kafka example: add a warehouse in **Inventory → Warehouses**, then open **Sales → Customers → New customer**:
 the new warehouse is in the **Default warehouse** drop-down.
 
-Sign-in is not implemented in the backend yet. In development, `VITE_API_MOCKING=true` (`.env.development`) makes MSW mock **only** the `/bff/auth` endpoints with a dev user. All `/api` calls go through the real gateway and services.
+The SPA does not sign in for real yet: `Identity.Api` exists (below), and wiring it to `Web.Bff` and a login page is phase 2 of the auth plan. In development, `VITE_API_MOCKING=true` (`.env.development`) makes MSW mock **only** the `/bff/auth` endpoints with a dev user. All `/api` calls go through the real gateway and services.
+
+### Identity service (auth plan, phase 1)
+
+`Identity.Api` (:5061) keeps the users and issues **our own tokens** with OpenID Connect (OpenIddict on Oracle).
+Design and phases: [docs/AUTH-PLAN.md](docs/AUTH-PLAN.md).
+
+- **First administrator:** on the first start in Development, `admin` / `ChangeMe-Admin1` is created (local throwaway
+  value from `appsettings.Development.json`). The first sign-in answers `PasswordChangeRequired`; set a new password with
+  `POST /account/change-password`.
+- **Sign-in flow:** `GET /connect/authorize` (client `web-bff`, code + PKCE S256) → login page
+  (`Identity:LoginPageUrl`) → `POST /account/login` → back to `/connect/authorize` → code → `POST /connect/token`.
+  Discovery: http://localhost:5061/.well-known/openid-configuration.
+- **Token:** signed JWT, 15 minutes, `aud=company-api`, claims `sub`, `name`, `email`, `preferred_username`, `sid`,
+  `amr`, `idp`. Refresh tokens are opaque and one-time (8 hours idle, 7 days per session at most).
+- **Users admin API** (`/users`: list, create, edit, disable/enable, reset password, unlock, sessions) needs a bearer
+  access token from this server; per-permission checks come with the Authorization service (phase 3).
+- Disabling a user, resetting their password, or ending a session makes their refresh token stop working at once.
 
 ---
 
@@ -402,7 +427,8 @@ Swagger UI is available in the Development environment only.
 | http://localhost:5016/swagger | All services on one page through the gateway. Pick one in "Select a definition". |
 | http://localhost:5016/api/sales/swagger | Sales, through the gateway |
 | http://localhost:5016/api/inventory/swagger | Inventory, through the gateway |
-| http://localhost:5087/swagger, http://localhost:5071/swagger | Each service directly |
+| http://localhost:5016/api/identity/swagger | Identity, through the gateway (the `/users` calls need a bearer token, see below) |
+| http://localhost:5087/swagger, http://localhost:5071/swagger, http://localhost:5061/swagger | Each service directly |
 | `<service>/openapi/v1.json` | Raw OpenAPI document (used by orval) |
 
 "Try it out" on the gateway pages sends real requests through `Web.Bff`.
