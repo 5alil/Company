@@ -1,0 +1,561 @@
+# Technical Logging Plan
+
+| | |
+|---|---|
+| Status | **Draft** (2026-12-08). Decisions agreed in chat; nothing built yet |
+| Date | 2026-12-08 |
+| Scope | `BB.Observability` (empty today), trace propagation in `BB.Messaging`, adoption in every service (business and platform) and in `Web.Bff`, Elasticsearch + Kibana in Docker, and the error reference in the frontend |
+| Related | [AUDIT-PLAN.md](AUDIT-PLAN.md): business audit trail (who changed what). This plan is the technical side (what went wrong, and where) |
+
+The plan in one paragraph: every service writes its technical logs through the usual `ILogger<T>`, and a new building
+block, **`BB.Observability`**, turns them into **ECS JSON documents in Elasticsearch**, read with **Kibana**. One
+**trace id** (W3C `traceparent`) follows a user action from the browser through `Web.Bff`, the service, Kafka and the
+consumers, so every log line of that action can be found together. When something fails unexpectedly the server
+creates a short **error id** (`7K3Q-9XMA`), logs it with the exception and returns it in the problem details; the
+frontend shows it to the user ("reference 7K3Q-9XMA"), and support pastes it into Kibana to find the error and, through
+its trace id, the whole story of the request. There is no logs screen in our own dashboard: Kibana is the screen.
+
+---
+
+## Contents
+
+1. [Decisions](#1-decisions)
+2. [Where we start from](#2-where-we-start-from)
+3. [Architecture](#3-architecture)
+4. [What a log document contains](#4-what-a-log-document-contains)
+5. [The building block: BB.Observability](#5-the-building-block-bbobservability)
+6. [Error id](#6-error-id)
+7. [One trace across HTTP, Kafka and background jobs](#7-one-trace-across-http-kafka-and-background-jobs)
+8. [Elasticsearch and Kibana](#8-elasticsearch-and-kibana)
+9. [Production: shipping the logs](#9-production-shipping-the-logs)
+10. [Frontend](#10-frontend)
+11. [Security requirements](#11-security-requirements)
+12. [Runbook: find an error by its id](#12-runbook-find-an-error-by-its-id)
+13. [Phases and deliverables](#13-phases-and-deliverables)
+14. [Still open](#14-still-open)
+15. [Out of scope](#15-out-of-scope)
+
+---
+
+## 1. Decisions
+
+| # | Topic | Decision |
+|---|---|---|
+| L1 | Store and screen | **Elasticsearch + Kibana**, self-managed, official Elastic images, run with **Docker** (dev: one compose file next to the Kafka one). **No logs screen in our dashboard**: Kibana is the screen. Elastic **Basic** (free) license: everything used here (security, ILM, data streams, Discover, index-threshold rules) is in Basic. |
+| L2 | API in code | Code logs with **`ILogger<T>` only** (Microsoft.Extensions.Logging), with message templates and named placeholders, as today. **Serilog is used only inside `BB.Observability`** as the logging provider that formats and sends; no other project references Serilog or Elastic packages. |
+| L3 | Levels | The levels stay where they are today: the **`Logging:LogLevel`** section of `appsettings` (filtered by Microsoft.Extensions.Logging before Serilog, so a change in the file applies without a restart). |
+| L4 | Format | **ECS** (Elastic Common Schema) JSON, so Kibana understands the fields without hand-written mappings (§4). |
+| L5 | Transport | **Development:** each service sends **directly** to Elasticsearch (`Elastic.Serilog.Sinks`, buffered, data streams) and also writes readable text to its console. **Production:** each service writes **ECS JSON to stdout**, and an **Elastic Agent (or Filebeat)** on the container host ships it (§9), so a slow or stopped Elasticsearch never touches a service. Switched by configuration only, no code change. |
+| L6 | Correlation | **W3C trace context.** The **browser starts the trace** (sends `traceparent` on every call); `Web.Bff` and the services keep it; the outbox stores it and Kafka carries it; consumers continue it; background jobs start their own. `trace.id` is the key that joins everything, and it is the same value as the audit trail's `CorrelationId`. |
+| L7 | Error id | A **short id created by the server**: 8 characters, Crockford base32, shown as `XXXX-XXXX` (`7K3Q-9XMA`). Created for **every error-level failure**: unhandled exceptions (500), `Web.Bff` proxy failures (502, 503, 504), and failures in Kafka consumers, the outbox publisher and background jobs. **Shown to the user only for 5xx answers.** Returned together with the trace id. |
+| L8 | Client errors | **4xx answers (validation, not found, conflict, 401, 403) get no error id and are not errors in the logs**: they are logged as one `Information` request line. The user already gets a clear message for them. |
+| L9 | One error, one document | Exactly **one `Error` document per error id**, holding the exception and stack trace. The request summary line of a failed request is `Warning` and carries the same `error.id`, so "all errors" in Kibana counts each failure once. |
+| L10 | Retention | Elasticsearch **ILM**: **14 days in development, 30 days in production**, rollover every day or at 10 GB per shard. Configurable. |
+| L11 | Tracing / APM | **Later.** We use `Activity` and W3C `traceparent` now, which are what OpenTelemetry builds on, so adding OpenTelemetry tracing and Elastic APM later changes no service code. |
+| L12 | Browser errors | JavaScript errors from the frontend are **not** sent to Elasticsearch in this plan (§14 item 4). |
+| L13 | Security | Elasticsearch security **on, also in development** (users and passwords), TLS off in development only. Each service writes with a **write-only** account. No request bodies, headers, tokens, cookies or passwords in logs; the user is identified by **`user.id` only** (§11). |
+
+---
+
+## 2. Where we start from
+
+- **`BB.Observability` exists and is empty** (only its `.csproj`). No Serilog, no OpenTelemetry, no Elasticsearch
+  anywhere. Services log to the console with the default ASP.NET Core logger.
+- **Error handling** is the same three lines in every `Program.cs` (Sales, Inventory, Identity, Authorization, Audit,
+  Web.Bff): `AddProblemDetails()`, `UseExceptionHandler()`, `UseStatusCodePages()`. An unhandled exception becomes a
+  500 problem with a `traceId` extension. That `traceId` is the full W3C id (`00-<trace>-<span>-01`), not the bare
+  trace id.
+- **`Result` failures** become 400 / 404 / 409 problems in `BB.Web/ResultHttpExtensions.cs`, with `codes`. They stay as
+  they are.
+- **Frontend:** `shared/api/httpClient.ts` sends an `X-Correlation-Id` (a new UUID per call) that **no service reads**.
+  `AppErrorBoundary` shows "Reference: {id}" from `problem.traceId ?? correlationId`, but only on route errors; failed
+  saves and `LoadError` show no reference. The i18n key `errors.reference` exists in Arabic and English.
+- **Audit:** `AuditSaveChangesInterceptor` records `Activity.Current`'s trace id as `CorrelationId`, so audit records
+  and logs can already be joined for HTTP requests.
+- **Kafka breaks the chain:** `OutboxMessage` has no trace column, `OutboxPublisher` sends only `message-id` and
+  `event-type` headers, and `KafkaInboxConsumer` handles each message with no `Activity`, so a consumer's logs (and the
+  audit records it causes) have no link to the request that produced the event. `ManifestPublisher`
+  (`Platform.Authorization.Client`) produces directly, also without trace headers.
+- **Outboxes** exist in Sales, Inventory, Identity and Authorization (`OUTBOX_MESSAGES`).
+- **Background services:** `OutboxPublisher`, `KafkaInboxConsumer` subclasses, `AuditRetentionJob`,
+  `SnapshotReconciler`, `SnapshotConsumer`, `ManifestPublisher`.
+- **Docker** (Docker Desktop, 16 GB, 14 CPUs) already runs `company-oracle` and `company-kafka` / `company-kafka-ui`.
+  Free host ports used below: 9200 (Elasticsearch) and 5601 (Kibana).
+- `Solution.ArchitectureTests` holds only a placeholder test.
+
+---
+
+## 3. Architecture
+
+```mermaid
+flowchart LR
+    SPA[React SPA] -->|"traceparent"| BFF[Web.Bff]
+    BFF -->|"traceparent (YARP)"| SVC["Services: Sales, Inventory, Identity, AuthZ, Audit, ..."]
+    SVC -->|"outbox row + TRACE_PARENT"| K[(Kafka)]
+    K -->|"traceparent header"| CON[Consumers in any service]
+
+    BFF & SVC & CON -->|"ILogger → BB.Observability (Serilog, ECS JSON)"| OUT{{"dev: direct sink<br/>prod: stdout → Elastic Agent"}}
+    OUT --> ES[(Elasticsearch<br/>logs-company.*)]
+    ES --> KIB[Kibana]
+    DEV[Developers / support] --> KIB
+```
+
+| Component | Responsibility |
+|---|---|
+| `BB.Observability` (every service and `Web.Bff`) | Logging provider (Serilog), ECS format, sinks from config, enrichment (service, environment, trace, user), request summary line, exception handler with error id, problem details shape. |
+| `BB.Messaging` | Stores the trace context with each outbox message, sends it as a Kafka header, and continues it in consumers. |
+| `Web.Bff` | Keeps the browser's trace, passes it to the services (YARP does by default), turns proxy failures into problems with an error id. |
+| Elasticsearch | Stores logs in data streams `logs-company.<service>-<environment>` with ILM retention. |
+| Kibana | Discover, the `Company logs` data view, saved searches; later alert rules. |
+| Frontend | Starts the trace, shows the error reference, copies it. |
+
+---
+
+## 4. What a log document contains
+
+ECS field names, so Kibana's Discover, filters and later APM work without custom mappings.
+
+| Field | Example | Source |
+|---|---|---|
+| `@timestamp` | `2026-12-08T14:03:11.482Z` | Serilog |
+| `log.level` | `Information`, `Warning`, `Error` | `ILogger` |
+| `log.logger` | `Sales.Application.Features.Customers.CreateCustomerHandler` | logger category |
+| `message` | `Published WarehouseUpdated 6f1c… to inventory.warehouses.v1 …` | rendered template |
+| `message_template` / `labels.*` | template and its named values (`EventType`, `Topic`, ...) | template placeholders |
+| `service.name` | `sales` | `AddPlatformObservability("sales")` |
+| `service.version` | `1.0.0+a541fc6` | entry assembly informational version |
+| `service.environment` | `development`, `production` | `IHostEnvironment` |
+| `host.name` | container or machine name | runtime |
+| `trace.id` | `4bf92f3577b34da6a3ce929d0e0e4736` | `Activity.Current` |
+| `span.id` / `transaction.id` | `00f067aa0ba902b7` | `Activity.Current` |
+| `user.id` | `3f2a…` (the `sub` of the token) | signed-in user; empty for anonymous and system work |
+| `http.request.method`, `url.path`, `http.route`, `http.response.status_code`, `event.duration` | `GET`, `/customers/3f2a…`, `/customers/{id}`, `500`, `41000000` (ns) | request summary line only (§5) |
+| `error.id` | `7K3Q-9XMA` | §6 |
+| `error.type`, `error.message`, `error.stack_trace` | `Oracle.ManagedDataAccess.Client.OracleException`, ... | the logged exception |
+| `labels.kafka_topic`, `labels.kafka_partition`, `labels.kafka_offset`, `labels.message_id`, `labels.event_type` | | consumer and publisher scopes (§7) |
+| `labels.job` | `audit-retention` | background job scope (§7) |
+
+Rules:
+
+- **Message templates, never string interpolation** (`LogInformation("Created customer {CustomerId}", id)`), so values
+  are separate fields. A Roslyn analyzer warning (CA2254) is turned into an error in `Directory.Build.props`.
+- Logger **scopes** (`BeginScope`) become fields on every line inside them.
+- Values are what the template gives; **no object is serialized whole** (no `{@Customer}`), so nothing leaks by
+  accident (§11).
+
+---
+
+## 5. The building block: BB.Observability
+
+### Use in a service
+
+Two lines in each `Program.cs`, replacing `AddProblemDetails()`, `UseExceptionHandler()` and `UseStatusCodePages()`:
+
+```csharp
+var builder = WebApplication.CreateBuilder(args);
+builder.AddPlatformObservability("sales");          // logging provider, enrichers, problem details, exception handler
+...
+var app = builder.Build();
+app.UsePlatformObservability();                     // first middleware: exception handler, status pages, request line
+app.UseGatewayForwardedHeaders();
+...
+```
+
+`Web.Bff` calls the same two, plus `MapReverseProxy` gets the proxy error handling of §6.
+
+### Configuration
+
+```jsonc
+"Observability": {
+  "Console": { "Format": "Text" },                  // Text (readable, dev) | Ecs (JSON, production)
+  "Elasticsearch": {
+    "Enabled": false,                                // true in appsettings.Development.json
+    "Endpoints": [ "http://localhost:9200" ],
+    "Username": "company-logs-writer",               // or ApiKey
+    "Password": "",
+    "ApiKey": "",
+    "Namespace": ""                                  // data stream namespace; default = environment name, lower case
+  },
+  "RequestLogging": {
+    "Enabled": true,
+    "ExcludePaths": [ "/health", "/openapi", "/swagger" ]   // prefixes: /health also covers /health/ready
+  }
+}
+```
+
+- Development: `Console:Format = Text`, `Elasticsearch:Enabled = true` with the dev writer password from the compose
+  file (like the Oracle dev passwords already in `appsettings.Development.json`).
+- Production: `Console:Format = Ecs`, `Elasticsearch:Enabled = false` (the agent ships stdout, §9).
+- Invalid configuration (sink enabled with no endpoint, unknown format) **stops the service at startup**, like other
+  options validation in the solution.
+
+### What it registers
+
+1. **Logging provider.** Clears the default providers and adds one Serilog logger (`Serilog.Extensions.Logging`) at
+   minimum level `Verbose`; filtering stays with `Logging:LogLevel` (L3). Sinks:
+   - Console: plain text (dev) or `EcsTextFormatter` JSON (production).
+   - Elasticsearch (`Elastic.Serilog.Sinks`): data stream `logs-company.<service>-<namespace>`, **`BootstrapMethod.None`**
+     (the index template belongs to the setup job, §8, so the writer account needs no admin right), buffered in
+     memory, sent in batches. When Elasticsearch is down or slow the buffer fills and **new lines are dropped, never
+     waited for**; the drop count is written once a minute to the console (Serilog `SelfLog`). A service never fails
+     to start or answer because of Elasticsearch.
+   - The logger is disposed by the host on shutdown, which flushes the buffer.
+2. **Enrichers:** `service.name`, `service.version`, `service.environment`, `host.name`, `trace.id` / `span.id` from
+   `Activity.Current`, `user.id` from the signed-in user (`IHttpContextAccessor`, claim `sub`).
+3. **Default levels** added when `Logging:LogLevel` does not name them: `Microsoft.AspNetCore` = `Warning` (the request
+   line replaces its per-request logs), `Microsoft.EntityFrameworkCore` = `Warning`, `System.Net.Http.HttpClient` =
+   `Warning`, `Yarp` = `Warning`, `Microsoft.Hosting.Lifetime` = `Information`. Development keeps
+   `Microsoft.EntityFrameworkCore.Database.Command` = `Information` as today.
+4. **Request summary line** (our own small middleware, so it goes through `ILogger` and its filters): one line per
+   request when it ends.
+   - `HTTP {Method} {Route} answered {StatusCode} in {Elapsed} ms`, with the `http.*`, `url.path`, `event.duration`
+     fields of §4, `user.id`, and `error.id` when there is one.
+   - Level: `Information` below 500; `Warning` for 5xx (L9). A request cancelled by the client (`499`) is
+     `Information`.
+   - Paths starting with an `ExcludePaths` entry are not logged (health, readiness, OpenAPI, Swagger).
+   - Never logs query strings of routes marked sensitive (`/connect/*` in Identity, `/bff/auth/*` in `Web.Bff`: they
+     carry codes and tokens), headers or bodies.
+5. **Exception handler** `PlatformExceptionHandler : IExceptionHandler` (§6).
+6. **Problem details shape** (`AddProblemDetails(o => o.CustomizeProblemDetails = …)`), for every problem the service
+   returns:
+   - `traceId` = the bare 32-character trace id (today it is the full `00-…-…-01` value).
+   - `errorId` when the failure has one.
+   - Nothing else is added; `codes` and `errors` from `BB.Web` stay as they are.
+7. **Startup and shutdown lines:** `Starting {Service} {Version} in {Environment}` and `Stopped`. A failed start (for
+   example options validation) is logged by the host as `Critical` and flushed before the process ends.
+
+### Packages (central versions in `Directory.Packages.props`)
+
+`Serilog.Extensions.Logging`, `Serilog.Sinks.Console`, `Elastic.Serilog.Sinks` (9.x, needs Elastic Stack 8.15 or
+later), `Elastic.CommonSchema.Serilog` (the ECS formatter). Exact versions are fixed in phase L1.
+
+### Enforcement
+
+`Solution.ArchitectureTests` (its placeholder test is replaced) checks:
+
+- every `*.Api` assembly and `Web.Bff` references `BB.Observability`;
+- no project other than `BB.Observability` references `Serilog*` or `Elastic.*` packages;
+- no `Program.cs` calls `AddProblemDetails()` / `UseExceptionHandler()` directly any more (source scan), so a new
+  service cannot skip the error id.
+
+Platform services that are still scaffolds (Files, MasterData, Notification, Scheduler, Workflow) adopt it when they are
+built; the tests make that automatic. Payments (a minimal `Program.cs` today) adopts it in phase L1.
+
+---
+
+## 6. Error id
+
+### Shape
+
+- 8 random characters (40 bits from `RandomNumberGenerator`) in **Crockford base32** (`0-9`, `A-Z` without `I`, `L`,
+  `O`, `U`), so it cannot be misread over the phone; written with a hyphen in the middle: **`7K3Q-9XMA`**.
+- Stored in `error.id` exactly as shown. The index template maps `error.id` as a `keyword` with a **lowercase
+  normalizer**, so `7k3q-9xma` finds it too.
+- Unique enough: within 30 days of retention, a collision needs millions of errors; and every hit also shows its time
+  and service.
+- Type `ErrorId` in `BB.Observability` (`ErrorId.New()`, `ToString()`), used by everything below.
+
+### Where it is created
+
+| Failure | Who | Status to the caller | Logged as |
+|---|---|---|---|
+| Unhandled exception in an endpoint | `PlatformExceptionHandler` | 500 problem with `errorId` + `traceId` | one `Error` with the exception |
+| Service down, refused, timed out (proxy) | `Web.Bff` proxy error handler (`IForwarderErrorFeature`) | 502 / 503 / 504 problem with `errorId` + `traceId` | one `Error` with the proxy error and the destination |
+| Unhandled exception in `Web.Bff` itself | `PlatformExceptionHandler` | 500 | one `Error` |
+| A service answered 5xx through `Web.Bff` | nobody new | the service's problem is passed through **unchanged** (its `errorId`) | nothing extra in `Web.Bff` beyond its `Warning` request line |
+| Kafka consumer failed (each retry) | `KafkaInboxConsumer` | — | one `Error` per failed attempt, with Kafka fields (§7) |
+| Outbox round failed | `OutboxPublisher` | — | one `Error` |
+| Background job run failed | the job helper (§7) | — | one `Error` with `labels.job` |
+
+Not errors (no id, L8): `Result` failures (400 / 404 / 409), 401, 403, 404 from routing, `BadHttpRequestException`
+(400), and a request the client cancelled.
+
+### The 500 answer
+
+```json
+{
+  "type": "https://tools.ietf.org/html/rfc9110#section-15.6.1",
+  "title": "An unexpected error occurred.",
+  "status": 500,
+  "errorId": "7K3Q-9XMA",
+  "traceId": "4bf92f3577b34da6a3ce929d0e0e4736"
+}
+```
+
+**Never** the exception message, type or stack trace, in any environment (the developer exception page is not used;
+developers read Kibana or the console). The same shape in every service and in `Web.Bff`.
+
+### Logging the exception
+
+`PlatformExceptionHandler` logs once, at `Error`, in a scope holding `error.id`:
+`Unhandled exception for {Method} {Route}` with the exception attached (so `error.type`, `error.message`,
+`error.stack_trace` are filled). It stores the id in `HttpContext.Items` so the request line (§5) adds the same
+`error.id`.
+
+---
+
+## 7. One trace across HTTP, Kafka and background jobs
+
+### HTTP
+
+- The browser sends `traceparent: 00-<trace id>-<span id>-01` (§10). ASP.NET Core continues it in `Web.Bff`; YARP
+  passes it on (its default propagator); each service continues it. One trace id for the whole call.
+- A call without `traceparent` (Swagger, curl) starts a new trace in the first server, as today.
+- The incoming value is only a correlation key: a client can choose it, but it grants nothing, and the error id is
+  always made by the server.
+- `X-Correlation-Id` is removed from the frontend (nobody reads it).
+
+### Kafka (outbox → topic → inbox)
+
+1. **Outbox:** `OutboxMessage` gets `TraceParent` (`TRACE_PARENT`, `VARCHAR2(55)`, nullable), filled in
+   `EfOutbox.Enqueue` from `Activity.Current` (W3C id). **A migration in each service with an outbox:** Sales,
+   Inventory, Identity, Authorization (and any future one, through the shared `OutboxMessageConfiguration`).
+2. **Publisher:** `OutboxPublisher` adds the header `traceparent` (new constant `MessageHeaders.TraceParent`) when the
+   row has one, and logs its "Published …" line inside an `Activity` whose parent is that trace, so the line carries
+   the request's `trace.id`. The activity is created with `new Activity(…).SetParentId(…)`, which needs no
+   OpenTelemetry listener.
+3. **Direct producers:** `ManifestPublisher` adds the current `traceparent` through a shared helper
+   (`MessageHeaders.AddTraceParent`). Its manifests are sent at startup, so in practice this is the startup trace.
+4. **Inbox:** `KafkaInboxConsumer` starts one `Activity` per message, child of the `traceparent` header (or a new trace
+   when the header is missing: old messages, other producers), and a logger scope with `labels.kafka_topic`,
+   `kafka_partition`, `kafka_offset`, `message_id`, `event_type`. Everything the handler does is inside it:
+   - its logs carry the original request's `trace.id`;
+   - outbox messages it enqueues carry the same trace on to the next hop;
+   - **audit records it causes get that trace as `CorrelationId`** (no change in `Platform.Audit.Client`: it already
+     reads `Activity.Current`). Their actor stays `System` (AUDIT-PLAN §14 item 2).
+5. `SnapshotConsumer` (`Platform.Authorization.Client`) reads a compacted topic into memory; it gets the same scope
+   fields but no new error handling.
+
+### Background jobs
+
+A small helper in `BB.Observability`, `BackgroundRun.Start(logger, "audit-retention")`, used at the start of each run:
+a new `Activity` (new trace id per run) and a scope with `labels.job`. A failed run is logged once with an error id.
+Applied to `AuditRetentionJob`, `SnapshotReconciler`, and the `OutboxPublisher` round (§6 table).
+
+---
+
+## 8. Elasticsearch and Kibana
+
+### Images
+
+Official Elastic images, **the same exact version for both**, pinned (never `latest`), on the newest **9.x** patch at
+the time phase L0 starts (9.5 is the newest minor announced when this plan was written):
+
+| Container | Image | Port |
+|---|---|---|
+| `company-elasticsearch` | `docker.elastic.co/elasticsearch/elasticsearch:9.x.y` | 9200 |
+| `company-kibana` | `docker.elastic.co/kibana/kibana:9.x.y` | 5601 |
+| `company-elastic-setup` (one-shot) | the Elasticsearch image (it has `curl`) | — |
+
+### `backend/docker-compose.observability.yml`
+
+Started like the Kafka one: `docker compose -f docker-compose.observability.yml up -d`.
+
+- **Elasticsearch:** single node (`discovery.type=single-node`, which also skips the production bootstrap checks),
+  `xpack.security.enabled=true`, `xpack.security.http.ssl.enabled=false` (dev only),
+  `xpack.license.self_generated.type=basic`, heap `-Xms1g -Xmx1g`, `mem_limit: 2g`, health check on
+  `/_cluster/health`. Data in a **named volume** (`company-es-data`), so `down` keeps the logs and `down -v` deletes them.
+- **Kibana:** `ELASTICSEARCH_HOSTS=http://elasticsearch:9200`, user `kibana_system`, `mem_limit: 1g`, waits for the
+  setup job.
+- **Setup job** (idempotent, runs on every `up`), from files in `backend/observability/`:
+  1. sets the `kibana_system` password;
+  2. ILM policy `company-logs`: rollover at 1 day or 10 GB primary shard, delete after `LOGS_RETENTION_DAYS` (14 in
+     dev);
+  3. component template `company-logs@custom` (`error.id` keyword with lowercase normalizer, `service.name` keyword,
+     `labels.*` keywords, 1 shard, 0 replicas in dev) and index template `company-logs` for `logs-company.*-*`,
+     composed of Elastic's built-in `logs@mappings`, `logs@settings`, `ecs@mappings` and ours, with a priority above the
+     built-in `logs` template (100);
+  4. role `company_logs_writer` (`create_doc` and `auto_configure` on `logs-company.*` only) and user
+     `company-logs-writer` for the services;
+  5. role `company_logs_reader` (read on `logs-company.*`, Kibana Discover) for support accounts later;
+  6. waits for Kibana, then imports `backend/observability/kibana/saved-objects.ndjson`: data view **Company logs**
+     (`logs-company.*`, time field `@timestamp`) and the saved searches below.
+- Dev passwords come from compose variables with dev defaults (`${ELASTIC_PASSWORD:-…}`), like the Oracle dev
+  passwords already in the repository; production values never live in the repository.
+- **Docker Desktop:** about 3 GB more memory with Oracle and Kafka running (16 GB available). If Elasticsearch stops
+  with a `vm.max_map_count` message, the README gives the one-line WSL fix.
+
+### Kibana saved objects
+
+| Saved search | Query | Columns |
+|---|---|---|
+| **Errors** | `log.level: "Error"` (last 24 h) | time, `service.name`, `error.id`, `message`, `user.id`, `trace.id` |
+| **Error by id** | `error.id: "<paste>"` | as above plus `error.stack_trace` |
+| **Request story** | `trace.id: "<paste>"`, oldest first | time, `service.name`, `log.level`, `message`, `labels.kafka_topic` |
+| **Slow requests** | `event.duration > 1000000000` (1 s) | time, `service.name`, `http.route`, `event.duration` |
+| **Kafka consumer failures** | `log.level: "Error" and labels.kafka_topic: *` | time, `service.name`, `labels.kafka_topic`, `labels.event_type`, `error.message` |
+
+No Kibana dashboards in this plan; Discover with these searches is the tool (L1).
+
+### Data streams
+
+`logs-company.<service>-<environment>`, for example `logs-company.sales-development`. One stream per service, so a
+noisy service can later get its own retention without touching the others; the data view reads them all.
+
+---
+
+## 9. Production: shipping the logs
+
+- Each service runs with `Observability:Console:Format = Ecs` and `Observability:Elasticsearch:Enabled = false`: one
+  ECS JSON document per line on stdout.
+- **Elastic Agent** (or Filebeat) on each container host reads the container logs and sends them to the same
+  `logs-company.<service>-<environment>` data streams (the service name is in each document), with the writer role of
+  §8. Lines are already ECS, so the agent only decodes JSON; no parsing rules.
+- If Elasticsearch is down, the agent keeps reading from the container log files and catches up later; the service is
+  never slowed.
+- Phase L4 delivers a sample agent / Filebeat configuration in `backend/observability/`. Where Elasticsearch runs in
+  production (self-managed cluster or Elastic Cloud), its sizing and TLS are §14 item 1.
+- Switching a production service to the direct sink (for example on a host without an agent) is a configuration
+  change only.
+
+---
+
+## 10. Frontend
+
+- **`httpClient.ts`:** every call sends `traceparent` (`00-` + 32 random hex + `-` + 16 random hex + `-01`, from
+  `crypto.getRandomValues`). A retry after a silent refresh keeps the trace id with a new span id. `X-Correlation-Id`
+  and `CORRELATION_HEADER` are removed.
+- **`problemDetails.ts`:** `ProblemDetails` gets `errorId?: string`; `ApiError.correlationId` becomes `traceId` (from
+  the problem, else the one the client sent) and gets `errorId` and `isServerError` (status ≥ 500). `NetworkError`
+  keeps the trace id it sent (for developers; not shown to users, because a request that never arrived left no log).
+- **New `ErrorReference` component** in `shared/ui/feedback`: "رقم المرجع: 7K3Q-9XMA" with a **copy** button (copies
+  the id only) and a short hint ("send this number to support"). Shows `errorId`; for a 5xx with no `errorId` (should
+  not happen) it shows the `traceId`. Renders nothing for 4xx and network errors.
+- **Used in:**
+  - `AppErrorBoundary` (replaces today's `errors.reference` line);
+  - `LoadError` (failed page loads);
+  - form-level save errors: the shared fallback used by `fieldErrorsFor` callers and the Users / Roles pages, so a
+    failed save with a 5xx shows the reference under the form's `Alert`;
+  - `ConfirmDialog` actions (delete, deactivate) that fail with a 5xx.
+- **i18n:** `errors.reference` changes to the reference wording; new keys `errors.referenceHint`, `actions.copy`,
+  `actions.copied`, in Arabic and English.
+- **Tests:** `httpClient.test.ts` (header format, same trace on retry), `ErrorReference` (shown for 5xx, hidden for
+  4xx, copy), and the updated error boundary test.
+
+---
+
+## 11. Security requirements
+
+- **Never logged:** request and response bodies, headers (`Authorization`, `Cookie`, `Set-Cookie`), query strings of
+  sign-in and token routes, access / refresh tokens, authorization codes, passwords, password hashes, connection
+  strings. The request line logs the route template and path only.
+- **Personal data:** `user.id` only; no user name, email or display name in technical logs (the audit trail holds
+  names). Business values only when a developer logs them on purpose through a template placeholder; code review
+  watches for it.
+- **Exception messages** can contain data (for example an Oracle error quoting a value). They are kept, because they are
+  needed to fix the bug, and they never leave the server (§6). Kibana access is therefore limited (below).
+- **Elasticsearch accounts:** services write with `company-logs-writer` (create documents only, no read, no delete,
+  no template changes). Readers get `company_logs_reader`. The `elastic` superuser is for setup only.
+- **Kibana access** is for developers and support only, never for business users. How support signs in (Kibana users,
+  or SSO later) is §14 item 2.
+- **Error answers** carry no exception detail in any environment (§6).
+- **Retention** is enforced by ILM (L10); nothing is kept longer.
+
+---
+
+## 12. Runbook: find an error by its id
+
+1. The user reports "رقم المرجع 7K3Q-9XMA" (copied from the screen).
+2. Kibana → Discover → saved search **Error by id** → `error.id: "7K3Q-9XMA"`, time range "last 30 days".
+3. The document shows the service, time, user id, route, exception type, message and stack trace.
+4. Click the `trace.id` value → **Request story**: every line of that action in `Web.Bff`, the service, the outbox
+   publisher and every consumer it reached, in time order.
+5. If the action changed data, the dashboard's Audit section searched by **correlation id = that trace id** shows what
+   was changed and by whom.
+
+The same steps go into `backend/README.md` (phase L4).
+
+---
+
+## 13. Phases and deliverables
+
+Each phase ends with a working demo, a green build (0 warnings) and green tests.
+
+### Phase L0: Elasticsearch and Kibana in Docker
+
+- **Deliverables:** `backend/docker-compose.observability.yml`; `backend/observability/` (ILM policy, component and
+  index templates, roles and users, `kibana/saved-objects.ndjson`, setup script); a section in `backend/README.md`
+  (start, stop, passwords, Kibana URL, memory note).
+- **Demo:** `docker compose -f docker-compose.observability.yml up -d`; Kibana opens at `http://localhost:5601`; a test
+  document posted with the writer account into `logs-company.test-development` shows in the **Company logs** data
+  view; the writer account cannot read or delete; running `up` a second time changes nothing.
+
+### Phase L1: The logging building block in every service
+
+- **Deliverables:**
+  - `BB.Observability`: provider, sinks, enrichers, default levels, request line, startup / shutdown lines (§5).
+    Problem details `traceId` normalized to the bare trace id.
+  - Adopted in Sales, Inventory, Payments, Identity, Authorization, Audit and `Web.Bff`; their
+    `appsettings.Development.json` get the `Observability` section.
+  - CA2254 as an error; existing log calls checked against it.
+  - Architecture tests (§5 Enforcement).
+  - Tests: enrichment (trace, user, service), request line (levels, excluded paths, no query string on sensitive
+    routes), configuration validation, **a service starts and answers with Elasticsearch stopped**.
+- **Demo:** listing customers in the dashboard shows request lines from `web-bff` and `sales` in Kibana with the same
+  `trace.id`, the user's `user.id`, route and duration; stopping the Elasticsearch container changes nothing for the
+  user, and logs written after it is back appear.
+
+### Phase L2: Error id end to end
+
+- **Deliverables:** `ErrorId`, `PlatformExceptionHandler`, the `Web.Bff` proxy error handler (§6); frontend
+  `traceparent`, `ApiError` changes, `ErrorReference` in the four places of §10, i18n; the index template's
+  `error.id` normalizer checked.
+- **Tests:** backend: 500 body shape (no exception detail), one `Error` document per error id, request line carries the
+  id, 4xx creates no id, a 5xx from a service passes through `Web.Bff` unchanged, 502 / 504 from the proxy. Frontend:
+  §10 tests.
+- **Demo:**
+  1. Stop the Oracle container and open Customers: the page shows "رقم المرجع XXXX-XXXX" with a copy button; in Kibana
+     **Error by id** finds the `OracleException` in `sales`, and its trace shows the `web-bff` line.
+  2. Stop `Sales.Api` and open Customers: the reference comes from `web-bff` (502) and Kibana shows the refused
+     connection to the Sales destination.
+  3. A validation error on the customer form shows its field messages and no reference.
+
+### Phase L3: One trace across Kafka and background jobs
+
+- **Deliverables:** `TRACE_PARENT` column and migrations in Sales, Inventory, Identity and Authorization;
+  `MessageHeaders.TraceParent`; publisher and inbox changes (§7); `ManifestPublisher` header; `BackgroundRun` and its
+  use in the jobs; consumer and job errors with error ids.
+- **Tests:** outbox row stores the current trace; publisher sends the header; inbox continues it (handler sees the same
+  trace id, and an outbox message it enqueues carries it on); a message without the header gets a new trace; a failed
+  handler logs one error per attempt with Kafka fields.
+- **Demo:** editing a warehouse in Inventory; **Request story** for that trace id shows `web-bff` → `inventory` →
+  outbox publish → `sales` consumer (warehouse copy) → `audit` consumer, and the audit record of the change has that
+  trace id as its correlation id. A retention job run shows as one trace with `labels.job: audit-retention`.
+
+### Phase L4: Runbook, production shipping and checks
+
+- **Deliverables:** the runbook (§12) in `backend/README.md`; a sample Elastic Agent / Filebeat configuration for
+  stdout ECS logs (§9); production `appsettings` values documented; a **volume check**: logs per request and
+  documents per day for a realistic load, and the sink buffer's behaviour when Elasticsearch is stopped under load
+  (dropped count logged, no slow requests); this plan's "As built" section.
+- **Demo:** from a screenshot with a reference to the cause in Kibana in under a minute, by someone who did not write
+  the code, following the runbook only.
+
+---
+
+## 14. Still open
+
+1. **Production Elasticsearch:** self-managed cluster or Elastic Cloud, its size, replicas, TLS and backups
+   (snapshots). Needed before the first production deployment, not for L0–L3.
+2. **Support access to Kibana:** local Kibana users with `company_logs_reader`, or single sign-on through our Identity
+   service (OIDC in Kibana needs a paid Elastic license) or the company's identity provider.
+3. **Alerts:** a Kibana rule on "more than N errors in 5 minutes" (index threshold rules are in Basic) and where it
+   notifies (email, Teams, later the Notification service). Proposed after L4.
+4. **Browser errors** (L12): JavaScript exceptions and failed chunk loads sent to a `Web.Bff` endpoint
+   (`/bff/client-logs`, rate limited) and written as `service.name: web-frontend`. Proposed as a later phase.
+5. **OpenTelemetry tracing and Elastic APM** (L11): spans with timings per call, database and Kafka; adds an OTel
+   collector or APM server. Proposed after the logging phases.
+6. **Changing levels at runtime in production** without redeploying (`Logging:LogLevel` reloads from the file;
+   containers may need a configuration source that reloads).
+7. **Several instances of one service:** nothing in this plan assumes one instance (`host.name` tells instances apart),
+   but the outbox publisher already does (`OutboxPublisher` remarks).
+
+---
+
+## 15. Out of scope
+
+- A logs screen in our own dashboard (L1).
+- Metrics (request rates, CPU, memory, Kafka lag) and dashboards for them.
+- The business audit trail: already done in [AUDIT-PLAN.md](AUDIT-PLAN.md).
+- Logging request or response bodies, for any route.
+- Logs of the infrastructure itself (Oracle, Kafka, Elasticsearch containers); the agent of §9 can collect them later.
