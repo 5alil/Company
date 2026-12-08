@@ -2,6 +2,7 @@ using BB.Observability;
 using BB.Security;
 using Platform.Authorization.Client;
 using Web.Bff.Auth;
+using Web.Bff.ClientErrors;
 using Web.Bff.RateLimiting;
 using Web.Bff.Routes;
 
@@ -19,6 +20,8 @@ builder.Services.AddBffAuth(builder.Configuration);
 // Its own copy of every user's permissions (Kafka snapshot topic) for /bff/auth/me. Declares none itself.
 builder.Services.AddPlatformAuthorization(builder.Configuration);
 builder.Services.AddAuthRateLimiting(builder.Configuration);
+// JavaScript errors of signed-in users, written as web-frontend documents (docs/LOGGING-PLAN.md §10 "Browser errors").
+builder.AddClientErrorReporting();
 
 var app = builder.Build();
 
@@ -41,12 +44,14 @@ if (app.Environment.IsDevelopment())
     });
 }
 
-app.UseRateLimiter();
 app.UsePlatformAuthentication();
+// After authentication: the client-errors policy is per signed-in user (the sign-in policies are per IP).
+app.UseRateLimiter();
 
 app.MapGet("/health", () => TypedResults.Ok(new { status = "ok", service = "web-bff" })).AllowAnonymous();
 app.MapPlatformReadiness();
 app.MapBffAuthEndpoints();
+app.MapClientErrorEndpoints();
 // Proxy failures (service down, refused, timed out) become 502 / 503 / 504 problems with an error id.
 app.MapGatewayProxy();
 

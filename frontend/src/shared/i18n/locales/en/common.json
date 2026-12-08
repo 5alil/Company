@@ -15,7 +15,8 @@
     "add": "Add",
     "remove": "Remove",
     "copy": "Copy",
-    "copied": "Copied"
+    "copied": "Copied",
+    "reload": "Reload"
   },
   "nav": {
     "label": "Main navigation",
@@ -82,7 +83,8 @@
     "forbiddenAction": "You do not have permission to do this.",
     "forbiddenActionBody": "Ask an administrator for access.",
     "referenceHint": "Send this number to support so they can find what went wrong.",
-    "copyReference": "Copy the reference number"
+    "copyReference": "Copy the reference number",
+    "chunkLoadBody": "A new version of the app is available. Reload the page to continue."
   },
   "table": {
     "empty": "No results",

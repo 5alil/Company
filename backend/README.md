@@ -171,7 +171,7 @@ group.MapGet("/", ListCustomers).RequirePermission(SalesPermissions.CustomersVie
 | Token validation in every service and the gateway (JwtBearer, Authority = Identity issuer, audience `company-api`, fallback policy = authenticated) | `BuildingBlocks/BB.Security` (`AddPlatformAuthentication`, `UsePlatformAuthentication`); settings section `Authentication` |
 | Current user port / implementation | `BB.Application/Security/ICurrentUser.cs` / `BB.Security/HttpCurrentUser.cs` |
 | `/bff/auth/login`, `/token`, `/refresh`, `/me`, `/logout` (client `web-bff`, code + PKCE, refresh cookie, single-flight refresh) | `BFF/Web.Bff/Auth/`; settings section `BffAuth` |
-| Rate limits (sign-in, sign-in flow, refresh) | `BFF/Web.Bff/RateLimiting/AuthRateLimiting.cs`; settings section `RateLimiting` |
+| Rate limits (sign-in, sign-in flow, refresh per IP; browser error reports per user) | `BFF/Web.Bff/RateLimiting/AuthRateLimiting.cs`; settings section `RateLimiting` |
 | Gateway routes: `/api/*` need a token; `/api/<svc>/openapi`, `/api/<svc>/swagger`, `/identity/connect/authorize`, `/identity/account/*` are public | `BFF/Web.Bff/appsettings.json` → `ReverseProxy` |
 | Sign-out ends the whole session in Identity | `Identity.Api/OpenIdConnect/EndSessionOnRevocation.cs` |
 
@@ -261,7 +261,7 @@ docker compose -f docker-compose.observability.yml down -v   # remove the contai
   `logs-company.<service>-<environment>`, `error.id` searchable in any case), the roles `company_logs_writer` and
   `company_logs_reader`, the user `company-logs-writer`; then imports `observability/kibana/saved-objects.ndjson`
   (data view **Company logs** and the saved searches **Errors**, **Error by id**, **Request story**, **Slow requests**,
-  **Kafka consumer failures**). Edit the files in `observability/` and run `up` again to apply a change.
+  **Kafka consumer failures**, **Browser errors**). Edit the files in `observability/` and run `up` again to apply a change.
   Logs: `docker logs company-elastic-setup`.
 - **Memory:** Elasticsearch has a 1 GB heap and a 2 GB container limit, Kibana a 1 GB limit (it uses about 0.9 GB), so
   about 3 GB more next to Oracle and Kafka. Stop the stack when you do not need it.
@@ -274,8 +274,9 @@ docker compose -f docker-compose.observability.yml down -v   # remove the contai
 
 ### Runbook: find an error by its reference (logging plan §12)
 
-A user sees **"رقم المرجع / Reference number 7K3Q-9XMA"** under a failed page or save (any 5xx answer) and sends it,
-usually as a screenshot. No code knowledge is needed for these steps.
+A user sees **"رقم المرجع / Reference number 7K3Q-9XMA"** under a failed page or save (any 5xx answer), or on the
+error page after a JavaScript error in the browser (signed-in users only), and sends it, usually as a screenshot. Both
+kinds of reference are found the same way. No code knowledge is needed for these steps.
 
 1. **Open Kibana** (http://localhost:5601 in development; the production Kibana URL with a support account that has the
    role `company_logs_reader`) → menu → **Discover**.
@@ -285,7 +286,7 @@ usually as a screenshot. No code knowledge is needed for these steps.
    production); widen it if the user reports an old error.
 3. **Read the one `Error` document** (expand it with the arrow on the left). Each error id has exactly one:
    - `service.name` (where it failed: `sales`, `inventory`, `payments`, `identity`, `authorization`, `audit`,
-     `web-bff`),
+     `web-bff`, or **`web-frontend`**: the browser, see below),
      `@timestamp`, `host.name` (which instance), `user.id` (the user's id, never a name or email);
    - `message`: `Unhandled exception for GET /customers/{id}` (a service), `Proxy error Request for GET
      /api/sales/{**catch-all}: cluster sales, destination http://…` (`web-bff` could not reach a service: the
@@ -294,6 +295,16 @@ usually as a screenshot. No code knowledge is needed for these steps.
    - `error.type`, `error.message`, `error.stack_trace`: the cause (for example `OracleException` … `ORA-…`).
    The same search also shows the request line of that request (`Warning`, `HTTP GET … answered 500 in … ms`) with the
    same `error.id`, which gives the route and the duration.
+
+   **A `web-frontend` document** is a JavaScript error in the user's browser (the id was made in the browser):
+   `message` `Browser error Q4MZ-81RD (render) on /sales/customers/:id: Cannot read properties of undefined …`;
+   `labels.error_kind` (`render`: the error page; `uncaught` / `promise`: an event handler or async code, with no
+   message to the user; `chunk-load`: a code file could not be loaded, usually right after a deployment, and the user
+   was offered a reload); `labels.route` and `url.path` (the page); `error.type`, `error.message`, `error.stack_trace`
+   (minified in production: read it against the source maps kept with the build of `labels.app_version` /
+   `service.version`); `event.created` (the browser's time) and `user_agent.original`. Its `trace.id` is only the
+   report's own request: for what the user did just before, open **Request story** with **`labels.last_trace_id`**
+   (the last API call before the error).
 4. **See the whole story of the action:** copy the document's **`trace.id`** (32 characters), open the saved search
    **"Request story"** and replace `<paste>` in `trace.id: "<paste>"`. Lines are sorted oldest first: the `web-bff`
    line, the service's lines, the `Published …` line of the outbox publisher, and every Kafka consumer the action reached
@@ -306,18 +317,22 @@ usually as a screenshot. No code knowledge is needed for these steps.
 
 Other saved searches: **Errors** (every `Error` of the last 24 h, one per error id), **Slow requests** (request lines
 over 1 s, with `http.route` and `event.duration` in nanoseconds), **Kafka consumer failures** (consumer errors with
-topic and event type). The data view **Company logs** (`logs-company.*`) holds every service and environment; filter on
+topic and event type), **Browser errors** (`service.name: "web-frontend"`, last 7 days: id, message, route, user and
+app version). The data view **Company logs** (`logs-company.*`) holds every service and environment; filter on
 `service.environment` (`development`, `production`) when one cluster receives both.
 
 Useful fields: `log.level`, `log.logger` (the class that logged), `message`, `service.name`, `service.version`,
 `trace.id`, `span.id`, `user.id`, `error.id`, `error.type`, `error.message`, `error.stack_trace`, `http.request.method`,
 `http.route`, `url.path` (never a query string), `http.response.status_code`, `event.duration` (ns), `labels.job`
 (`audit-retention`, `outbox-publisher`, `snapshot-reconciler`, `permissions-manifest`), `labels.kafka_topic`,
-`labels.event_type`, `labels.message_id`.
+`labels.event_type`, `labels.message_id`; browser errors: `labels.error_kind`, `labels.route`, `labels.app_version`,
+`labels.last_trace_id`, `user_agent.original`, `event.created`.
 
 Not in the logs: 4xx answers (validation, not found, conflict, 401, 403) have no error id and are `Information` request
-lines; network errors in the browser (the request never arrived) have no reference; JavaScript errors in the browser are
-not sent (plan §14).
+lines; network errors in the browser (the request never arrived) have no reference; JavaScript errors **before sign-in
+or after the session ended** are not sent, so their error page shows no reference; errors of browser extensions and
+`ResizeObserver loop …` messages are ignored. A browser sends the same error once per page load and at most 10 reports
+per page load; `Web.Bff` takes at most 30 a minute per user (`RateLimiting:ClientErrors`, `429` above).
 
 ### Production: ECS JSON on stdout, shipped by Filebeat (logging plan §9)
 

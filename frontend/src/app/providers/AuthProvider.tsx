@@ -6,6 +6,7 @@ import { onForbidden, onUnauthorized, refreshSession, setSessionRefresher } from
 import { isApiError } from '@shared/api/problemDetails';
 import { PermissionsProvider } from '@shared/auth/permissions';
 import { tokenStorage } from '@shared/auth/tokenStorage';
+import { setClientErrorSession } from '@shared/errors/clientErrors';
 
 const NO_PERMISSIONS: string[] = [];
 const AUTH_PAGES = ['/login', '/auth/callback', '/auth/logged-out'];
@@ -113,6 +114,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (isError) return isApiError(error) && error.isUnauthorized ? 'anonymous' : 'error';
     return 'loading';
   })();
+
+  // Browser errors are reported only while a user is signed in (docs/LOGGING-PLAN.md §10, B1).
+  useEffect(() => setClientErrorSession(status === 'authenticated'), [status]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
