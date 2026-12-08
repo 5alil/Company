@@ -200,4 +200,20 @@ describe('customers', () => {
     expect(screen.queryByRole('button', { name: 'New customer' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Edit Ahmed Ali' })).not.toBeInTheDocument();
   });
+
+  it('links to the customer history in the audit module with Audit.Records.View', async () => {
+    mockCustomersApi([ahmed]);
+    renderWithProviders(<CustomersPage />, { permissions: ['Sales.Customers.View', 'Audit.Records.View'] });
+
+    const link = await screen.findByRole('link', { name: 'History Ahmed Ali' });
+    expect(link).toHaveAttribute('href', '/audit/history/Sales/Customer/id-1');
+  });
+
+  it('hides the history link without Audit.Records.View', async () => {
+    mockCustomersApi([ahmed]);
+    renderWithProviders(<CustomersPage />, { permissions: manage });
+
+    expect(await screen.findByText('Ahmed Ali')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'History Ahmed Ali' })).not.toBeInTheDocument();
+  });
 });

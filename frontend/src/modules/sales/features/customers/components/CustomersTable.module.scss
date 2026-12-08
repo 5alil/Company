@@ -12,5 +12,13 @@
 .actions {
   display: inline-flex;
   gap: var(--space-1);
+  align-items: center;
   justify-content: flex-end;
+}
+
+.link {
+  padding-inline: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--color-primary);
+  white-space: nowrap;
 }

@@ -1,0 +1,1 @@
+export { EntityHistoryPage } from './EntityHistoryPage';

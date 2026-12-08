@@ -9,6 +9,7 @@
     "new": "مستودع جديد",
     "edit": "تعديل",
     "delete": "حذف",
+    "history": "سجل التغييرات",
     "searchLabel": "البحث عن المستودعات",
     "searchPlaceholder": "ابحث بالكود أو الاسم أو الموقع",
     "actionsColumn": "الإجراءات",

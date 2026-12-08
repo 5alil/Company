@@ -9,6 +9,7 @@
     "new": "New customer",
     "edit": "Edit",
     "delete": "Delete",
+    "history": "History",
     "searchLabel": "Search customers",
     "searchPlaceholder": "Search by name, email or phone",
     "actionsColumn": "Actions",

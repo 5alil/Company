@@ -34,7 +34,7 @@ export default defineConfig({
   identity: service('identity', `${bffUrl}/api/identity/openapi/v1.json`),
   authz: service('authz', `${bffUrl}/api/authz/openapi/v1.json`),
   // workflow: service('workflow', 'http://localhost:5016/api/workflow/openapi/v1.json'),
-  // audit: service('audit', 'http://localhost:5016/api/audit/openapi/v1.json'),
+  audit: service('audit', `${bffUrl}/api/audit/openapi/v1.json`),
 });
 
 // Keeps `service` referenced while every entry above is commented out.

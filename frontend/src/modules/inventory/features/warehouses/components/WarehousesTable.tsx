@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router';
 import type { WarehouseDto } from '@shared/api/generated/inventory/model';
 import { Can } from '@shared/auth/permissions';
 import { Button, DataTable, type Column } from '@shared/ui';
@@ -26,18 +27,24 @@ export function WarehousesTable({ warehouses, isLoading, empty, onEdit, onDelete
       key: 'actions',
       header: t('warehouses.actionsColumn'),
       align: 'end',
-      width: '11rem',
+      width: '15rem',
       cell: (w) => (
-        <Can permission={inventoryPermissions.warehouses.manage}>
-          <div className={styles.actions}>
+        <div className={styles.actions}>
+          <Can permission={inventoryPermissions.warehouses.manage}>
             <Button size="sm" variant="ghost" onClick={() => onEdit(w)} aria-label={`${t('warehouses.edit')} ${w.code}`}>
               {t('warehouses.edit')}
             </Button>
             <Button size="sm" variant="ghost" onClick={() => onDelete(w)} aria-label={`${t('warehouses.delete')} ${w.code}`}>
               {t('warehouses.delete')}
             </Button>
-          </div>
-        </Can>
+          </Can>
+          <Can permission={inventoryPermissions.audit.recordsView}>
+            {/* Same strings as the Audit service records: service `Inventory`, entity type `Warehouse`. */}
+            <Link className={styles.link} to={`/audit/history/Inventory/Warehouse/${w.id}`} aria-label={`${t('warehouses.history')} ${w.code}`}>
+              {t('warehouses.history')}
+            </Link>
+          </Can>
+        </div>
       ),
     },
   ];

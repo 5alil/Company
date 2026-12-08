@@ -143,4 +143,20 @@ describe('warehouses', () => {
     expect(screen.queryByRole('button', { name: 'New warehouse' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Edit WH-CAI-01' })).not.toBeInTheDocument();
   });
+
+  it('links to the warehouse history in the audit module with Audit.Records.View', async () => {
+    mockWarehousesApi([cairo]);
+    renderWithProviders(<WarehousesPage />, { permissions: ['Inventory.Warehouses.View', 'Audit.Records.View'] });
+
+    const link = await screen.findByRole('link', { name: 'History WH-CAI-01' });
+    expect(link).toHaveAttribute('href', '/audit/history/Inventory/Warehouse/id-1');
+  });
+
+  it('hides the history link without Audit.Records.View', async () => {
+    mockWarehousesApi([cairo]);
+    renderWithProviders(<WarehousesPage />, { permissions: manage });
+
+    expect(await screen.findByText('WH-CAI-01')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'History WH-CAI-01' })).not.toBeInTheDocument();
+  });
 });

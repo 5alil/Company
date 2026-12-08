@@ -1,0 +1,142 @@
+{
+  "nav": {
+    "section": "Audit",
+    "log": "Audit log",
+    "securityEvents": "Security events"
+  },
+  "services": {
+    "Sales": "Sales",
+    "Inventory": "Inventory",
+    "Authorization": "Authorization",
+    "Identity": "Identity",
+    "Audit": "Audit"
+  },
+  "entityTypes": {
+    "Customer": "Customer",
+    "Warehouse": "Warehouse",
+    "Role": "Role",
+    "UserAccess": "User access",
+    "User": "User"
+  },
+  "actions": {
+    "Created": "Created",
+    "Updated": "Updated",
+    "Deleted": "Deleted",
+    "SignInSucceeded": "Signed in",
+    "SignInFailed": "Sign-in failed",
+    "UserLockedOut": "Locked out",
+    "PasswordChanged": "Password changed",
+    "SessionRevoked": "Session ended"
+  },
+  "reasons": {
+    "InvalidCredentials": "Wrong user name or password",
+    "LockedOut": "Account locked",
+    "Disabled": "Account disabled",
+    "Administrator": "Ended by an administrator",
+    "UserDisabled": "User disabled",
+    "PasswordReset": "Password reset by an administrator",
+    "SessionExpired": "Session expired"
+  },
+  "actor": {
+    "system": "System ({{name}})",
+    "anonymous": "{{name}} (unknown user)",
+    "unknown": "Not recorded"
+  },
+  "filters": {
+    "label": "Filters",
+    "from": "From",
+    "to": "To",
+    "defaultRange": "With no dates, the last 7 days are shown.",
+    "service": "Service",
+    "allServices": "All services",
+    "entityType": "Record type",
+    "allEntityTypes": "All record types",
+    "action": "Action",
+    "allActions": "All actions",
+    "event": "Event",
+    "allEvents": "All events",
+    "user": "User",
+    "userPlaceholder": "Find a user",
+    "userMatches": "Matching users",
+    "noUsers": "No matching users",
+    "removeUser": "Remove the user filter {{name}}",
+    "text": "Text",
+    "textPlaceholder": "Record name, record id or user name",
+    "clear": "Clear filters"
+  },
+  "changes": {
+    "title": "Changes",
+    "property": "Property",
+    "old": "Old value",
+    "new": "New value",
+    "noValue": "No value",
+    "none": "No property changes were recorded."
+  },
+  "log": {
+    "title": "Audit log",
+    "subtitle": "Who changed what, and when, in every service. Newest first.",
+    "columns": {
+      "time": "Time",
+      "user": "User",
+      "service": "Service",
+      "action": "Action",
+      "record": "Record",
+      "summary": "Changed"
+    },
+    "summaryMore": "+{{count}}",
+    "details": "Details",
+    "detailsOf": "Details of {{record}}",
+    "loadMore": "Load more",
+    "loadFailed": "The audit log could not be loaded.",
+    "empty": "No changes match these filters.",
+    "sameRequestTitle": "Everything done in one request",
+    "entityTitle": "Changes of one record",
+    "showAll": "Show all"
+  },
+  "details": {
+    "time": "Time",
+    "user": "User",
+    "service": "Service",
+    "action": "Action",
+    "record": "Record",
+    "recordId": "Record id",
+    "correlationId": "Request id",
+    "sameRequest": "Everything in this request",
+    "history": "History of this record",
+    "close": "Close"
+  },
+  "security": {
+    "title": "Security events",
+    "subtitle": "Sign-ins, failed sign-ins, lockouts, password changes and ended sessions. Newest first.",
+    "columns": {
+      "time": "Time",
+      "event": "Event",
+      "user": "User",
+      "reason": "Reason",
+      "details": "Details"
+    },
+    "lockedUntil": "Locked until {{time}}",
+    "method": "Method: {{method}}",
+    "methods": {
+      "pwd": "password",
+      "ext": "SSO"
+    },
+    "byAdministrator": "By an administrator",
+    "byUser": "By the user",
+    "session": "Session {{id}}",
+    "loadFailed": "The security events could not be loaded.",
+    "empty": "No security events match these filters."
+  },
+  "history": {
+    "title": "Record history",
+    "heading": "History of {{type}}",
+    "subtitle": "{{service}} · id {{id}}",
+    "oldestFirst": "Oldest change first.",
+    "empty": "No changes were recorded for this record.",
+    "loadFailed": "The history could not be loaded.",
+    "limit": "Only the first {{count}} changes are shown.",
+    "showInLog": "Show in the audit log",
+    "by": "by {{name}}",
+    "sameRequest": "Everything in this request"
+  }
+}

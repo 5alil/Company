@@ -9,6 +9,7 @@
     "new": "New warehouse",
     "edit": "Edit",
     "delete": "Delete",
+    "history": "History",
     "searchLabel": "Search warehouses",
     "searchPlaceholder": "Search by code, name or location",
     "actionsColumn": "Actions",
