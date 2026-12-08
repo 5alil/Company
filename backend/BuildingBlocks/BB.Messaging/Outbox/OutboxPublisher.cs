@@ -1,4 +1,5 @@
 using System.Text;
+using BB.Observability;
 using Confluent.Kafka;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -13,6 +14,12 @@ namespace BB.Messaging.Outbox;
 /// the broker acknowledged it. It runs right after a commit that added rows (<see cref="OutboxSignal"/>), and also
 /// every <see cref="KafkaOptions.OutboxPollingInterval"/> to retry failures and pick up rows written by other processes. If Kafka is down the rows simply wait and go out when it is back (at-least-once:
 /// a crash between "sent" and "marked" resends the message, which consumers drop by its message id).
+/// <para>
+/// Tracing (docs/LOGGING-PLAN.md §7): each round is a <see cref="BackgroundRun"/> (<c>labels.job: outbox-publisher</c>,
+/// its own trace; a failed round is logged once with an error id). Each message is sent inside an activity whose parent
+/// is the trace stored with the row, so its "Published …" line has the request's <c>trace.id</c>, and the message
+/// carries that trace on in its <c>traceparent</c> header.
+/// </para>
 /// </summary>
 /// <remarks>One instance per service is assumed. Several instances would need row locking (FOR UPDATE SKIP LOCKED).</remarks>
 internal sealed class OutboxPublisher<TDbContext>(
@@ -24,6 +31,8 @@ internal sealed class OutboxPublisher<TDbContext>(
     ILogger<OutboxPublisher<TDbContext>> logger) : BackgroundService
     where TDbContext : DbContext
 {
+    internal const string JobName = "outbox-publisher";
+
     private readonly KafkaOptions _options = options.Value;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -32,18 +41,14 @@ internal sealed class OutboxPublisher<TDbContext>(
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            var sent = 0;
+            int sent;
             try
             {
-                sent = await PublishBatchAsync(stoppingToken);
+                sent = await RunRoundAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 break;
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(ex, "Outbox publishing round failed; retrying");
             }
 
             // A full batch probably means more are waiting: go again at once.
@@ -61,6 +66,25 @@ internal sealed class OutboxPublisher<TDbContext>(
         }
     }
 
+    /// <summary>One round in its own <see cref="BackgroundRun"/>; a failure is logged there (once, with an error id).</summary>
+    internal async Task<int> RunRoundAsync(CancellationToken cancellationToken)
+    {
+        using var run = BackgroundRun.Start(logger, JobName);
+        try
+        {
+            return await PublishBatchAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            run.Fail(ex, "the next round retries");
+            return 0;
+        }
+    }
+
     private async Task<int> PublishBatchAsync(CancellationToken cancellationToken)
     {
         await using var scope = scopeFactory.CreateAsyncScope();
@@ -75,38 +99,58 @@ internal sealed class OutboxPublisher<TDbContext>(
         var sent = 0;
         foreach (var message in pending)
         {
-            try
+            if (!await PublishAsync(message, cancellationToken))
             {
-                var result = await producer.Producer.ProduceAsync(message.Topic, ToKafkaMessage(message), cancellationToken);
-                message.MarkPublished(timeProvider.GetUtcNow().UtcDateTime);
-                sent++;
-                logger.LogInformation(
-                    "Published {EventType} {MessageId} to {Topic} [partition {Partition} @ offset {Offset}] key {Key}",
-                    message.EventType, message.MessageId, result.Topic, result.Partition.Value, result.Offset.Value, message.MessageKey);
-            }
-            catch (ProduceException<string, string> ex)
-            {
-                message.MarkFailed(ex.Error.Reason);
-                logger.LogWarning("Could not publish {EventType} {MessageId} (attempt {Attempt}): {Reason}",
-                    message.EventType, message.MessageId, message.Attempts, ex.Error.Reason);
-
                 // Stop here: sending later messages first would break the per-key order.
                 break;
             }
+
+            sent++;
         }
 
         await db.SaveChangesAsync(cancellationToken);
         return sent;
     }
 
-    private static Message<string, string> ToKafkaMessage(OutboxMessage message) => new()
+    private async Task<bool> PublishAsync(OutboxMessage message, CancellationToken cancellationToken)
     {
-        Key = message.MessageKey,
-        Value = message.Payload,
-        Headers = new Headers
+        // The request's trace, continued: this activity is the parent of the consumers' activities.
+        using var operation = MessageTracing.StartPublish(message.TraceParent);
+        try
+        {
+            var result = await producer.Producer.ProduceAsync(message.Topic, ToKafkaMessage(message, operation.Activity.Id), cancellationToken);
+            message.MarkPublished(timeProvider.GetUtcNow().UtcDateTime);
+            logger.LogInformation(
+                "Published {EventType} {MessageId} to {Topic} [partition {Partition} @ offset {Offset}] key {Key}",
+                message.EventType, message.MessageId, result.Topic, result.Partition.Value, result.Offset.Value, message.MessageKey);
+            return true;
+        }
+        catch (ProduceException<string, string> ex)
+        {
+            // Not an error: Kafka unreachable is retried by the next round, and the row keeps the reason.
+            message.MarkFailed(ex.Error.Reason);
+            logger.LogWarning("Could not publish {EventType} {MessageId} (attempt {Attempt}): {Reason}",
+                message.EventType, message.MessageId, message.Attempts, ex.Error.Reason);
+            return false;
+        }
+    }
+
+    /// <param name="publishTraceParent">
+    /// The publishing activity's id: sent as <c>traceparent</c> when the row has a trace (same trace id, the publish
+    /// as parent span). A row without a trace (written before L3, or outside any trace) is sent without the header.
+    /// </param>
+    internal static Message<string, string> ToKafkaMessage(OutboxMessage message, string? publishTraceParent)
+    {
+        var headers = new Headers
         {
             { MessageHeaders.MessageId, Encoding.UTF8.GetBytes(message.MessageId.ToString()) },
             { MessageHeaders.EventType, Encoding.UTF8.GetBytes(message.EventType) },
-        },
-    };
+        };
+        if (message.TraceParent is not null)
+        {
+            headers.AddTraceParent(publishTraceParent ?? message.TraceParent);
+        }
+
+        return new Message<string, string> { Key = message.MessageKey, Value = message.Payload, Headers = headers };
+    }
 }

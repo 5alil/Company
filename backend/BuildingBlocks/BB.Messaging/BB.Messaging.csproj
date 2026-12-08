@@ -13,6 +13,12 @@
 
   <ItemGroup>
     <ProjectReference Include="..\BB.Infrastructure\BB.Infrastructure.csproj" />
+    <!-- Error ids and BackgroundRun for consumer, publisher and job failures (docs/LOGGING-PLAN.md §6, §7). -->
+    <ProjectReference Include="..\BB.Observability\BB.Observability.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="BB.Messaging.Tests" />
   </ItemGroup>
 
 </Project>

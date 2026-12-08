@@ -1,8 +1,14 @@
+using System.Diagnostics;
 using Audit.Application.Features.Retention;
+using Audit.Application.Features.Retention.Commands.PurgeExpiredRecords;
 using Audit.Domain.AuditRecords;
+using Audit.Domain.RetentionPolicies;
 using Audit.Infrastructure.BackgroundJobs;
+using BB.Observability;
+using BB.Observability.Errors;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using static Audit.IntegrationTests.SqliteAuditDatabase;
@@ -82,7 +88,100 @@ public sealed class RetentionJobTests : IDisposable
         Assert.True(new AuditRetentionOptions().IsValid());
     }
 
+    [Fact]
+    public async Task Each_run_is_its_own_trace_with_the_job_label()
+    {
+        await _db.AddAsync([Change("old", Now.AddDays(-40))]);
+        var logger = new RecordingLogger();
+        var job = Job(_db.Services.GetRequiredService<IServiceScopeFactory>(), logger);
+
+        await job.RunOnceAsync(Command, default);
+        await job.RunOnceAsync(Command, default);
+
+        var lines = logger.Entries;
+        Assert.Equal(2, lines.Count);
+        Assert.All(lines, line => Assert.Equal(AuditRetentionJob.JobName, line.Job));
+        Assert.All(lines, line => Assert.NotNull(line.TraceId));
+        Assert.NotEqual(lines[0].TraceId, lines[1].TraceId);
+        Assert.Null(Activity.Current);
+    }
+
+    [Fact]
+    public async Task A_failed_run_is_logged_once_with_an_error_id()
+    {
+        var logger = new RecordingLogger();
+        // No handler registered: the run fails.
+        using var empty = new ServiceCollection().BuildServiceProvider();
+        var job = Job(empty.GetRequiredService<IServiceScopeFactory>(), logger);
+
+        await job.RunOnceAsync(Command, default);
+
+        var error = Assert.Single(logger.Entries);
+        Assert.Equal(LogLevel.Error, error.Level);
+        Assert.True(ErrorId.IsValid(error.ErrorId));
+        Assert.Equal(AuditRetentionJob.JobName, error.Job);
+        Assert.IsType<InvalidOperationException>(error.Exception);
+    }
+
     public void Dispose() => _db.Dispose();
+
+    private static PurgeExpiredRecordsCommand Command => new(RetentionPolicy.ForDays(30), 100);
+
+    private static AuditRetentionJob Job(IServiceScopeFactory scopeFactory, ILogger<AuditRetentionJob> logger) => new(
+        scopeFactory,
+        Options.Create(new AuditRetentionOptions { Days = 30, BatchSize = 100, Interval = TimeSpan.FromHours(1) }),
+        TimeProvider.System,
+        logger);
+
+    private sealed record Entry(LogLevel Level, Exception? Exception, string? TraceId, string? Job, string? ErrorId);
+
+    /// <summary>Keeps each line with its trace id and the <c>labels.job</c> / <c>error.id</c> scope values.</summary>
+    private sealed class RecordingLogger : ILogger<AuditRetentionJob>
+    {
+        private readonly AsyncLocal<Dictionary<string, object>?> _scope = new();
+
+        public List<Entry> Entries { get; } = [];
+
+        public IDisposable BeginScope<TState>(TState state)
+            where TState : notnull
+        {
+            var previous = _scope.Value;
+            var merged = new Dictionary<string, object>(previous ?? []);
+            if (state is IEnumerable<KeyValuePair<string, object>> values)
+            {
+                foreach (var (key, value) in values)
+                {
+                    merged[key] = value;
+                }
+            }
+
+            _scope.Value = merged;
+            return new Restore(() => _scope.Value = previous);
+        }
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (!IsEnabled(logLevel))
+            {
+                return;
+            }
+
+            var scope = _scope.Value ?? [];
+            Entries.Add(new Entry(
+                logLevel,
+                exception,
+                Activity.Current?.TraceId.ToHexString(),
+                scope.GetValueOrDefault(LogFields.Job) as string,
+                scope.GetValueOrDefault(LogFields.ErrorId) as string));
+        }
+
+        private sealed class Restore(Action restore) : IDisposable
+        {
+            public void Dispose() => restore();
+        }
+    }
 
     private async Task<List<AuditRecordId>> WaitForAsync(Func<List<AuditRecordId>, bool> done)
     {

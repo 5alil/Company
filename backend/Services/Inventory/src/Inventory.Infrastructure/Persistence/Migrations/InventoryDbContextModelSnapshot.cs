@@ -76,6 +76,12 @@ namespace Inventory.Infrastructure.Persistence.Migrations
                         .HasColumnType("NVARCHAR2(200)")
                         .HasColumnName("TOPIC");
 
+                    b.Property<string>("TraceParent")
+                        .HasMaxLength(55)
+                        .IsUnicode(false)
+                        .HasColumnType("VARCHAR2(55)")
+                        .HasColumnName("TRACE_PARENT");
+
                     b.HasKey("Id")
                         .HasName("PK_OUTBOX_MESSAGES");
 
@@ -119,7 +125,8 @@ namespace Inventory.Infrastructure.Persistence.Migrations
 
                     b.Property<DateTime?>("UpdatedAtUtc")
                         .HasColumnType("TIMESTAMP(7)")
-                        .HasColumnName("UPDATED_AT_UTC");
+                        .HasColumnName("UPDATED_AT_UTC")
+                        .HasAnnotation("Platform:Audit:NotAudited", true);
 
                     b.HasKey("Id")
                         .HasName("PK_WAREHOUSES");
@@ -129,6 +136,10 @@ namespace Inventory.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("UX_WAREHOUSES_CODE");
 
                     b.ToTable("WAREHOUSES", "INVENTORY");
+
+                    b
+                        .HasAnnotation("Platform:Audit:Auditable", true)
+                        .HasAnnotation("Platform:Audit:Label", "Name");
                 });
 #pragma warning restore 612, 618
         }

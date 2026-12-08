@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **In progress** (2026-12-08). Decisions agreed in chat; phases L0, L1 and L2 built (see the "As built" notes in §5, §6, §8 and §10) |
+| Status | **In progress** (2026-12-08). Decisions agreed in chat; phases L0, L1, L2 and L3 built (see the "As built" notes in §5, §6, §7, §8 and §10) |
 | Date | 2026-12-08 |
 | Scope | `BB.Observability` (empty today), trace propagation in `BB.Messaging`, adoption in every service (business and platform) and in `Web.Bff`, Elasticsearch + Kibana in Docker, and the error reference in the frontend |
 | Related | [AUDIT-PLAN.md](AUDIT-PLAN.md): business audit trail (who changed what). This plan is the technical side (what went wrong, and where) |
@@ -463,6 +463,57 @@ Where phase L2 differs from, or adds to, the text above:
 A small helper in `BB.Observability`, `BackgroundRun.Start(logger, "audit-retention")`, used at the start of each run:
 a new `Activity` (new trace id per run) and a scope with `labels.job`. A failed run is logged once with an error id.
 Applied to `AuditRetentionJob`, `SnapshotReconciler`, and the `OutboxPublisher` round (§6 table).
+
+### As built (phase L3)
+
+Where phase L3 differs from, or adds to, the text above:
+
+- **`BB.Messaging` references `BB.Observability`** (for `ErrorId`, `BackgroundRun` and the field names in `LogFields`);
+  `BB.Messaging` itself uses no Serilog type, so the architecture rule of §5 still holds.
+- **Outbox row:** `OutboxMessage.Create(…, traceParent)` takes the trace explicitly. `EfOutbox.Enqueue` and
+  `Platform.Audit.Client`'s `AuditOutboxWriter` (which writes audit entries to the outbox itself) both pass
+  `MessageHeaders.CurrentTraceParent()` (the W3C id of `Activity.Current`, null outside a trace); an invalid value is
+  stored as null. Column `TRACE_PARENT` `VARCHAR2(55)` (non-Unicode), migrations **`AddOutboxTraceParent`** in Sales,
+  Inventory, Identity and Authorization, applied by each service's `Migrate…DatabaseAsync` at start in Development.
+- **Header helpers** (`MessageHeaders`): `TraceParent` (`traceparent`), `TraceParentLength` (55),
+  `AddTraceParent(headers)` (current trace) and `AddTraceParent(headers, value)` (adds a valid value once, replacing an
+  earlier one), `CurrentTraceParent()`, `IsValidTraceParent(value)`.
+- **Publisher:** the header is sent only when the row has a trace, and its value is the **publishing activity's** id
+  (`BB.Messaging.Publish`, a child of the stored trace): same trace id, with the publish as the consumers' parent span.
+  Each round is a `BackgroundRun` `outbox-publisher` (a new trace per round, also for empty rounds; in Development their
+  only lines are EF Core's `Executed DbCommand` lines, now with `labels.job: outbox-publisher`). A failed round is one
+  `Error` `Run of outbox-publisher failed; the next round retries` with an id. **Kafka unreachable stays a `Warning`**
+  (`Could not publish …`, under the request's trace): the row keeps the reason and the next round retries, so it is
+  not an error (§6 "Outbox round failed" means an unexpected failure of the round).
+- **Consumers:** `MessageTracing.BeginConsume(logger, result, topic)` (public, `BB.Messaging`) starts the activity
+  (`BB.Messaging.Consume`, child of the header; a missing or invalid header starts a new trace, never a child of
+  whatever was current) and the Kafka scope; disposing it makes the previous activity current again. Used by
+  `KafkaInboxConsumer` and by `SnapshotConsumer`, which therefore also **continues the trace** (the plan asked only for
+  the scope fields): "Permissions of user … updated" lines share the role change's trace id.
+- **Kafka labels** are logged as strings (`kafka_partition: "2"`, `kafka_offset: "41"`): the ECS formatter puts
+  non-string values under `metadata.*`, not `labels.*`. Names in `LogFields` (`KafkaTopic`, `KafkaPartition`,
+  `KafkaOffset`, `MessageId`, `EventType`, `Job`).
+- **Consumer errors:** one `Error` per failed attempt, each with its own `error.id`, the Kafka labels and the attempt
+  number: `Handling WarehouseUpdated <id> from inventory.warehouses.v1 [partition 2 @ offset 41] failed (attempt 2);
+  retrying in 00:00:05`. The two existing "skip" errors (unreadable message, missing `message-id` / `event-type`
+  header) also get an id.
+- **`BackgroundRun`** (`BB.Observability`): `Start(logger, job)` (activity named after the job, W3C, no parent; scope
+  `job`), `Fail(exception, nextStep)` logs `Run of {job} failed; {NextStep}` once with a new id and returns it (a second
+  call returns the same id), `TraceId`, `Failure`; `Dispose` stops the activity and restores the previous one.
+  Jobs: `audit-retention` (each run, the first one at start-up), `snapshot-reconciler` (after the snapshot topic was
+  read), `outbox-publisher`, and **`permissions-manifest`**: `ManifestPublisher` runs at start-up, where there is no
+  current trace, so it is a run of its own and its `traceparent` header carries that run's trace into Authorization's
+  `PermissionManifestsConsumer`.
+- **Retention line:** "Audit retention: no record older than …" is now `Information` (was `Debug`), so every run shows
+  in Elasticsearch; one line per run (a day in production, every minute with the Development settings).
+- **Tests:** new **`BB.Messaging.Tests`** (14: outbox row stores the current trace / none outside a trace / ignores an
+  invalid one; publisher sends the header with the request's trace id and logs "Published" under it, no header for a
+  row without trace, each round its own trace, Kafka down is a `Warning`, failed round one `Error` with id and job;
+  header helper; inbox handler sees the producer's trace and an outbox message it enqueues carries it on, no header or
+  an invalid header gives a new trace, a failed handler logs one error per attempt with Kafka fields and distinct ids,
+  unreadable message skipped with an id); `BB.Observability.Tests` +3 (run trace and `labels.job` in the ECS
+  document, failed run logged once, Kafka fields as `labels`); `Audit.IntegrationTests` +2 (each retention run its own
+  trace with the job label, failed run with an id). 375 tests in all.
 
 ---
 

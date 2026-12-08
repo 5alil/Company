@@ -30,7 +30,9 @@ public sealed class AuditOutboxWriter
 
         var payload = JsonSerializer.Serialize(entry, MessageHeaders.JsonOptions);
         var key = AuditEntryRecorded.MessageKey(entry.Service, entry.EntityType, entry.EntityId);
-        var message = OutboxMessage.Create(Topics.Entries, key, nameof(AuditEntryRecorded), payload, entry.OccurredAtUtc);
+        // The current trace goes with it, so the Audit service's consumer logs under the same trace id as the change.
+        var message = OutboxMessage.Create(
+            Topics.Entries, key, nameof(AuditEntryRecorded), payload, entry.OccurredAtUtc, MessageHeaders.CurrentTraceParent());
         context.Set<OutboxMessage>().Add(message);
         return message;
     }

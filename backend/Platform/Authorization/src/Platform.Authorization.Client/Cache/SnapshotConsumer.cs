@@ -18,6 +18,11 @@ namespace Platform.Authorization.Client.Cache;
 /// <item>Then it keeps reading: an access change reaches the cache within about a second, with no new sign-in.</item>
 /// </list>
 /// If Kafka cannot be reached the cache stays cold and every permission check fails (403): fail closed.
+/// <para>
+/// Each record is applied inside the trace of its <c>traceparent</c> header (the role change that caused it) and a logger
+/// scope with the Kafka fields (<c>labels.kafka_topic</c>, …), like <c>KafkaInboxConsumer</c>
+/// (docs/LOGGING-PLAN.md §7). Its error handling is unchanged.
+/// </para>
 /// </summary>
 internal sealed class SnapshotConsumer(
     PermissionCache cache,
@@ -116,6 +121,8 @@ internal sealed class SnapshotConsumer(
 
     private void Apply(ConsumeResult<string, string?> result)
     {
+        using var message = MessageTracing.BeginConsume(logger, result, Topics.EffectivePermissions);
+
         if (!Guid.TryParse(result.Message.Key, out var userId))
         {
             logger.LogWarning("Skipping {Topic} [partition {Partition} @ offset {Offset}]: key is not a user id",

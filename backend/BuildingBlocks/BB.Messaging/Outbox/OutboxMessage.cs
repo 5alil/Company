@@ -3,7 +3,8 @@ namespace BB.Messaging.Outbox;
 /// <summary>An integration event waiting in the service's database to be sent to Kafka (one row of OUTBOX_MESSAGES).</summary>
 public sealed class OutboxMessage
 {
-    private OutboxMessage(Guid messageId, string topic, string messageKey, string eventType, string payload, DateTime occurredAtUtc)
+    private OutboxMessage(
+        Guid messageId, string topic, string messageKey, string eventType, string payload, DateTime occurredAtUtc, string? traceParent)
     {
         MessageId = messageId;
         Topic = topic;
@@ -11,6 +12,7 @@ public sealed class OutboxMessage
         EventType = eventType;
         Payload = payload;
         OccurredAtUtc = occurredAtUtc;
+        TraceParent = MessageHeaders.IsValidTraceParent(traceParent) ? traceParent : null;
     }
 
     /// <summary>Database sequence: messages are sent in this order.</summary>
@@ -30,6 +32,12 @@ public sealed class OutboxMessage
 
     public DateTime OccurredAtUtc { get; private set; }
 
+    /// <summary>
+    /// W3C <c>traceparent</c> of the code that enqueued the message (the request, consumer or job), sent as the
+    /// <c>traceparent</c> header so consumers continue that trace (docs/LOGGING-PLAN.md §7). Null outside a trace.
+    /// </summary>
+    public string? TraceParent { get; private set; }
+
     /// <summary>When the broker acknowledged the message; null while it waits.</summary>
     public DateTime? ProcessedAtUtc { get; private set; }
 
@@ -37,8 +45,12 @@ public sealed class OutboxMessage
 
     public string? LastError { get; private set; }
 
-    public static OutboxMessage Create(string topic, string messageKey, string eventType, string payload, DateTime occurredAtUtc) =>
-        new(Guid.NewGuid(), topic, messageKey, eventType, payload, occurredAtUtc);
+    /// <param name="traceParent">
+    /// The trace to continue, normally <see cref="MessageHeaders.CurrentTraceParent"/>; null (or an invalid value) for none.
+    /// </param>
+    public static OutboxMessage Create(
+        string topic, string messageKey, string eventType, string payload, DateTime occurredAtUtc, string? traceParent) =>
+        new(Guid.NewGuid(), topic, messageKey, eventType, payload, occurredAtUtc, traceParent);
 
     public void MarkPublished(DateTime nowUtc)
     {

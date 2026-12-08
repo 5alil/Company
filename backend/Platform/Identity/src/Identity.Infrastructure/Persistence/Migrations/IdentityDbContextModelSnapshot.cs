@@ -76,6 +76,12 @@ namespace Identity.Infrastructure.Persistence.Migrations
                         .HasColumnType("NVARCHAR2(200)")
                         .HasColumnName("TOPIC");
 
+                    b.Property<string>("TraceParent")
+                        .HasMaxLength(55)
+                        .IsUnicode(false)
+                        .HasColumnType("VARCHAR2(55)")
+                        .HasColumnName("TRACE_PARENT");
+
                     b.HasKey("Id")
                         .HasName("PK_OUTBOX_MESSAGES");
 
@@ -113,7 +119,8 @@ namespace Identity.Infrastructure.Persistence.Migrations
 
                     b.Property<DateTime?>("LastSignInAtUtc")
                         .HasColumnType("TIMESTAMP(7)")
-                        .HasColumnName("LAST_SIGN_IN_AT_UTC");
+                        .HasColumnName("LAST_SIGN_IN_AT_UTC")
+                        .HasAnnotation("Platform:Audit:NotAudited", true);
 
                     b.Property<string>("Source")
                         .IsRequired()
@@ -129,7 +136,8 @@ namespace Identity.Infrastructure.Persistence.Migrations
 
                     b.Property<DateTime?>("UpdatedAtUtc")
                         .HasColumnType("TIMESTAMP(7)")
-                        .HasColumnName("UPDATED_AT_UTC");
+                        .HasColumnName("UPDATED_AT_UTC")
+                        .HasAnnotation("Platform:Audit:NotAudited", true);
 
                     b.Property<string>("UserName")
                         .IsRequired()
@@ -149,6 +157,10 @@ namespace Identity.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("UX_USERS_USER_NAME");
 
                     b.ToTable("USERS", "IDENTITY");
+
+                    b
+                        .HasAnnotation("Platform:Audit:Auditable", true)
+                        .HasAnnotation("Platform:Audit:Label", "UserName");
                 });
 
             modelBuilder.Entity("OpenIddict.EntityFrameworkCore.Models.OpenIddictEntityFrameworkCoreApplication", b =>
@@ -486,6 +498,8 @@ namespace Identity.Infrastructure.Persistence.Migrations
                                 .HasName("PK_LOCAL_CREDENTIALS");
 
                             b1.ToTable("LOCAL_CREDENTIALS", "IDENTITY");
+
+                            b1.HasAnnotation("Platform:Audit:NotAudited", true);
 
                             b1.WithOwner()
                                 .HasForeignKey("UserId")
