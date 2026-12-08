@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using BB.Observability.Errors;
+using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Logging;
@@ -10,7 +12,8 @@ namespace BB.Observability.RequestLogging;
 /// One summary line per request when it ends (docs/LOGGING-PLAN.md §5 item 4), through <see cref="ILogger"/> so
 /// <c>Logging:LogLevel</c> filters it like any other line:
 /// <c>HTTP GET /customers/{id} answered 200 in 4.1 ms</c>, with <c>http.request.method</c>, <c>url.path</c>,
-/// <c>http.route</c>, <c>http.response.status_code</c> and <c>event.duration</c> (ns) as fields.
+/// <c>http.route</c>, <c>http.response.status_code</c>, <c>event.duration</c> (ns) and <c>error.id</c> (when the
+/// failure has one, docs/LOGGING-PLAN.md §6) as fields.
 /// <list type="bullet">
 /// <item><c>Information</c> below 500 (also 4xx and a request the client cancelled, 499); <c>Warning</c> for 5xx (L9).</item>
 /// <item>Never the query string (on any route: sign-in and token routes carry codes and tokens in it), headers or bodies.</item>
@@ -75,9 +78,11 @@ internal sealed partial class RequestLoggingMiddleware(
         var request = context.Request;
         // Path only (PathBase + Path), never QueryString.
         var path = (request.PathBase + request.Path).Value ?? "/";
-        var route = (context.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText;
+        // After an exception the exception handler has cleared the endpoint; its feature keeps the one that failed.
+        var endpoint = context.GetEndpoint() ?? context.Features.Get<IExceptionHandlerFeature>()?.Endpoint;
+        var route = (endpoint as RouteEndpoint)?.RoutePattern.RawText;
 
-        var fields = new Dictionary<string, object>(6)
+        var fields = new Dictionary<string, object>(7)
         {
             [LogFields.HttpRequestMethod] = request.Method,
             [LogFields.UrlPath] = path,
@@ -87,6 +92,12 @@ internal sealed partial class RequestLoggingMiddleware(
         if (route is not null)
         {
             fields[LogFields.HttpRoute] = route;
+        }
+
+        // The same id as the one Error line of this failure (L9), so "all errors" counts each failure once.
+        if (context.GetErrorId() is { } errorId)
+        {
+            fields[LogFields.ErrorId] = errorId.Value;
         }
 
         using (logger.BeginScope(fields))

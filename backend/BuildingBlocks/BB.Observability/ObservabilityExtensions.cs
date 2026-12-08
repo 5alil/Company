@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using BB.Observability.Errors;
 using BB.Observability.Logging;
 using BB.Observability.RequestLogging;
 using Microsoft.AspNetCore.Builder;
@@ -86,8 +87,18 @@ public static class ObservabilityExtensions
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton<ILoggerProvider>(_ => new SerilogLoggerProvider(logger, dispose: true));
 
+        // Every problem the service returns carries the bare trace id, and the error id when the failure has one
+        // (500 from the exception handler, 502 / 503 / 504 from Web.Bff's proxy). 4xx problems never have one (L8).
         builder.Services.AddProblemDetails(problem => problem.CustomizeProblemDetails = context =>
-            context.ProblemDetails.Extensions["traceId"] = TraceId(context.HttpContext));
+        {
+            if (context.HttpContext.GetErrorId() is { } errorId)
+            {
+                context.ProblemDetails.Extensions["errorId"] = errorId.Value;
+            }
+
+            context.ProblemDetails.Extensions["traceId"] = TraceId(context.HttpContext);
+        });
+        builder.Services.AddExceptionHandler<PlatformExceptionHandler>();
 
         return builder;
     }

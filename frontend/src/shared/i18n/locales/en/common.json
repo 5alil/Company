@@ -13,7 +13,9 @@
     "clear": "Clear",
     "close": "Close",
     "add": "Add",
-    "remove": "Remove"
+    "remove": "Remove",
+    "copy": "Copy",
+    "copied": "Copied"
   },
   "nav": {
     "label": "Main navigation",
@@ -73,12 +75,14 @@
     "forbiddenTitle": "Access denied",
     "forbiddenBody": "You do not have permission to view this page.",
     "unexpectedTitle": "Something went wrong",
-    "unexpectedBody": "An unexpected error occurred. Try again, or contact support with the reference below.",
-    "reference": "Reference: {{id}}",
+    "unexpectedBody": "An unexpected error occurred. Try again; if it keeps happening, contact support.",
+    "reference": "Reference number",
     "network": "Cannot reach the server. Check your connection.",
     "goHome": "Go to home",
     "forbiddenAction": "You do not have permission to do this.",
-    "forbiddenActionBody": "Ask an administrator for access."
+    "forbiddenActionBody": "Ask an administrator for access.",
+    "referenceHint": "Send this number to support so they can find what went wrong.",
+    "copyReference": "Copy the reference number"
   },
   "table": {
     "empty": "No results",

@@ -4,8 +4,9 @@ import { NetworkError, toApiError } from './problemDetails';
 
 /**
  * The single HTTP client. Every backend call goes through here (generated clients use it as
- * their orval mutator). Adds base URL, Authorization, correlation id, and turns failures into
- * typed errors. The only reader of tokenStorage outside app/auth.
+ * their orval mutator). Adds base URL, Authorization, the W3C `traceparent` that starts the call's
+ * trace (docs/LOGGING-PLAN.md §10), and turns failures into typed errors. The only reader of
+ * tokenStorage outside app/auth.
  *
  * Silent refresh: when the access token is missing or about to expire, or the first answer is 401,
  * the session refresher registered by app/auth (POST /bff/auth/refresh) runs once and the request
@@ -13,7 +14,8 @@ import { NetworkError, toApiError } from './problemDetails';
  * a second use of the same refresh token as theft and end the session.
  */
 
-export const CORRELATION_HEADER = 'X-Correlation-Id';
+/** W3C trace context header. The browser starts the trace; Web.Bff and the services continue it. */
+export const TRACEPARENT_HEADER = 'traceparent';
 
 type UnauthorizedListener = () => void;
 const unauthorizedListeners = new Set<UnauthorizedListener>();
@@ -61,9 +63,22 @@ export function refreshSession(): Promise<boolean> {
   return refreshInFlight;
 }
 
-function newCorrelationId() {
-  return crypto.randomUUID();
+function randomHex(bytes: number): string {
+  const values = crypto.getRandomValues(new Uint8Array(bytes));
+  return Array.from(values, (value) => value.toString(16).padStart(2, '0')).join('');
 }
+
+/** 32 random hex characters, never all zeros (invalid in W3C trace context). */
+function randomId(bytes: number): string {
+  let id = randomHex(bytes);
+  while (/^0+$/.test(id)) id = randomHex(bytes);
+  return id;
+}
+
+export const newTraceId = () => randomId(16);
+
+/** `00-<trace id>-<new span id>-01`: version 00, sampled. Each attempt of a call is a new span of the same trace. */
+export const traceParent = (traceId: string) => `00-${traceId}-${randomId(8)}-01`;
 
 export interface HttpRequestOptions extends RequestInit {
   /** Skip the Authorization header (public endpoints). */
@@ -76,11 +91,10 @@ async function accessToken(): Promise<string | null> {
   return token?.accessToken ?? null;
 }
 
-async function send(url: string, options: HttpRequestOptions = {}, isRetry = false): Promise<Response> {
+async function send(url: string, options: HttpRequestOptions = {}, traceId = newTraceId(), isRetry = false): Promise<Response> {
   const { anonymous, ...init } = options;
   const headers = new Headers(init.headers);
-  const correlationId = headers.get(CORRELATION_HEADER) ?? newCorrelationId();
-  headers.set(CORRELATION_HEADER, correlationId);
+  headers.set(TRACEPARENT_HEADER, traceParent(traceId));
   headers.set('Accept', 'application/json, application/problem+json');
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
@@ -94,18 +108,15 @@ async function send(url: string, options: HttpRequestOptions = {}, isRetry = fal
     response = await fetch(url, { ...init, headers });
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
-    throw new NetworkError(error);
+    throw new NetworkError(error, traceId);
   }
 
   if (response.status === 401 && !anonymous) {
     // First 401: the token may have been revoked or expired on the way. Refresh once and retry once.
     if (!isRetry) {
       await tokenStorage.clear();
-      if (await refreshSession()) {
-        const retryHeaders = new Headers(init.headers);
-        retryHeaders.set(CORRELATION_HEADER, correlationId);
-        return send(url, { ...options, headers: retryHeaders }, true);
-      }
+      // Same trace, new span: the refused attempt and the retry are one user action.
+      if (await refreshSession()) return send(url, options, traceId, true);
     }
     await tokenStorage.clear();
     unauthorizedListeners.forEach((listener) => listener());
@@ -114,7 +125,7 @@ async function send(url: string, options: HttpRequestOptions = {}, isRetry = fal
   if (response.status === 403 && !anonymous) forbiddenListeners.forEach((listener) => listener());
 
   if (!response.ok) {
-    throw await toApiError(response, response.headers.get(CORRELATION_HEADER) ?? correlationId);
+    throw await toApiError(response, traceId);
   }
   return response;
 }

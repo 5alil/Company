@@ -1,7 +1,7 @@
 import { http, HttpResponse } from 'msw';
 import { server } from '@test/setup';
-import { CORRELATION_HEADER, httpRequest, onForbidden, onUnauthorized, setSessionRefresher } from './httpClient';
-import { ApiError } from './problemDetails';
+import { httpRequest, onForbidden, onUnauthorized, setSessionRefresher, TRACEPARENT_HEADER } from './httpClient';
+import { ApiError, NetworkError } from './problemDetails';
 
 // tokenStorage in memory instead of IndexedDB + localStorage (not available in jsdom).
 interface StoredToken {
@@ -54,17 +54,85 @@ function protectedPing() {
 }
 
 describe('httpClient', () => {
-  it('prefixes the API base URL and sends a correlation id', async () => {
-    let correlationId: string | null = null;
+  it('prefixes the API base URL and starts a W3C trace on every call', async () => {
+    const seen: Array<string | null> = [];
     server.use(
       http.get('/api/ping', ({ request }) => {
-        correlationId = request.headers.get(CORRELATION_HEADER);
+        seen.push(request.headers.get(TRACEPARENT_HEADER));
         return HttpResponse.json({ ok: true });
       }),
     );
 
     await expect(httpRequest('/ping')).resolves.toEqual({ ok: true });
-    expect(correlationId).toMatch(/^[0-9a-f-]{36}$/);
+    await httpRequest('/ping');
+
+    expect(seen[0]).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+    expect(seen[0]).not.toMatch(/^00-0{32}-/);
+    // A new trace per call.
+    expect(seen[1]!.split('-')[1]).not.toBe(seen[0]!.split('-')[1]);
+  });
+
+  it('sends no X-Correlation-Id any more', async () => {
+    let headers: Headers | null = null;
+    server.use(
+      http.get('/api/ping', ({ request }) => {
+        headers = request.headers;
+        return HttpResponse.json({ ok: true });
+      }),
+    );
+
+    await httpRequest('/ping');
+    expect(headers!.has('X-Correlation-Id')).toBe(false);
+  });
+
+  it('gives a 5xx ApiError the server error id and trace id', async () => {
+    server.use(
+      http.get('/api/ping', () =>
+        HttpResponse.json(
+          { title: 'An unexpected error occurred.', status: 500, errorId: '7K3Q-9XMA', traceId: '4bf92f3577b34da6a3ce929d0e0e4736' },
+          { status: 500, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+      ),
+    );
+
+    const error = (await httpRequest('/ping').catch((e: unknown) => e)) as ApiError;
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error.isServerError).toBe(true);
+    expect(error.errorId).toBe('7K3Q-9XMA');
+    expect(error.traceId).toBe('4bf92f3577b34da6a3ce929d0e0e4736');
+  });
+
+  it('keeps the trace id it sent when the answer has none, and 4xx are not server errors', async () => {
+    let sent: string | null = null;
+    server.use(
+      http.get('/api/ping', ({ request }) => {
+        sent = request.headers.get(TRACEPARENT_HEADER);
+        return new HttpResponse('Bad Gateway', { status: 502 });
+      }),
+      http.get('/api/missing', () => HttpResponse.json({ title: 'Not found', status: 404 }, { status: 404 })),
+    );
+
+    const error = (await httpRequest('/ping').catch((e: unknown) => e)) as ApiError;
+    expect(error.traceId).toBe(sent!.split('-')[1]);
+    expect(error.errorId).toBeNull();
+    expect(error.isServerError).toBe(true);
+    const notFound = (await httpRequest('/missing').catch((e: unknown) => e)) as ApiError;
+    expect(notFound.isServerError).toBe(false);
+    expect(notFound.errorId).toBeNull();
+  });
+
+  it('keeps the trace id it sent on a network error', async () => {
+    let sent: string | null = null;
+    server.use(
+      http.get('/api/ping', ({ request }) => {
+        sent = request.headers.get(TRACEPARENT_HEADER);
+        return HttpResponse.error();
+      }),
+    );
+
+    const error = (await httpRequest('/ping').catch((e: unknown) => e)) as NetworkError;
+    expect(error).toBeInstanceOf(NetworkError);
+    expect(error.traceId).toBe(sent!.split('-')[1]);
   });
 
   it('tells the forbidden listeners about a 403 (the user permissions may have changed)', async () => {
@@ -113,6 +181,26 @@ describe('httpClient', () => {
       await expect(httpRequest('/ping')).resolves.toEqual({ ok: true });
       expect(seen).toEqual(['Bearer revoked', 'Bearer good']);
       expect(refresher.calls.count).toBe(1);
+    });
+
+    it('retries after the refresh in the same trace with a new span', async () => {
+      stored = valid('revoked');
+      refresher = installRefresher('good');
+      const traces: string[] = [];
+      server.use(
+        http.get('/api/ping', ({ request }) => {
+          traces.push(request.headers.get(TRACEPARENT_HEADER) ?? '');
+          return request.headers.get('Authorization') === 'Bearer good'
+            ? HttpResponse.json({ ok: true })
+            : HttpResponse.json({ title: 'Unauthorized', status: 401 }, { status: 401 });
+        }),
+      );
+
+      await expect(httpRequest('/ping')).resolves.toEqual({ ok: true });
+      expect(traces).toHaveLength(2);
+      const [first, retry] = traces.map((value) => value.split('-'));
+      expect(retry![1]).toBe(first![1]);
+      expect(retry![2]).not.toBe(first![2]);
     });
 
     it('refreshes before sending when the stored token is about to expire', async () => {

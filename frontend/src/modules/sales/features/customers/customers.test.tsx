@@ -164,6 +164,70 @@ describe('customers', () => {
     expect(await screen.findByText('Another customer already uses this email.')).toBeInTheDocument();
   });
 
+  it('shows the error reference when the list fails on the server', async () => {
+    server.use(
+      http.get(url, () =>
+        HttpResponse.json({ title: 'An unexpected error occurred.', status: 500, errorId: '7K3Q-9XMA', traceId: '4bf92f3577b34da6a3ce929d0e0e4736' }, { status: 500 }),
+      ),
+    );
+    renderWithProviders(<CustomersPage />, { permissions: manage });
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('7K3Q-9XMA');
+    expect(within(alert).getByRole('button', { name: 'Copy the reference number' })).toBeInTheDocument();
+    expect(within(alert).getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+  });
+
+  it('shows the error reference under the form when a save fails on the server', async () => {
+    mockCustomersApi();
+    server.use(http.post(url, () => HttpResponse.json({ title: 'Bad Gateway', status: 502, errorId: 'X2M4-PQ7T' }, { status: 502 })));
+    const user = userEvent.setup();
+    renderWithProviders(<CustomersPage />, { permissions: manage });
+
+    await user.click(await screen.findByRole('button', { name: 'New customer' }));
+    await user.type(screen.getByLabelText(/Name/), 'Sara Hassan');
+    await user.type(screen.getByLabelText(/Email/), 'sara@example.com');
+    await user.type(screen.getByLabelText(/Phone/), '01012345678');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByText('X2M4-PQ7T')).toBeInTheDocument();
+  });
+
+  it('shows the server validation messages on their fields and no reference', async () => {
+    mockCustomersApi();
+    server.use(
+      http.post(url, () =>
+        HttpResponse.json(
+          { title: 'One or more validation errors occurred.', status: 400, errors: { Phone: ['Phone is not valid.'] }, traceId: '4bf92f3577b34da6a3ce929d0e0e4736' },
+          { status: 400 },
+        ),
+      ),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<CustomersPage />, { permissions: manage });
+
+    await user.click(await screen.findByRole('button', { name: 'New customer' }));
+    await user.type(screen.getByLabelText(/Name/), 'Sara Hassan');
+    await user.type(screen.getByLabelText(/Email/), 'sara@example.com');
+    await user.type(screen.getByLabelText(/Phone/), '01012345678');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByText('Phone is not valid.')).toBeInTheDocument();
+    expect(screen.queryByText('Reference number:')).not.toBeInTheDocument();
+  });
+
+  it('shows the error reference when a delete fails on the server', async () => {
+    mockCustomersApi([ahmed]);
+    server.use(http.delete(`${url}/:id`, () => HttpResponse.json({ status: 500, errorId: 'Q9W8-E7R6' }, { status: 500 })));
+    const user = userEvent.setup();
+    renderWithProviders(<CustomersPage />, { permissions: manage });
+
+    await user.click(await screen.findByRole('button', { name: 'Delete Ahmed Ali' }));
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+
+    expect(await screen.findByText('Q9W8-E7R6')).toBeInTheDocument();
+  });
+
   it('edits a customer', async () => {
     mockCustomersApi([ahmed]);
     const user = userEvent.setup();

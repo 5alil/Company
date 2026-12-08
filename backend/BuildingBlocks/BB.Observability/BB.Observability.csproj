@@ -19,6 +19,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="BB.Observability.Tests" />
+    <InternalsVisibleTo Include="Web.Bff.Tests" />
   </ItemGroup>
 
 </Project>

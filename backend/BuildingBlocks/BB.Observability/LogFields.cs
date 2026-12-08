@@ -18,4 +18,5 @@ public static class LogFields
     public const string HttpRoute = "http.route";
     public const string UrlPath = "url.path";
     public const string EventDuration = "event.duration";
+    public const string ErrorId = "error.id";
 }

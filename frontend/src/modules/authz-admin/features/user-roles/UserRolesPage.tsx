@@ -4,7 +4,7 @@ import { useSearchParams } from 'react-router';
 import type { UserSummaryDto } from '@shared/api/generated/authz/model';
 import { isApiError } from '@shared/api/problemDetails';
 import { useDebounce } from '@shared/hooks/useDebounce';
-import { Alert, EmptyState, Input, LoadError, Pagination } from '@shared/ui';
+import { EmptyState, ErrorAlert, Input, LoadError, Pagination } from '@shared/ui';
 import { useRolesQuery } from '../roles';
 import { useAccessUsersQuery, useAssignRoleMutation, useRemoveRoleMutation, useUserAccessQuery } from './api/useUserRolesApi';
 import { AccessUsersTable } from './components/AccessUsersTable';
@@ -120,7 +120,7 @@ export function UserRolesPage() {
           ) : rolesQuery.isError ? (
             <LoadError error={rolesQuery.error} title={t('roles.loadFailed')} />
           ) : (
-            changeFailure && <Alert tone="danger" title={changeFailure} />
+            changeFailure && <ErrorAlert error={changeError} title={changeFailure} />
           )
         }
         onAssign={(roleId) => change('assign', roleId)}

@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router';
 import { isApiError } from '@shared/api/problemDetails';
 import { useDebounce } from '@shared/hooks/useDebounce';
-import { Alert, Button, ConfirmDialog, EmptyState, LoadError } from '@shared/ui';
+import { Alert, Button, ConfirmDialog, EmptyState, ErrorAlert, LoadError } from '@shared/ui';
 import {
   useRevokeAllSessionsMutation,
   useRevokeSessionMutation,
@@ -92,7 +92,7 @@ export function SessionsPage() {
           </div>
 
           {revokedCount !== null && <Alert tone="success" title={t('sessions.revokedAll', { count: revokedCount })} />}
-          {revokeMutation.isError && <Alert tone="danger" title={failure(revokeMutation.error)} />}
+          {revokeMutation.isError && <ErrorAlert error={revokeMutation.error} title={failure(revokeMutation.error)} />}
 
           {sessionsQuery.isError ? (
             <LoadError error={sessionsQuery.error} title={t('sessions.loadFailed')} onRetry={() => void sessionsQuery.refetch()} />
@@ -117,7 +117,7 @@ export function SessionsPage() {
         tone="danger"
         confirmLabel={t('sessions.revokeAll')}
         isPending={revokeAllMutation.isPending}
-        error={revokeAllMutation.isError ? <Alert tone="danger" title={failure(revokeAllMutation.error)} /> : undefined}
+        error={revokeAllMutation.isError ? <ErrorAlert error={revokeAllMutation.error} title={failure(revokeAllMutation.error)} /> : undefined}
         onConfirm={() =>
           userId &&
           revokeAllMutation.mutate(userId, {

@@ -4,7 +4,7 @@ import type { WarehouseDto } from '@shared/api/generated/inventory/model';
 import { isApiError } from '@shared/api/problemDetails';
 import { Can } from '@shared/auth/permissions';
 import { useDebounce } from '@shared/hooks/useDebounce';
-import { Alert, Button, ConfirmDialog, EmptyState, Input, Pagination } from '@shared/ui';
+import { Button, ConfirmDialog, EmptyState, ErrorAlert, Input, LoadError, Pagination } from '@shared/ui';
 import { inventoryPermissions } from '../../permissions';
 import { useCreateWarehouseMutation, useDeleteWarehouseMutation, useUpdateWarehouseMutation } from './api/useWarehouseMutations';
 import { useWarehousesQuery } from './api/useWarehousesQuery';
@@ -99,11 +99,7 @@ export function WarehousesPage() {
       />
 
       {warehousesQuery.isError ? (
-        <Alert
-          tone="danger"
-          title={t('warehouses.loadFailed')}
-          action={<Button onClick={() => void warehousesQuery.refetch()}>{t('common:actions.retry')}</Button>}
-        />
+        <LoadError error={warehousesQuery.error} title={t('warehouses.loadFailed')} onRetry={() => void warehousesQuery.refetch()} />
       ) : (
         <>
           <WarehousesTable
@@ -134,7 +130,7 @@ export function WarehousesPage() {
         initialValues={initialValues}
         isPending={saveMutation.isPending}
         fieldErrors={fieldErrors}
-        formError={saveMutation.isError && !hasFieldErrors ? <Alert tone="danger" title={t('warehouses.saveFailed')} /> : undefined}
+        formError={saveMutation.isError && !hasFieldErrors ? <ErrorAlert error={saveMutation.error} title={t('warehouses.saveFailed')} /> : undefined}
         onSubmit={handleSubmit}
         onClose={() => setForm({ mode: 'closed' })}
       />
@@ -145,7 +141,7 @@ export function WarehousesPage() {
         tone="danger"
         confirmLabel={t('warehouses.delete')}
         isPending={deleteMutation.isPending}
-        error={deleteMutation.isError ? <Alert tone="danger" title={t('warehouses.deleteFailed')} /> : undefined}
+        error={deleteMutation.isError ? <ErrorAlert error={deleteMutation.error} title={t('warehouses.deleteFailed')} /> : undefined}
         onConfirm={handleDelete}
         onCancel={() => setToDelete(null)}
       >

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **In progress** (2026-12-08). Decisions agreed in chat; phases L0 and L1 built (see the "As built" notes in §5 and §8) |
+| Status | **In progress** (2026-12-08). Decisions agreed in chat; phases L0, L1 and L2 built (see the "As built" notes in §5, §6, §8 and §10) |
 | Date | 2026-12-08 |
 | Scope | `BB.Observability` (empty today), trace propagation in `BB.Messaging`, adoption in every service (business and platform) and in `Web.Bff`, Elasticsearch + Kibana in Docker, and the error reference in the frontend |
 | Related | [AUDIT-PLAN.md](AUDIT-PLAN.md): business audit trail (who changed what). This plan is the technical side (what went wrong, and where) |
@@ -361,6 +361,54 @@ developers read Kibana or the console). The same shape in every service and in `
 `error.stack_trace` are filled). It stores the id in `HttpContext.Items` so the request line (§5) adds the same
 `error.id`.
 
+### As built (phase L2)
+
+Where phase L2 differs from, or adds to, the text above:
+
+- **Types** (namespace `BB.Observability.Errors`): `ErrorId` is a `readonly record struct` (`ErrorId.New()`, `Value`,
+  `ToString()`, `ErrorId.IsValid(string)`); `HttpContext.SetErrorId(id)` / `GetErrorId()` keep it in `Items` and are
+  public, so `Web.Bff` uses the same mechanism; `LogFields.ErrorId` = `error.id`.
+- **One `Error` line:** `PlatformExceptionHandler` is registered with `AddExceptionHandler`; ASP.NET Core 10's exception
+  handler middleware writes no log of its own when an `IExceptionHandler` handled the exception, so the handler's line
+  is the only `Error` (a test counts them). The line is `Unhandled exception for GET /orders/{id}/fail`, with
+  `error.id` as a scope value (an ECS field, next to `error.type` / `error.message` / `error.stack_trace`).
+- **Cancelled requests** never reach the handler: the middleware itself answers 499 and logs at `Debug`.
+- **Problem shape:** `errorId` is added by the same `CustomizeProblemDetails` that sets `traceId`, from
+  `HttpContext.GetErrorId()`, so any problem written after an id was created carries it and 4xx problems never do. The
+  500 answer has exactly `type`, `title`, `status`, `traceId`, `errorId` (the exception is not passed to the problem
+  details writer).
+- **Request line route after an exception:** the exception handler clears the endpoint, so the request line (and the
+  handler) now read it from `IExceptionHandlerFeature.Endpoint`; before L2 a 500 line had no `http.route`.
+- **`Web.Bff`:** `ProxyErrorMiddleware` (`Web.Bff/Routes`), added by `app.MapGatewayProxy()`, which replaces
+  `MapReverseProxy()` and re-adds YARP's default proxy pipeline (session affinity, load balancing, passive health
+  checks) after it. It reads `IForwarderErrorFeature` after the proxy ran:
+  - one `Error`: `Proxy error {ProxyError} for {Method} {Route}: cluster {Cluster}, destination {Destination}` with the
+    exception (`labels.ProxyError` = `Request`, `RequestTimedOut`, `NoAvailableDestinations`, …, logged as text: an
+    enum was stored as `metadata.ProxyError: 1`), `labels.Cluster`, `labels.Destination` (`none` for 503);
+  - the problem keeps YARP's status (502 refused / failed, 504 timed out, 503 no destination) with the titles "The
+    service could not be reached.", "The service did not answer in time.", "The service is not available.";
+  - errors caused by the browser (`RequestCanceled`, `RequestBodyClient`, `ResponseBodyClient`, … or an aborted
+    request) are not errors: no id, no problem, the request line says 499;
+  - a failure after the service's answer started (while copying the body) is logged with an id, but no problem can be
+    written any more.
+- A service's own 5xx reaches the browser byte for byte (YARP has started the response, so status code pages do not
+  touch it); `Web.Bff` logs only its `Warning` request line, without an `error.id`.
+- **Tests:** `BB.Observability.Tests` 59 (+18: error id shape and randomness, 500 body, one `Error` per id, ECS document
+  with `error.id` and the exception, request line with the id and route, 400 / 404 / 409 / routing 404 without an id,
+  validation errors kept, cancelled request); new **`Web.Bff.Tests`** (6, a TestServer gateway with
+  `MapGatewayProxy()` in front of real Kestrel services: 502 refused with the destination in the log, 504 on an
+  activity timeout, 503 with no destination, a service's 500 passed through unchanged with the trace continued, 4xx /
+  2xx not errors, cancelled request not an error).
+- **`error.id` normalizer checked:** `{"term": {"error.id": "v9v8-3cdg"}}` finds `V9V8-3CDG`.
+- **Seen in the demo:** with `Sales.Api` stopped, each refused attempt took about 2 to 4 s on Windows (connection
+  retries), and React Query retries a 5xx twice, so the Customers page showed its reference after about 15 s and three
+  error ids were logged (the page shows the last). A shorter YARP connect timeout or no retry on 502 / 503 could be
+  considered later.
+- **Demo part 1 (Oracle stopped) was not run** in the phase L2 session: stopping `company-oracle` was refused by the
+  session's permission check. The 500 path it shows is covered by the tests above (the same handler in every service);
+  parts 2 (`Sales.Api` stopped: reference `V9V8-3CDG` on the page, found in Kibana's data with the refused connection to
+  `http://localhost:5087/`) and 3 (client and server field messages, no reference) were run.
+
 ---
 
 ## 7. One trace across HTTP, Kafka and background jobs
@@ -523,6 +571,32 @@ Where phase L0 differs from the text above:
   `actions.copied`, in Arabic and English.
 - **Tests:** `httpClient.test.ts` (header format, same trace on retry), `ErrorReference` (shown for 5xx, hidden for
   4xx, copy), and the updated error boundary test.
+
+### As built (phase L2)
+
+- **`traceparent`:** `httpClient.ts` exports `TRACEPARENT_HEADER`, `newTraceId()` and `traceParent(traceId)`; ids are
+  never all zeros (invalid in W3C). A new trace per call; the retry after a silent refresh sends the same trace id with
+  a new span id. `X-Correlation-Id` and `CORRELATION_HEADER` are gone.
+- **`ApiError`:** `traceId` (problem's, else the one sent), `errorId` (or `null`), `isServerError`; `NetworkError`
+  keeps `traceId`.
+- **Components** (`shared/ui/feedback`): `ErrorReference` ("رقم المرجع: 7K3Q-9XMA", copy button, hint) and its helper
+  `errorReference(error)` (in `ErrorReference/reference.ts`: a file named `errorReference.ts` next to
+  `ErrorReference.tsx` clashes on Windows' case-insensitive module resolution), plus **`ErrorAlert`**: a danger `Alert`
+  with the reference under the title for 5xx. `LoadError` uses `ErrorAlert`; every form-level save error and failing
+  `ConfirmDialog` action (Customers, Warehouses, Users, Roles, User roles, Sessions) uses `ErrorAlert`. The Customers
+  and Warehouses pages had their own load-error `Alert` and now use `LoadError` (which also gives them the 403 message).
+  The sign-in page's errors are unchanged.
+- **Right to left:** the id is in `<bdi dir="ltr">`; in Arabic text `7K3Q-9XMA` would otherwise be shown as
+  `9XMA-7K3Q`. It is `user-select: all`, so it can be selected when the clipboard is refused (the desktop app's browser
+  pane refuses clipboard writes; the button then does nothing).
+- **i18n:** `errors.reference` is now the label without the id ("Reference number" / "رقم المرجع"); new
+  `errors.referenceHint`, `errors.copyReference` (the button's accessible name), `actions.copy`, `actions.copied`.
+  `errors.unexpectedBody` no longer mentions "the reference below" (a render error has none).
+- **Tests** (117 in all): `httpClient.test.ts` (header format, new trace per call, same trace and new span on the retry,
+  no `X-Correlation-Id`, `errorId` / `traceId` / `isServerError`, network error trace), `ErrorReference.test.tsx` (5xx
+  shown and copied, 502 reference, trace id fallback, nothing for 400 / 404 / 409 / network / render errors, Arabic,
+  `ErrorAlert` and `LoadError`), new `AppErrorBoundary.test.tsx`, and Customers (reference on a failed list, save and
+  delete; server field messages and no reference on a 400).
 
 ---
 

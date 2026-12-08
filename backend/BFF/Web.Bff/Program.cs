@@ -3,6 +3,7 @@ using BB.Security;
 using Platform.Authorization.Client;
 using Web.Bff.Auth;
 using Web.Bff.RateLimiting;
+using Web.Bff.Routes;
 
 var builder = WebApplication.CreateBuilder(args);
 // Technical logs (ILogger -> ECS -> Elasticsearch / stdout), problem details and the request line: docs/LOGGING-PLAN.md.
@@ -46,6 +47,7 @@ app.UsePlatformAuthentication();
 app.MapGet("/health", () => TypedResults.Ok(new { status = "ok", service = "web-bff" })).AllowAnonymous();
 app.MapPlatformReadiness();
 app.MapBffAuthEndpoints();
-app.MapReverseProxy();
+// Proxy failures (service down, refused, timed out) become 502 / 503 / 504 problems with an error id.
+app.MapGatewayProxy();
 
 app.Run();

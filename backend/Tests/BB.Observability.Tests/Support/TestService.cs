@@ -49,6 +49,16 @@ internal static class TestService
 
         app.MapGet("/customers/{id}", (string id) => TypedResults.Ok(new { id }));
         app.MapGet("/fail", string () => throw new InvalidOperationException("boom"));
+        app.MapGet("/orders/{id}/fail", string (string id) => throw new InvalidOperationException($"ORA-12541: no listener for order {id}"));
+        // Like BB.Web's Result failures: 400 with field errors, 404, 409 problems.
+        app.MapPost("/customers", () => TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["Name"] = ["Required"] }));
+        app.MapGet("/missing", () => TypedResults.Problem(statusCode: StatusCodes.Status404NotFound, title: "Not found"));
+        app.MapGet("/conflict", () => TypedResults.Problem(statusCode: StatusCodes.Status409Conflict, title: "Conflict"));
+        app.MapGet("/slow", async (HttpContext context) =>
+        {
+            await Task.Delay(Timeout.Infinite, context.RequestAborted);
+            return TypedResults.Ok();
+        });
         app.MapGet("/connect/authorize", () => TypedResults.Ok());
         app.MapGet("/health", () => TypedResults.Ok());
         app.MapGet("/health/ready", () => TypedResults.Ok());
