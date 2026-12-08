@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Done** (2026-12-08). Phases L0–L4 built (see the "As built" notes in §5, §6, §7, §8, §9, §10 and §13); what is left is §14 |
+| Status | **In progress** (2026-12-08). Phases L0–L4 built (see the "As built" notes in §5, §6, §7, §8, §9, §10 and §13); phase **L5, browser errors**, planned (§10 "Browser errors", §13); the rest is §14 |
 | Date | 2026-12-08 |
 | Scope | `BB.Observability` (empty today), trace propagation in `BB.Messaging`, adoption in every service (business and platform) and in `Web.Bff`, Elasticsearch + Kibana in Docker, and the error reference in the frontend |
 | Related | [AUDIT-PLAN.md](AUDIT-PLAN.md): business audit trail (who changed what). This plan is the technical side (what went wrong, and where) |
@@ -52,7 +52,7 @@ its trace id, the whole story of the request. There is no logs screen in our own
 | L9 | One error, one document | Exactly **one `Error` document per error id**, holding the exception and stack trace. The request summary line of a failed request is `Warning` and carries the same `error.id`, so "all errors" in Kibana counts each failure once. |
 | L10 | Retention | Elasticsearch **ILM**: **14 days in development, 30 days in production**, rollover every day or at 10 GB per shard. Configurable. |
 | L11 | Tracing / APM | **Later.** We use `Activity` and W3C `traceparent` now, which are what OpenTelemetry builds on, so adding OpenTelemetry tracing and Elastic APM later changes no service code. |
-| L12 | Browser errors | JavaScript errors from the frontend are **not** sent to Elasticsearch in this plan (§14 item 4). |
+| L12 | Browser errors | **Phase L5** (decided 2026-12-08, replaces "not in this plan"): JavaScript errors of **signed-in users only** are sent to `Web.Bff` and stored as `web-frontend` logs, with an error id the user sees on the error page (§10 "Browser errors"). Errors before sign-in are not sent. |
 | L13 | Security | Elasticsearch security **on, also in development** (users and passwords), TLS off in development only. Each service writes with a **write-only** account. No request bodies, headers, tokens, cookies or passwords in logs; the user is identified by **`user.id` only** (§11). |
 
 ---
@@ -728,6 +728,62 @@ Where phase L0 differs from the text above:
   `ErrorAlert` and `LoadError`), new `AppErrorBoundary.test.tsx`, and Customers (reference on a failed list, save and
   delete; server field messages and no reference on a 400).
 
+### Browser errors (phase L5)
+
+Until L5, a JavaScript error in the browser (a page that crashes while rendering, a bug in an event handler, a code
+chunk that fails to load after a deployment) stays in the user's browser console: the error page shows "unexpected
+error" with **no reference**, and nothing reaches Elasticsearch. L5 sends these errors to `Web.Bff`, which writes them
+as `web-frontend` documents next to the server logs.
+
+**Decisions (agreed 2026-12-08)**
+
+| # | Topic | Decision |
+|---|---|---|
+| B1 | Who | **Signed-in users only.** The endpoint needs the access token, like `/bff/auth/me`. Errors on the sign-in page, before the session is restored, or after it ended are not sent; the error page then shows no reference. |
+| B2 | Error id | **Made in the browser**, same shape as the server's (`XXXX-XXXX`, Crockford base32, from `crypto.getRandomValues`), so the reference is on screen at once, even while the report is on its way. `Web.Bff` checks the format and logs it as `error.id`. Like `traceparent`, a client can choose it; it grants nothing. |
+| B3 | What is caught | Render and loader errors reaching `AppErrorBoundary` that are **not** `ApiError` / `NetworkError`; uncaught `error` events; `unhandledrejection` whose reason is not `ApiError` / `NetworkError`; failed lazy chunk loads. **Not caught:** API errors (the server logged them, §6), network errors (nothing to log), errors from scripts of another origin (browser extensions), and the known noise `ResizeObserver loop …`. |
+| B4 | What the user sees | On the error page: the reference with the copy button (`ErrorReference`), as for a 5xx. An error outside the error page (an event handler that throws) is **reported silently**: no new UI. A failed chunk load also offers "reload". |
+| B5 | Where it is stored | `service.name: web-frontend`, data stream **`logs-company.web_frontend-<environment>`**, level `Error`, written by `Web.Bff` through a dedicated logger in `BB.Observability` (its documents carry the frontend's service name and version, not `web-bff`'s). The report request itself stays a normal `web-bff` request line. |
+| B6 | Limits | Body at most 16 KB (`413`); **30 reports per minute per user** (`429`, own rate-limit policy partitioned by `user.id`); in the browser: the same error (message + first stack frame) once per page load, at most 10 reports per page load; a failed report is dropped, never retried and never reported. |
+| B7 | Readable stacks | Production builds use Vite `build.sourcemap: 'hidden'`: source maps are produced but not referenced and **not deployed**; they are kept with the build artifacts of each version, so a developer resolves a stack against the version in `labels.app_version`. Automatic resolution in Kibana needs Elastic APM RUM (later, §14 item 5). |
+
+**The endpoint:** `POST /bff/client-errors` in `Web.Bff` (its own, not proxied), `RequireAuthorization`, rate-limit
+policy `client-errors`, answers `202` with no body; `400` for an invalid id or kind, `413` when too large.
+
+```json
+{
+  "errorId": "Q4MZ-81RD",
+  "kind": "render",                       // render | uncaught | promise | chunk-load
+  "type": "TypeError",
+  "message": "Cannot read properties of undefined (reading 'name')",
+  "stack": "TypeError: Cannot read ...\n    at CustomerCard (assets/index-3f9a.js:1:20412)\n ...",
+  "path": "/sales/customers/3f2a…",       // location.pathname: never the query string or hash
+  "route": "/sales/customers/:id",        // React Router pattern
+  "appVersion": "0.0.0+7438c48",
+  "lastTraceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+  "occurredAt": "2026-12-08T18:20:11.482Z"
+}
+```
+
+**The document** (ECS): `error.id`, `error.type`, `error.message` (cut at 1,000 characters), `error.stack_trace` (cut at
+8,000), `labels.error_kind`, `url.path`, `labels.route`, `labels.app_version` and `service.version`, `labels.last_trace_id`
+(the trace of the last API call before the error, to jump to the **Request story**), `user.id` from the token,
+`user_agent.original`, `event.created` (browser time) and `@timestamp` (when `Web.Bff` received it). The message is
+`Browser error {ErrorId} ({Kind}) on {Route}: {Message}`.
+
+**Frontend pieces:** a `clientErrors` reporter in `shared/` (classification, de-duplication, limits, sends with
+`fetch(…, { keepalive: true })` through `httpClient` so it carries the token and `traceparent`, only when signed in);
+global listeners registered once in `main.tsx`; `AppErrorBoundary` reports non-API errors and shows the browser-made
+reference; `errorReference()` learns the browser error; build version from Vite `define` (package version + git short
+hash).
+
+**Kibana:** saved search **Browser errors** (`service.name: "web-frontend"`, columns time, `error.id`,
+`error.message`, `labels.route`, `user.id`, `labels.app_version`), added to the setup job's saved objects; the runbook
+(§12) says that an id can belong to the browser too, and that **Error by id** finds both.
+
+**Privacy (§11 applies):** no query string, hash, form values, storage contents or cookies are sent; the user is
+`user.id` from the token, never a value from the body. Error messages can contain data, as server exceptions can.
+
 ---
 
 ## 11. Security requirements
@@ -913,6 +969,35 @@ L3 (Payments not running) and throwaway `Web.Bff` instances on port 5116. Shippi
   **382 tests** green (`BB.Observability.Tests` 68). The running services still use their L3 build; the fix reaches
   them at their next build and start. Frontend unchanged in L4: lint, type check, 117 tests and build green.
 
+### Phase L5: Browser errors
+
+**Planned** (decided 2026-12-08, §10 "Browser errors").
+
+- **Deliverables:**
+  - `Web.Bff`: `POST /bff/client-errors` (B1, B6), rate-limit policy `client-errors`, request validation and size
+    limit.
+  - `BB.Observability`: the logger that writes forwarded browser errors as `web-frontend` documents (B5), with its
+    data stream `logs-company.web_frontend-<environment>`.
+  - Frontend: the `clientErrors` reporter, global listeners, `AppErrorBoundary` and `errorReference()` changes, chunk
+    load "reload", build version, `build.sourcemap: 'hidden'` (B7), i18n if any text is added.
+  - Kibana saved search **Browser errors** in the setup job; runbook (§12 and `backend/README.md`) updated.
+  - A development-only crash route (`/__dev/crash`, only when `import.meta.env.DEV`, absent from production bundles)
+    for the demo and for checking the error page.
+- **Tests:**
+  - Frontend: classification (API and network errors ignored, other origins ignored, chunk loads recognised), one
+    report per error per page load, at most 10, nothing sent when signed out, a failed report is not reported, the
+    error page shows the browser reference.
+  - `Web.Bff`: `401` without a token, `202` and exactly one `Error` document with the §10 fields, `400` for a bad id or
+    kind, `413` when too large, `429` over the limit, `url.path` never holds a query string, the user comes from the
+    token only.
+- **Demo** (needs a **signed-in user**: the seeded admin password no longer works on this machine, §14 item 10, so
+  the user signs in in the browser pane, or gives the password of a test account):
+  1. Open `/__dev/crash`: the error page shows a reference with the copy button; **Browser errors** and **Error by id**
+     in Kibana find it with the stack, route, user and app version.
+  2. Throw an uncaught error from the browser console of the signed-in app: a second `web-frontend` document, no UI.
+  3. Sign out and open `/__dev/crash`: the error page shows no reference and nothing is sent.
+  4. 31 reports in a minute from one user: the 31st is refused with `429`.
+
 ---
 
 ## 14. Still open
@@ -929,8 +1014,8 @@ on this machine.
    service (OIDC in Kibana needs a paid Elastic license) or the company's identity provider.
 3. **Alerts:** a Kibana rule on "more than N errors in 5 minutes" (index threshold rules are in Basic) and where it
    notifies (email, Teams, later the Notification service). Proposed after L4.
-4. **Browser errors** (L12): JavaScript exceptions and failed chunk loads sent to a `Web.Bff` endpoint
-   (`/bff/client-logs`, rate limited) and written as `service.name: web-frontend`. Proposed as a later phase.
+4. **Browser errors** (L12): planned as **phase L5** (§10 "Browser errors", §13). Left out of L5 on purpose: errors
+   before sign-in or after the session ended (B1), and resolving minified production stacks automatically (B7).
 5. **OpenTelemetry tracing and Elastic APM** (L11): spans with timings per call, database and Kafka; adds an OTel
    collector or APM server. Proposed after the logging phases.
 6. **Changing levels at runtime in production** without redeploying (`Logging:LogLevel` reloads from the file;
