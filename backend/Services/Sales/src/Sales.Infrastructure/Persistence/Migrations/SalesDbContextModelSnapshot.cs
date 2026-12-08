@@ -105,6 +105,12 @@ namespace Sales.Infrastructure.Persistence.Migrations
                         .HasColumnType("NVARCHAR2(200)")
                         .HasColumnName("TOPIC");
 
+                    b.Property<string>("TraceParent")
+                        .HasMaxLength(55)
+                        .IsUnicode(false)
+                        .HasColumnType("VARCHAR2(55)")
+                        .HasColumnName("TRACE_PARENT");
+
                     b.HasKey("Id")
                         .HasName("PK_OUTBOX_MESSAGES");
 

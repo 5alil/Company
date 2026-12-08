@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { RoleDto } from '@shared/api/generated/authz/model';
 import { fieldErrorsFor, isApiError } from '@shared/api/problemDetails';
 import { Can, usePermissions } from '@shared/auth/permissions';
-import { Alert, Button, ConfirmDialog, EmptyState, LoadError } from '@shared/ui';
+import { Alert, Button, ConfirmDialog, EmptyState, ErrorAlert, LoadError } from '@shared/ui';
 import { authzAdminPermissions } from '../../permissions';
 import { useCatalogQuery } from '../permissions-catalog';
 import { useCreateRoleMutation, useDeleteRoleMutation, useRolesQuery, useRoleUsersQuery, useUpdateRoleMutation } from './api/useRolesApi';
@@ -102,7 +102,7 @@ export function RolesPage() {
           form.mode === 'view' && openedRole?.isSystem ? (
             <Alert tone="info" title={t('roles.systemHint')} />
           ) : saveMutation.isError && !hasFieldErrors ? (
-            <Alert tone="danger" title={formErrorKey ? t(formErrorKey) : failure(saveMutation.error, t('roles.saveFailed'))} />
+            <ErrorAlert error={saveMutation.error} title={formErrorKey ? t(formErrorKey) : failure(saveMutation.error, t('roles.saveFailed'))} />
           ) : undefined
         }
         onSubmit={handleSubmit}
@@ -123,7 +123,7 @@ export function RolesPage() {
         tone="danger"
         confirmLabel={t('roles.delete')}
         isPending={deleteMutation.isPending}
-        error={deleteMutation.isError ? <Alert tone="danger" title={failure(deleteMutation.error, t('roles.deleteFailed'))} /> : undefined}
+        error={deleteMutation.isError ? <ErrorAlert error={deleteMutation.error} title={failure(deleteMutation.error, t('roles.deleteFailed'))} /> : undefined}
         onConfirm={() => toDelete && deleteMutation.mutate(toDelete.id, { onSuccess: () => setToDelete(null) })}
         onCancel={() => setToDelete(null)}
       >

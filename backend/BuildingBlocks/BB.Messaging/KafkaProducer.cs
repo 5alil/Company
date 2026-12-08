@@ -28,6 +28,9 @@ public sealed class KafkaProducer : IDisposable
             .Build();
     }
 
+    /// <summary>Tests: a producer that does not talk to a broker.</summary>
+    internal KafkaProducer(IProducer<string, string> producer) => Producer = producer;
+
     public IProducer<string, string> Producer { get; }
 
     public void Dispose()

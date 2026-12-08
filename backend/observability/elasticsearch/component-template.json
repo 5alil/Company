@@ -1,0 +1,54 @@
+{
+  "_meta": {
+    "description": "Company settings and mappings on top of Elastic's logs@* and ecs@mappings. Managed by backend/observability/setup.sh.",
+    "setup_hash": "__SETUP_HASH__"
+  },
+  "template": {
+    "settings": {
+      "index": {
+        "lifecycle": {
+          "name": "company-logs"
+        },
+        "number_of_shards": 1,
+        "number_of_replicas": 0
+      },
+      "analysis": {
+        "normalizer": {
+          "company_lowercase": {
+            "type": "custom",
+            "filter": ["lowercase"]
+          }
+        }
+      }
+    },
+    "mappings": {
+      "dynamic_templates": [
+        {
+          "company_labels_as_keyword": {
+            "path_match": "labels.*",
+            "mapping": {
+              "type": "keyword"
+            }
+          }
+        }
+      ],
+      "properties": {
+        "error": {
+          "properties": {
+            "id": {
+              "type": "keyword",
+              "normalizer": "company_lowercase"
+            }
+          }
+        },
+        "service": {
+          "properties": {
+            "name": {
+              "type": "keyword"
+            }
+          }
+        }
+      }
+    }
+  }
+}

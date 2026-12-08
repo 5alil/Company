@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using Audit.Application.Abstractions;
 using Audit.Domain.AuditRecords;
@@ -13,6 +14,11 @@ namespace Audit.Application.IntegrationEventHandlers.Identity;
 /// (sign-in, failed sign-in, lockout, own password change); the platform for an expired session; and "unknown" when an
 /// administrator acted, because the event does not name them (docs/AUDIT-PLAN.md §14). Names come from the event, or from
 /// the user copy for events that carry only an id. Does not save: the consumer saves once, with its inbox row.
+/// <para>
+/// The record's correlation id is the current trace id: the consumer handles the event inside the trace of the request
+/// that caused it (its <c>traceparent</c> header, docs/LOGGING-PLAN.md §7), so the record and the request's logs share
+/// one id, as data-change records already do.
+/// </para>
 /// </summary>
 public sealed class SecurityEventsHandler(IAuditRecordRepository records, IAuditUserRepository users, IClock clock)
 {
@@ -43,7 +49,8 @@ public sealed class SecurityEventsHandler(IAuditRecordRepository records, IAudit
         {
             // Nobody has this user name: there is no user to attach the record to.
             records.Add(AuditRecord.RecordSecurityEvent(Service, nameof(SignInFailed),
-                EntityReference.Create(UserEntity, null, e.UserName), Actor.ForAnonymous(e.UserName), details, e.OccurredAtUtc, clock.UtcNow));
+                EntityReference.Create(UserEntity, null, e.UserName), Actor.ForAnonymous(e.UserName), details, e.OccurredAtUtc, clock.UtcNow,
+                CurrentCorrelationId()));
             return;
         }
 
@@ -79,7 +86,16 @@ public sealed class SecurityEventsHandler(IAuditRecordRepository records, IAudit
 
     private void Add(string action, Guid userId, string? userName, Actor actor, Dictionary<string, string?> details, DateTime occurredAtUtc) =>
         records.Add(AuditRecord.RecordSecurityEvent(Service, action,
-            EntityReference.Create(UserEntity, userId.ToString(), userName), actor, details, occurredAtUtc, clock.UtcNow));
+            EntityReference.Create(UserEntity, userId.ToString(), userName), actor, details, occurredAtUtc, clock.UtcNow,
+            CurrentCorrelationId()));
+
+    /// <summary>The W3C trace id of the current activity (the consumed message's), as data-change records use it.</summary>
+    private static string? CurrentCorrelationId() => Activity.Current switch
+    {
+        null => null,
+        { IdFormat: ActivityIdFormat.W3C } activity => activity.TraceId.ToHexString(),
+        var activity => activity.RootId,
+    };
 
     private static string Format(DateTime utc) =>
         DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture);

@@ -228,3 +228,149 @@ dotnet run --project Services/Sales/src/Sales.Api --launch-profile http         
 - Watch it: the logs show `Published WarehouseCreated … [partition p @ offset o]` (Inventory) and `Consumed …` (Sales);
   Kafka UI shows the topic's messages and the `sales-service` group's lag.
 - Settings: section `Kafka` in each service's appsettings (`BootstrapServers`, `ClientId`, `ConsumerGroupId` for consumers).
+
+## Technical logs: Elasticsearch + Kibana
+
+Technical logs go to **Elasticsearch** and are read in **Kibana** (there is no logs screen in our dashboard). Design and
+decisions: [docs/LOGGING-PLAN.md](../docs/LOGGING-PLAN.md). Code logs with `ILogger<T>` only; `BB.Observability`
+(`AddPlatformObservability("<service>")` + `UsePlatformObservability()` in every `Program.cs`) turns the lines into ECS
+JSON documents, one data stream per service and environment: `logs-company.sales-development`,
+`logs-company.web_bff-development` (`web-bff` is written `web_bff`: no hyphen inside a data set), …, and
+`logs-company.<service>-production` in production.
+
+```
+docker compose -f docker-compose.observability.yml up -d     # start (or apply changes in observability/)
+docker compose -f docker-compose.observability.yml stop      # stop, keep everything
+docker compose -f docker-compose.observability.yml down      # remove the containers, keep the logs (volume company-es-data)
+docker compose -f docker-compose.observability.yml down -v   # remove the containers AND delete all logs
+```
+
+| | URL | Account (dev password) |
+|---|---|---|
+| Kibana (Discover → data view **Company logs**) | http://localhost:5601 | `elastic` / `ElasticDev123` |
+| Elasticsearch | http://localhost:9200 | `elastic` / `ElasticDev123` (superuser: setup and administration only) |
+| Services write logs with | | `company-logs-writer` / `LogsWriterDev123` (create documents in `logs-company.*` only) |
+| Kibana's own connection | | `kibana_system` / `KibanaDev123` (set by the setup job) |
+
+- Official Elastic images `9.6.0`, single node, security on, **HTTP without TLS (development only)**, Basic license.
+  Ports are bound to `127.0.0.1` only. Passwords are compose variables with the dev defaults above
+  (`ELASTIC_PASSWORD`, `KIBANA_SYSTEM_PASSWORD`, `LOGS_WRITER_PASSWORD`; also `LOGS_RETENTION_DAYS`, default 14).
+- `company-elastic-setup` runs on every `up` (`observability/setup.sh`) and is idempotent: it prints `unchanged` or
+  `updated` for each object. It sets the `kibana_system` password; creates the ILM policy `company-logs` (rollover every
+  day or 10 GB, delete after 14 days), the templates `company-logs@custom` and `company-logs` (data streams
+  `logs-company.<service>-<environment>`, `error.id` searchable in any case), the roles `company_logs_writer` and
+  `company_logs_reader`, the user `company-logs-writer`; then imports `observability/kibana/saved-objects.ndjson`
+  (data view **Company logs** and the saved searches **Errors**, **Error by id**, **Request story**, **Slow requests**,
+  **Kafka consumer failures**). Edit the files in `observability/` and run `up` again to apply a change.
+  Logs: `docker logs company-elastic-setup`.
+- **Memory:** Elasticsearch has a 1 GB heap and a 2 GB container limit, Kibana a 1 GB limit (it uses about 0.9 GB), so
+  about 3 GB more next to Oracle and Kafka. Stop the stack when you do not need it.
+- Cluster health is **yellow**, which is normal on one node: a few Kibana system indices ask for a replica that has no
+  second node to live on. Our `logs-company.*` streams have 0 replicas and are green.
+- If Elasticsearch stops with `max virtual memory areas vm.max_map_count [65530] is too low`, raise it in Docker
+  Desktop's WSL VM (needs 262144; this machine already has it). Until the next reboot:
+  `wsl -d docker-desktop sysctl -w vm.max_map_count=262144`; to keep it, add `kernelCommandLine = "sysctl.vm.max_map_count=262144"`
+  under `[wsl2]` in `%USERPROFILE%\.wslconfig` and run `wsl --shutdown`.
+
+### Runbook: find an error by its reference (logging plan §12)
+
+A user sees **"رقم المرجع / Reference number 7K3Q-9XMA"** under a failed page or save (any 5xx answer) and sends it,
+usually as a screenshot. No code knowledge is needed for these steps.
+
+1. **Open Kibana** (http://localhost:5601 in development; the production Kibana URL with a support account that has the
+   role `company_logs_reader`) → menu → **Discover**.
+2. **Open the saved search "Error by id"** (Discover → *Open* → `Error by id`). Its query is `error.id: "<paste>"`:
+   replace `<paste>` with the reference, e.g. `error.id: "7K3Q-9XMA"`, and press Enter. Upper or lower case both work
+   (`7k3q-9xma` finds it too); keep the hyphen. The time range is the last 30 days (the retention in
+   production); widen it if the user reports an old error.
+3. **Read the one `Error` document** (expand it with the arrow on the left). Each error id has exactly one:
+   - `service.name` (where it failed: `sales`, `inventory`, `payments`, `identity`, `authorization`, `audit`,
+     `web-bff`),
+     `@timestamp`, `host.name` (which instance), `user.id` (the user's id, never a name or email);
+   - `message`: `Unhandled exception for GET /customers/{id}` (a service), `Proxy error Request for GET
+     /api/sales/{**catch-all}: cluster sales, destination http://…` (`web-bff` could not reach a service: the
+     service was down, refused or too slow), `Handling WarehouseUpdated … failed (attempt 2)` (a Kafka consumer), or
+     `Run of audit-retention failed; …` (a background job);
+   - `error.type`, `error.message`, `error.stack_trace`: the cause (for example `OracleException` … `ORA-…`).
+   The same search also shows the request line of that request (`Warning`, `HTTP GET … answered 500 in … ms`) with the
+   same `error.id`, which gives the route and the duration.
+4. **See the whole story of the action:** copy the document's **`trace.id`** (32 characters), open the saved search
+   **"Request story"** and replace `<paste>` in `trace.id: "<paste>"`. Lines are sorted oldest first: the `web-bff`
+   line, the service's lines, the `Published …` line of the outbox publisher, and every Kafka consumer the action reached
+   (`Consumed …`, with `labels.kafka_topic`, `labels.kafka_partition`, `labels.kafka_offset`). (In a document's
+   details, the "Filter for value" button next to `trace.id` does the same in the current search.)
+5. **What did it change, and who?** The trace id is also the audit trail's **correlation id**. In our dashboard open
+   **Audit → Audit log** with `?correlationId=<trace id>`, e.g.
+   `http://localhost:5173/audit/log?correlationId=4bf92f3577b34da6a3ce929d0e0e4736` ("Everything done in one request";
+   needs the permission `Audit.Records.View`). An audit record's details link back the same way ("Request id").
+
+Other saved searches: **Errors** (every `Error` of the last 24 h, one per error id), **Slow requests** (request lines
+over 1 s, with `http.route` and `event.duration` in nanoseconds), **Kafka consumer failures** (consumer errors with
+topic and event type). The data view **Company logs** (`logs-company.*`) holds every service and environment; filter on
+`service.environment` (`development`, `production`) when one cluster receives both.
+
+Useful fields: `log.level`, `log.logger` (the class that logged), `message`, `service.name`, `service.version`,
+`trace.id`, `span.id`, `user.id`, `error.id`, `error.type`, `error.message`, `error.stack_trace`, `http.request.method`,
+`http.route`, `url.path` (never a query string), `http.response.status_code`, `event.duration` (ns), `labels.job`
+(`audit-retention`, `outbox-publisher`, `snapshot-reconciler`, `permissions-manifest`), `labels.kafka_topic`,
+`labels.event_type`, `labels.message_id`.
+
+Not in the logs: 4xx answers (validation, not found, conflict, 401, 403) have no error id and are `Information` request
+lines; network errors in the browser (the request never arrived) have no reference; JavaScript errors in the browser are
+not sent (plan §14).
+
+### Production: ECS JSON on stdout, shipped by Filebeat (logging plan §9)
+
+In production no service talks to Elasticsearch: each writes one ECS JSON document per line to **stdout**, and
+**Filebeat** on the container host ships it. A slow or stopped Elasticsearch never touches a service.
+
+Production values (already the values of every `appsettings.json`; `appsettings.Development.json` overrides them):
+
+| Setting | Production | Development |
+|---|---|---|
+| `Observability:Console:Format` | `Ecs` (one JSON document per line on stdout) | `Text` (readable lines) |
+| `Observability:Elasticsearch:Enabled` | `false` (Filebeat ships stdout) | `true` (direct sink, `http://localhost:9200`, `company-logs-writer`) |
+| `Observability:RequestLogging:ExcludePaths` | `/health`, `/openapi`, `/swagger` | same |
+| `Logging:LogLevel` | `Default: Information`, `Microsoft.AspNetCore: Warning`; EF Core, `HttpClient`, `Yarp` default to `Warning` | adds EF Core's SQL lines (`Information`) in Sales and Inventory, and `OpenIddict: Information` in Identity |
+
+As environment variables: `Observability__Console__Format=Ecs`, `Observability__Elasticsearch__Enabled=false`. Serilog's
+own problems go to **stderr**, so stdout holds nothing but documents. (A host without Filebeat can use the direct sink
+instead: `Observability__Elasticsearch__Enabled=true`, `__Endpoints__0`, `__ApiKey` or `__Username`/`__Password` of the
+writer role; a configuration change only.)
+
+Shipping, with [observability/filebeat/filebeat.yml](observability/filebeat/filebeat.yml) (Filebeat 9.6.0, the same
+version as the cluster):
+
+- Run each service container with the labels **`company.logs=ecs`** and **`company.service=<service name>`**, and the
+  **`json-file`** log driver (Docker Engine's default; Docker Desktop's default `local` driver writes files Filebeat
+  cannot read) with rotation sized for an Elasticsearch outage: `--log-opt max-size=50m --log-opt max-file=5` keeps
+  about 2 days of `web-bff` lines at the load of plan §13 "As built (phase L4)".
+- Filebeat runs once per host, reads `/var/lib/docker/containers` and the Docker socket (read only), keeps its place
+  in a volume, and writes to `logs-company.<service>-<environment>` with an **API key** limited to
+  [observability/filebeat/role-logs-shipper.json](observability/filebeat/role-logs-shipper.json) (cluster `monitor`;
+  `create_doc`, `auto_configure` on `logs-company.*`). Create the key once with the `elastic` account:
+  `POST /_security/api_key` with `{"name": "filebeat-<host>", "role_descriptors": {"company_logs_shipper": <the role
+  file without "description">}}`, and give Filebeat `"<id>:<api_key>"` as `ELASTICSEARCH_API_KEY`.
+- The index template, ILM policy, roles and Kibana objects come from the same setup job as in development
+  (`observability/setup.sh` against the production cluster, with production passwords and `LOGS_RETENTION_DAYS=30`);
+  Filebeat installs nothing.
+- stderr is shipped too: a block written outside the logger (for example a crash before the logger exists) becomes one
+  `Error` document of that service with `log.logger: stderr`.
+
+```
+docker run -d --name filebeat --user root --restart unless-stopped \
+  -e ELASTICSEARCH_HOSTS=https://<elasticsearch>:9200 -e ELASTICSEARCH_API_KEY=<id>:<api_key> \
+  -v /opt/company/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro -v /opt/company/ca.crt:/usr/share/filebeat/certs/ca.crt:ro \
+  -v filebeat-data:/usr/share/filebeat/data \
+  -v /var/lib/docker/containers:/var/lib/docker/containers:ro -v /var/run/docker.sock:/var/run/docker.sock:ro \
+  docker.elastic.co/beats/filebeat:9.6.0 -e
+docker run --rm -e ELASTICSEARCH_HOSTS=… -e ELASTICSEARCH_API_KEY=… -v …filebeat.yml…:ro -v …ca.crt…:ro \
+  docker.elastic.co/beats/filebeat:9.6.0 test config            # check the file ("Config OK"); "test output" checks the connection
+```
+
+Volume and outage behaviour (measured in phase L4, details in the plan): one document per request answered by
+`Web.Bff` alone, two per signed-in API call (gateway + service), about six for a change that goes through Kafka and the
+audit trail; about 1.3 KB per line on stdout and 0.2 to 0.35 KB per document stored. With the development direct sink and
+Elasticsearch unreachable, requests are as fast as without the sink; undelivered lines are counted and written to
+stderr once a minute (`Elasticsearch log sink: … log events dropped (buffer full), … log events in … batches not
+delivered …`).

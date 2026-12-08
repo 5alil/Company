@@ -1,5 +1,6 @@
 using AuthZ.Application.Abstractions;
 using AuthZ.Application.Features.UserAccess.Commands.ReconcileSnapshots;
+using BB.Observability;
 
 namespace AuthZ.Api.Snapshots;
 
@@ -7,6 +8,8 @@ namespace AuthZ.Api.Snapshots;
 /// Once at startup, after the snapshot topic has been read: republishes the snapshot of every user whose latest snapshot
 /// in the topic is missing or out of date. This heals a recreated or emptied topic (e.g. after
 /// <c>docker compose down</c>) without anyone having to touch a role.
+/// The check is a <see cref="BackgroundRun"/> (<c>labels.job: snapshot-reconciler</c>, its own trace, which the
+/// republished snapshots carry on); a failure is logged once with an error id.
 /// </summary>
 internal sealed class SnapshotReconciler(
     IServiceScopeFactory scopeFactory,
@@ -14,6 +17,8 @@ internal sealed class SnapshotReconciler(
     TimeProvider timeProvider,
     ILogger<SnapshotReconciler> logger) : BackgroundService
 {
+    internal const string JobName = "snapshot-reconciler";
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         try
@@ -22,7 +27,15 @@ internal sealed class SnapshotReconciler(
             {
                 await Task.Delay(TimeSpan.FromSeconds(1), timeProvider, stoppingToken);
             }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            return;
+        }
 
+        using var run = BackgroundRun.Start(logger, JobName);
+        try
+        {
             await using var scope = scopeFactory.CreateAsyncScope();
             var count = await scope.ServiceProvider.GetRequiredService<ReconcileSnapshotsCommandHandler>()
                 .Handle(new ReconcileSnapshotsCommand(), stoppingToken);
@@ -41,7 +54,7 @@ internal sealed class SnapshotReconciler(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Checking the permission snapshots in Kafka failed; they are checked again at the next start");
+            run.Fail(ex, "the snapshots are checked again at the next start");
         }
     }
 }

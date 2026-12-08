@@ -1,4 +1,7 @@
+using System.Diagnostics;
 using System.Text.Json;
+using BB.Observability;
+using BB.Observability.Errors;
 using Confluent.Kafka;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -16,6 +19,12 @@ namespace BB.Messaging.Inbox;
 /// <item>only then is the offset stored (committed to Kafka in the background).</item>
 /// </list>
 /// A failing handler is retried (the consumer seeks back to the same offset) after <see cref="KafkaOptions.ConsumerRetryDelay"/>.
+/// <para>
+/// Tracing (docs/LOGGING-PLAN.md §7): each message is handled inside an activity that continues the producer's trace
+/// (<c>traceparent</c> header), so the handler's logs, the outbox messages it enqueues and the audit records it causes
+/// share the original request's trace id; and inside a scope with the Kafka fields. Each failed attempt is logged once,
+/// at <c>Error</c>, with its own error id.
+/// </para>
 /// </summary>
 /// <typeparam name="TDbContext">The service's DbContext; it must apply <see cref="InboxMessageConfiguration"/>.</typeparam>
 public abstract class KafkaInboxConsumer<TDbContext>(
@@ -70,6 +79,8 @@ public abstract class KafkaInboxConsumer<TDbContext>(
         consumer.Subscribe(Topic);
         logger.LogInformation("Consuming {Topic} as group {Group}", Topic, _options.ConsumerGroupId);
 
+        TopicPartitionOffset? lastFailed = null;
+        var attempt = 0;
         try
         {
             while (!stoppingToken.IsCancellationRequested)
@@ -90,21 +101,17 @@ public abstract class KafkaInboxConsumer<TDbContext>(
                     continue;
                 }
 
-                try
+                // The same message again after a failure: the next attempt.
+                attempt = Equals(result.TopicPartitionOffset, lastFailed) ? attempt + 1 : 1;
+                if (await HandleMessageAsync(result, attempt, stoppingToken))
                 {
-                    await ProcessAsync(result, stoppingToken);
                     consumer.StoreOffset(result);
+                    lastFailed = null;
                 }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                else
                 {
-                    break;
-                }
-                catch (Exception ex)
-                {
-                    logger.LogError(ex, "Handling {Topic} [partition {Partition} @ offset {Offset}] failed; retrying in {Delay}",
-                        Topic, result.Partition.Value, result.Offset.Value, _options.ConsumerRetryDelay);
-
                     // Read the same message again next time: nothing after it on this partition is handled first.
+                    lastFailed = result.TopicPartitionOffset;
                     consumer.Seek(result.TopicPartitionOffset);
                     await Task.Delay(_options.ConsumerRetryDelay, timeProvider, stoppingToken);
                 }
@@ -120,13 +127,52 @@ public abstract class KafkaInboxConsumer<TDbContext>(
         }
     }
 
-    private async Task ProcessAsync(ConsumeResult<string, string> result, CancellationToken cancellationToken)
+    /// <summary>
+    /// One delivery of one message, inside its own activity (a child of the message's <c>traceparent</c>, or a new
+    /// trace) and a logger scope with the Kafka fields (docs/LOGGING-PLAN.md §7). A failure is logged here, once per
+    /// attempt, at <c>Error</c> with a new error id.
+    /// </summary>
+    /// <returns>True when the message is done (handled, a duplicate or skipped); false when it must be retried.</returns>
+    internal async Task<bool> HandleMessageAsync(ConsumeResult<string, string> result, int attempt, CancellationToken cancellationToken)
     {
-        var eventType = result.Message.Headers.GetString(MessageHeaders.EventType);
-        if (!Guid.TryParse(result.Message.Headers.GetString(MessageHeaders.MessageId), out var messageId) || eventType is null)
+        using var message = MessageTracing.BeginConsume(logger, result, Topic);
+        var eventType = message.EventType;
+        var messageId = message.MessageId;
+        try
         {
-            logger.LogError("Skipping {Topic} [partition {Partition} @ offset {Offset}]: no message-id / event-type header",
-                Topic, result.Partition.Value, result.Offset.Value);
+            await ProcessAsync(result, eventType, messageId, cancellationToken);
+            return true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            message.Activity.SetStatus(ActivityStatusCode.Error);
+            using (BeginErrorScope())
+            {
+                logger.LogError(ex, "Handling {EventType} {MessageId} from {Topic} [partition {Partition} @ offset {Offset}] failed (attempt {Attempt}); retrying in {Delay}",
+                    eventType, messageId, Topic, result.Partition.Value, result.Offset.Value, attempt, _options.ConsumerRetryDelay);
+            }
+
+            return false;
+        }
+    }
+
+    private IDisposable? BeginErrorScope() =>
+        logger.BeginScope(new Dictionary<string, object> { [LogFields.ErrorId] = ErrorId.New().Value });
+
+    private async Task ProcessAsync(ConsumeResult<string, string> result, string? eventType, string? messageIdHeader, CancellationToken cancellationToken)
+    {
+        if (!Guid.TryParse(messageIdHeader, out var messageId) || eventType is null)
+        {
+            using (BeginErrorScope())
+            {
+                logger.LogError("Skipping {Topic} [partition {Partition} @ offset {Offset}]: no message-id / event-type header",
+                    Topic, result.Partition.Value, result.Offset.Value);
+            }
+
             return;
         }
 
@@ -147,7 +193,11 @@ public abstract class KafkaInboxConsumer<TDbContext>(
         catch (JsonException ex)
         {
             // A message that can never be read would block the partition forever: record it and move on.
-            logger.LogError(ex, "Skipping unreadable {EventType} {MessageId}", eventType, messageId);
+            using (BeginErrorScope())
+            {
+                logger.LogError(ex, "Skipping unreadable {EventType} {MessageId}", eventType, messageId);
+            }
+
             known = false;
         }
 

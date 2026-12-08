@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Audit.Application.IntegrationEventHandlers.Identity;
 using Audit.Domain.AuditRecords.Enums;
 using Identity.Contracts.SecurityEvents;
@@ -41,6 +42,27 @@ public class SecurityEventTests
         Assert.Equal("no-such-user", record.Entity.Label);
         Assert.Equal((ActorType.Anonymous, (Guid?)null, "no-such-user"), (record.Actor.Type, record.Actor.UserId, record.Actor.Name));
         Assert.Equal("no-such-user", record.Details[Keys.UserName]);
+    }
+
+    [Fact]
+    public async Task The_record_has_the_trace_of_the_request_as_correlation_id()
+    {
+        const string traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+        var ahmed = _f.AddUser("ahmed", "Ahmed Ali");
+
+        // The consumer handles the event inside the producer's trace (its traceparent header).
+        using (var message = new Activity("consume").SetParentId($"00-{traceId}-00f067aa0ba902b7-01").Start())
+        {
+            await Handler().HandleAsync(new SignInFailed(null, "no-such-user", "InvalidCredentials", Fakes.T0), default);
+            await Handler().HandleAsync(new SignInFailed(ahmed.Id.Value, "ahmed", "InvalidCredentials", Fakes.T0), default);
+        }
+
+        await Handler().HandleAsync(new SignInFailed(null, "outside", "InvalidCredentials", Fakes.T0), default);
+
+        var records = _f.Records.All.ToList();
+        Assert.Equal(traceId, records[0].CorrelationId);
+        Assert.Equal(traceId, records[1].CorrelationId);
+        Assert.Null(records[2].CorrelationId);
     }
 
     [Fact]

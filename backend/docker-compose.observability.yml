@@ -1,0 +1,94 @@
+# Local Elasticsearch + Kibana for the technical logs (docs/LOGGING-PLAN.md §8). Official Elastic images, single node.
+#
+#   docker compose -f docker-compose.observability.yml up -d
+#
+# - Elasticsearch: http://localhost:9200   (services write here with the company-logs-writer account)
+# - Kibana:        http://localhost:5601   (sign in as elastic; Discover → data view "Company logs")
+#
+# Security is on (users and passwords), HTTP TLS is off: development only. Dev passwords below can be overridden with
+# environment variables of the same name (or a .env file next to this file); production values never live in the repo.
+# The logs live in the named volume company-es-data: `down` keeps them, `down -v` deletes them.
+# company-elastic-setup runs on every `up` and is idempotent (backend/observability/setup.sh): ILM policy, templates,
+# roles, users, Kibana data view and saved searches.
+name: company-observability
+
+x-elastic-passwords: &elastic-passwords
+  # Superuser: setup and administration only, never used by a service.
+  ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:-ElasticDev123}
+
+services:
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.6.0
+    container_name: company-elasticsearch
+    ports:
+      - "127.0.0.1:9200:9200"
+    environment:
+      <<: *elastic-passwords
+      node.name: company-es01
+      cluster.name: company-logs-dev
+      # One node: no cluster formation, and the production bootstrap checks are skipped.
+      discovery.type: single-node
+      xpack.security.enabled: "true"
+      xpack.security.http.ssl.enabled: "false"   # dev only: plain HTTP on localhost
+      xpack.security.transport.ssl.enabled: "false"
+      xpack.license.self_generated.type: basic
+      ES_JAVA_OPTS: -Xms1g -Xmx1g
+    mem_limit: 2g
+    volumes:
+      - company-es-data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -u elastic:$${ELASTIC_PASSWORD} 'http://localhost:9200/_cluster/health?timeout=5s' | grep -qE '\"status\":\"(green|yellow)\"'"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 30s
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:9.6.0
+    container_name: company-kibana
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:5601:5601"
+    environment:
+      ELASTICSEARCH_HOSTS: '["http://elasticsearch:9200"]'
+      # Kibana's own connection. Its password is set by company-elastic-setup; until then Kibana retries (a few seconds
+      # of "unable to authenticate user [kibana_system]" in its log on the very first start).
+      ELASTICSEARCH_USERNAME: kibana_system
+      ELASTICSEARCH_PASSWORD: ${KIBANA_SYSTEM_PASSWORD:-KibanaDev123}
+      # Encrypts Kibana's own secrets (later: alert rules and connectors). Any 32+ characters; dev value.
+      XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY: ${KIBANA_ENCRYPTION_KEY:-company-dev-kibana-encryption-key-0001}
+      TELEMETRY_OPTIN: "false"
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://localhost:5601/api/status"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 60s
+
+  # One-shot job: applies backend/observability/ to Elasticsearch and Kibana, then exits. Runs again on every `up`.
+  elastic-setup:
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.6.0
+    container_name: company-elastic-setup
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    volumes:
+      - ./observability:/setup:ro
+    environment:
+      <<: *elastic-passwords
+      KIBANA_SYSTEM_PASSWORD: ${KIBANA_SYSTEM_PASSWORD:-KibanaDev123}
+      # The services' write-only account (Observability:Elasticsearch:Password in appsettings.Development.json).
+      LOGS_WRITER_PASSWORD: ${LOGS_WRITER_PASSWORD:-LogsWriterDev123}
+      # ILM: days a log is kept (14 in development, 30 in production).
+      LOGS_RETENTION_DAYS: ${LOGS_RETENTION_DAYS:-14}
+      ES_URL: http://elasticsearch:9200
+      KIBANA_URL: http://kibana:5601
+    entrypoint: ["/bin/bash", "/setup/setup.sh"]
+    restart: "no"
+
+volumes:
+  company-es-data:
+    name: company-es-data

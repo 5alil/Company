@@ -1,5 +1,6 @@
 using Audit.Application.Features.Retention.Commands.PurgeExpiredRecords;
 using Audit.Domain.RetentionPolicies;
+using BB.Observability;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -12,6 +13,8 @@ namespace Audit.Infrastructure.BackgroundJobs;
 /// default), deletes the audit records older than <see cref="AuditRetentionOptions.Days"/>, in batches. Oracle
 /// partitioning (instant deletion of a whole month) is deferred until the production edition is known; this job replaces
 /// the scaffold's partition maintenance until then. A failed run is logged and tried again at the next interval.
+/// Each run is a <see cref="BackgroundRun"/> (docs/LOGGING-PLAN.md §7): its own trace, <c>labels.job: audit-retention</c>,
+/// and a failure logged once with an error id.
 /// </summary>
 internal sealed class AuditRetentionJob(
     IServiceScopeFactory scopeFactory,
@@ -19,6 +22,8 @@ internal sealed class AuditRetentionJob(
     TimeProvider timeProvider,
     ILogger<AuditRetentionJob> logger) : BackgroundService
 {
+    internal const string JobName = "audit-retention";
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var settings = options.Value;
@@ -46,8 +51,9 @@ internal sealed class AuditRetentionJob(
         }
     }
 
-    private async Task RunOnceAsync(PurgeExpiredRecordsCommand command, CancellationToken stoppingToken)
+    internal async Task RunOnceAsync(PurgeExpiredRecordsCommand command, CancellationToken stoppingToken)
     {
+        using var run = BackgroundRun.Start(logger, JobName);
         try
         {
             await using var scope = scopeFactory.CreateAsyncScope();
@@ -59,7 +65,8 @@ internal sealed class AuditRetentionJob(
             }
             else
             {
-                logger.LogDebug("Audit retention: no record older than {Cutoff:o}", result.CutoffUtc);
+                // Information, once per run (a day by default): shows that the job ran.
+                logger.LogInformation("Audit retention: no record older than {Cutoff:o}", result.CutoffUtc);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -68,7 +75,7 @@ internal sealed class AuditRetentionJob(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Audit retention failed; it runs again at the next interval");
+            run.Fail(ex, "it runs again at the next interval");
         }
     }
 }

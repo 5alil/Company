@@ -22,4 +22,6 @@ export * from './form/FormSelect';
 // feedback
 export * from './feedback/Alert';
 export * from './feedback/ConfirmDialog';
+export * from './feedback/ErrorAlert';
+export * from './feedback/ErrorReference';
 export * from './feedback/LoadError';

@@ -1,9 +1,13 @@
+using BB.Observability;
 using BB.Security;
 using Platform.Authorization.Client;
 using Web.Bff.Auth;
 using Web.Bff.RateLimiting;
+using Web.Bff.Routes;
 
 var builder = WebApplication.CreateBuilder(args);
+// Technical logs (ILogger -> ECS -> Elasticsearch / stdout), problem details and the request line: docs/LOGGING-PLAN.md.
+builder.AddPlatformObservability("web-bff");
 
 // API gateway for the React app: every service is exposed under /api/<service>/... and forwarded with YARP.
 // Routes and service addresses live in the "ReverseProxy" section of appsettings.
@@ -11,7 +15,6 @@ var builder = WebApplication.CreateBuilder(args);
 // /identity/connect/authorize and /identity/account/* reach Identity for the browser's sign-in (same origin as the SPA).
 builder.Services.AddReverseProxy()
     .LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"));
-builder.Services.AddProblemDetails();
 builder.Services.AddBffAuth(builder.Configuration);
 // Its own copy of every user's permissions (Kafka snapshot topic) for /bff/auth/me. Declares none itself.
 builder.Services.AddPlatformAuthorization(builder.Configuration);
@@ -19,8 +22,7 @@ builder.Services.AddAuthRateLimiting(builder.Configuration);
 
 var app = builder.Build();
 
-app.UseExceptionHandler();
-app.UseStatusCodePages();
+app.UsePlatformObservability();
 
 if (app.Environment.IsDevelopment())
 {
@@ -45,6 +47,7 @@ app.UsePlatformAuthentication();
 app.MapGet("/health", () => TypedResults.Ok(new { status = "ok", service = "web-bff" })).AllowAnonymous();
 app.MapPlatformReadiness();
 app.MapBffAuthEndpoints();
-app.MapReverseProxy();
+// Proxy failures (service down, refused, timed out) become 502 / 503 / 504 problems with an error id.
+app.MapGatewayProxy();
 
 app.Run();

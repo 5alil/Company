@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using BB.Observability;
 using BB.Security;
 using BB.Web;
 using Platform.Authorization.Client;
@@ -12,10 +13,11 @@ using Inventory.Infrastructure.Persistence;
 const string ApiTitle = "Inventory";
 
 var builder = WebApplication.CreateBuilder(args);
+// Technical logs (ILogger -> ECS -> Elasticsearch / stdout), problem details and the request line: docs/LOGGING-PLAN.md.
+builder.AddPlatformObservability("inventory");
 
 // Strict numbers: the OpenAPI document then types ints as `integer` (not `integer | string`) for the generated TS client.
 builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.NumberHandling = JsonNumberHandling.Strict);
-builder.Services.AddProblemDetails();
 builder.Services.AddServiceApiDocs(ApiTitle, "Inventory service: warehouses. Errors are RFC 7807 problem details.");
 builder.Services.AddInventoryApplication();
 builder.Services.AddInventoryInfrastructure(builder.Configuration);
@@ -26,9 +28,8 @@ builder.Services.AddPlatformAuthorization(builder.Configuration, InventoryPermis
 
 var app = builder.Build();
 
+app.UsePlatformObservability();
 app.UseGatewayForwardedHeaders();
-app.UseExceptionHandler();
-app.UseStatusCodePages();
 
 if (app.Environment.IsDevelopment())
 {

@@ -1,0 +1,9 @@
+{
+  "password": "__PASSWORD__",
+  "roles": ["company_logs_writer"],
+  "full_name": "Company services (log writer)",
+  "metadata": {
+    "managed_by": "backend/observability/setup.sh",
+    "setup_hash": "__SETUP_HASH__"
+  }
+}

@@ -5,7 +5,10 @@ export interface ProblemDetails {
   status?: number;
   detail?: string;
   instance?: string;
+  /** The bare 32-hex W3C trace id of the request (every problem the backend returns). */
   traceId?: string;
+  /** Short error reference (`7K3Q-9XMA`), only on 5xx answers: the server logged the failure under it. */
+  errorId?: string;
   errors?: Record<string, string[]>;
   /** Error codes (`Account.LockedOut`, ...), as BB.Web and Identity add them. */
   codes?: string[];
@@ -16,14 +19,23 @@ export interface ProblemDetails {
 export class ApiError extends Error {
   readonly status: number;
   readonly problem: ProblemDetails;
-  readonly correlationId: string | null;
+  /** The request's trace id: the server's (from the problem), else the one the client sent. */
+  readonly traceId: string | null;
+  /** The server's error reference; only 5xx answers have one. */
+  readonly errorId: string | null;
 
-  constructor(status: number, problem: ProblemDetails, correlationId: string | null) {
+  constructor(status: number, problem: ProblemDetails, sentTraceId: string | null) {
     super(problem.title ?? problem.detail ?? `Request failed with status ${status}`);
     this.name = 'ApiError';
     this.status = status;
     this.problem = problem;
-    this.correlationId = correlationId;
+    this.traceId = problem.traceId ?? sentTraceId;
+    this.errorId = problem.errorId ?? null;
+  }
+
+  /** 5xx: the server (or the gateway) failed. The user gets a reference; 4xx answers are not errors (L8). */
+  get isServerError() {
+    return this.status >= 500;
   }
 
   get isUnauthorized() {
@@ -49,17 +61,23 @@ export class ApiError extends Error {
   }
 }
 
-/** Network failure, CORS, or the request never got a response. */
+/**
+ * Network failure, CORS, or the request never got a response. `traceId` is the one the client sent, for developers
+ * only: a request that never arrived left no log, so it is not shown to the user.
+ */
 export class NetworkError extends Error {
-  constructor(cause: unknown) {
+  readonly traceId: string | null;
+
+  constructor(cause: unknown, traceId: string | null = null) {
     super('Network request failed', { cause });
     this.name = 'NetworkError';
+    this.traceId = traceId;
   }
 }
 
 export const isApiError = (error: unknown): error is ApiError => error instanceof ApiError;
 
-export async function toApiError(response: Response, correlationId: string | null): Promise<ApiError> {
+export async function toApiError(response: Response, sentTraceId: string | null): Promise<ApiError> {
   let problem: ProblemDetails = { status: response.status, title: response.statusText || undefined };
   const contentType = response.headers.get('content-type') ?? '';
   if (contentType.includes('json')) {
@@ -69,7 +87,7 @@ export async function toApiError(response: Response, correlationId: string | nul
       // Body was not valid JSON; keep the status-only problem.
     }
   }
-  return new ApiError(response.status, problem, correlationId);
+  return new ApiError(response.status, problem, sentTraceId);
 }
 
 /** Known error code → the form field it belongs to and the i18n key of its message. */

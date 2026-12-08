@@ -79,11 +79,13 @@ namespace AuthZ.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(100)
                         .HasColumnType("NVARCHAR2(100)")
-                        .HasColumnName("NORMALIZED_NAME");
+                        .HasColumnName("NORMALIZED_NAME")
+                        .HasAnnotation("Platform:Audit:NotAudited", true);
 
                     b.Property<DateTime?>("UpdatedAtUtc")
                         .HasColumnType("TIMESTAMP(7)")
-                        .HasColumnName("UPDATED_AT_UTC");
+                        .HasColumnName("UPDATED_AT_UTC")
+                        .HasAnnotation("Platform:Audit:NotAudited", true);
 
                     b.HasKey("Id")
                         .HasName("PK_ROLES");
@@ -93,6 +95,10 @@ namespace AuthZ.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("UX_ROLES_NORMALIZED_NAME");
 
                     b.ToTable("ROLES", "AUTHZ");
+
+                    b
+                        .HasAnnotation("Platform:Audit:Auditable", true)
+                        .HasAnnotation("Platform:Audit:Label", "Name");
                 });
 
             modelBuilder.Entity("AuthZ.Domain.UserAccess.UserAccess", b =>
@@ -105,40 +111,48 @@ namespace AuthZ.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(200)
                         .HasColumnType("NVARCHAR2(200)")
-                        .HasColumnName("DISPLAY_NAME");
+                        .HasColumnName("DISPLAY_NAME")
+                        .HasAnnotation("Platform:Audit:NotAudited", true);
 
                     b.Property<string>("Email")
                         .IsRequired()
                         .HasMaxLength(254)
                         .HasColumnType("NVARCHAR2(254)")
-                        .HasColumnName("EMAIL");
+                        .HasColumnName("EMAIL")
+                        .HasAnnotation("Platform:Audit:NotAudited", true);
 
                     b.Property<bool>("IsActive")
                         .HasColumnType("BOOLEAN")
-                        .HasColumnName("IS_ACTIVE");
+                        .HasColumnName("IS_ACTIVE")
+                        .HasAnnotation("Platform:Audit:NotAudited", true);
 
                     b.Property<bool>("IsExternal")
                         .HasColumnType("BOOLEAN")
-                        .HasColumnName("IS_EXTERNAL");
+                        .HasColumnName("IS_EXTERNAL")
+                        .HasAnnotation("Platform:Audit:NotAudited", true);
 
                     b.Property<DateTime>("LastEventAtUtc")
                         .HasColumnType("TIMESTAMP(7)")
-                        .HasColumnName("LAST_EVENT_AT_UTC");
+                        .HasColumnName("LAST_EVENT_AT_UTC")
+                        .HasAnnotation("Platform:Audit:NotAudited", true);
 
                     b.Property<long>("PermissionsVersion")
                         .IsConcurrencyToken()
                         .HasColumnType("NUMBER(19)")
-                        .HasColumnName("PERMISSIONS_VERSION");
+                        .HasColumnName("PERMISSIONS_VERSION")
+                        .HasAnnotation("Platform:Audit:NotAudited", true);
 
                     b.Property<DateTime>("RegisteredAtUtc")
                         .HasColumnType("TIMESTAMP(7)")
-                        .HasColumnName("REGISTERED_AT_UTC");
+                        .HasColumnName("REGISTERED_AT_UTC")
+                        .HasAnnotation("Platform:Audit:NotAudited", true);
 
                     b.Property<string>("UserName")
                         .IsRequired()
                         .HasMaxLength(100)
                         .HasColumnType("NVARCHAR2(100)")
-                        .HasColumnName("USER_NAME");
+                        .HasColumnName("USER_NAME")
+                        .HasAnnotation("Platform:Audit:NotAudited", true);
 
                     b.HasKey("Id")
                         .HasName("PK_USERS");
@@ -147,6 +161,10 @@ namespace AuthZ.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("IX_USERS_USER_NAME");
 
                     b.ToTable("USERS", "AUTHZ");
+
+                    b
+                        .HasAnnotation("Platform:Audit:Auditable", true)
+                        .HasAnnotation("Platform:Audit:Label", "UserName");
                 });
 
             modelBuilder.Entity("BB.Messaging.Inbox.InboxMessage", b =>
@@ -229,6 +247,12 @@ namespace AuthZ.Infrastructure.Persistence.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("NVARCHAR2(200)")
                         .HasColumnName("TOPIC");
+
+                    b.Property<string>("TraceParent")
+                        .HasMaxLength(55)
+                        .IsUnicode(false)
+                        .HasColumnType("VARCHAR2(55)")
+                        .HasColumnName("TRACE_PARENT");
 
                     b.HasKey("Id")
                         .HasName("PK_OUTBOX_MESSAGES");
@@ -333,7 +357,8 @@ namespace AuthZ.Infrastructure.Persistence.Migrations
                                 .HasConstraintName("FK_ROLE_PERMISSIONS_ROLE");
                         });
 
-                    b.Navigation("PermissionEntries");
+                    b.Navigation("PermissionEntries")
+                        .HasAnnotation("Platform:Audit:Name", "Permissions");
                 });
 
             modelBuilder.Entity("AuthZ.Domain.UserAccess.UserAccess", b =>

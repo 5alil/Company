@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { isRouteErrorResponse, useRouteError } from 'react-router';
 import { isApiError, NetworkError } from '@shared/api/problemDetails';
-import { Button } from '@shared/ui';
+import { Button, ErrorReference } from '@shared/ui';
 import { ForbiddenPage } from './ForbiddenPage';
 import { NotFoundPage } from './NotFoundPage';
 import { StatusPage } from './StatusPage';
@@ -16,8 +16,6 @@ export function AppErrorBoundary() {
 
   if (import.meta.env.DEV) console.error(error);
 
-  const reference = isApiError(error) ? (error.problem.traceId ?? error.correlationId) : null;
-
   return (
     <StatusPage
       title={t('errors.unexpectedTitle')}
@@ -28,7 +26,7 @@ export function AppErrorBoundary() {
       }
     >
       <p>{error instanceof NetworkError ? t('errors.network') : t('errors.unexpectedBody')}</p>
-      {reference && <p>{t('errors.reference', { id: reference })}</p>}
+      <ErrorReference error={error} />
     </StatusPage>
   );
 }
