@@ -404,10 +404,25 @@ Where phase L2 differs from, or adds to, the text above:
   retries), and React Query retries a 5xx twice, so the Customers page showed its reference after about 15 s and three
   error ids were logged (the page shows the last). A shorter YARP connect timeout or no retry on 502 / 503 could be
   considered later.
-- **Demo part 1 (Oracle stopped) was not run** in the phase L2 session: stopping `company-oracle` was refused by the
-  session's permission check. The 500 path it shows is covered by the tests above (the same handler in every service);
-  parts 2 (`Sales.Api` stopped: reference `V9V8-3CDG` on the page, found in Kibana's data with the refused connection to
-  `http://localhost:5087/`) and 3 (client and server field messages, no reference) were run.
+- **Demo part 1 (Oracle stopped)**, run after the coordinating session stopped `company-oracle`: the Customers page
+  could not be reached, because the saved access token had expired and both the silent refresh and the sign-in page
+  need Identity, which uses Oracle too. The browser was sent to `/identity/connect/authorize`, and Identity answered
+  `{"type": "…#section-15.6.1", "title": "An unexpected error occurred.", "status": 500, "traceId":
+  "7f4fbf72f9cb304b1b3917a7b4a3e78a", "errorId": "KY9E-709B"}` (raw JSON: a full-page navigation, not an API call, so
+  no `ErrorReference`). In Elasticsearch, `error.id: "KY9E-709B"` finds `identity`'s `Unhandled exception for GET
+  /connect/authorize` (`Oracle.ManagedDataAccess.Client.OracleException`, `ORA-50201 … Failed to connect to server`)
+  and its `Warning` request line (500 after 4 s); the same `trace.id` holds `web-bff`'s `Warning` line `HTTP GET
+  /identity/connect/authorize answered 500`. The reference with its copy button on a page was shown in part 2 and by
+  the tests. Parts 2 (`Sales.Api` stopped: reference `V9V8-3CDG` on the page, found in Elasticsearch with the refused
+  connection to `http://localhost:5087/`) and 3 (client and server field messages, no reference) were run as written.
+- **Open (seen in demo part 1): L9 is not yet true for database failures.** Besides the handler's line, EF Core and the
+  Oracle provider write three `Error` lines of their own for the same failure, without `error.id`:
+  `Microsoft.EntityFrameworkCore.Database.Connection` (`ConnectionError`), `Microsoft.EntityFrameworkCore.Infrastructure`
+  (the Oracle provider's `OracleExecutionStrategy.ExecuteAsync()` trace line) and `Microsoft.EntityFrameworkCore.Query`
+  (`QueryIterationFailed`). Every one of them ends in an exception that the handler (or, from L3, the consumer / job
+  error handling) logs once with an id. To decide: default levels above `Error` for those categories (they would then
+  be silent also for failures nobody else logs), or a filter that drops them only inside a request or run that logs
+  its own error.
 
 ---
 
