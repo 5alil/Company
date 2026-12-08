@@ -146,7 +146,8 @@ fast reject, not the only check.
 - **No permissions inside the token, on purpose.** Permissions reach services through Kafka (§7), so a role change
   applies within about a second without a new sign-in, and the token stays small.
 - **Refresh token:** valid 8 hours idle and 7 days at most (D9). Issued by Identity to `Web.Bff`, stored by the BFF in an HttpOnly, Secure, `SameSite=Strict` cookie
-  scoped to `/bff/auth`. Rotated on every use (a reused refresh token revokes the whole session). Stored hashed.
+  scoped to `/bff/auth`. Rotated on every use (a reused refresh token revokes the whole session). It is a short
+  opaque **reference** token (43 characters); its payload is stored in `OIDC_TOKENS` (§13, finding 4).
 - **Signing keys:** from configuration or a certificate store, never generated per start in non-dev environments.
   Rollover keeps the old public key in JWKS until every token it signed has expired.
 
@@ -364,7 +365,8 @@ Business screens use the same permissions to show or hide actions: for example a
   "wrong password".
 - Login and token endpoints rate-limited in `Web.Bff` (`RateLimiting/` folder exists).
 - PKCE on every authorization code flow, `state` checked, redirect URIs on an exact allow-list.
-- Refresh tokens: rotation with reuse detection, HttpOnly + Secure + `SameSite=Strict` cookie, stored hashed.
+- Refresh tokens: rotation with reuse detection (reuse leeway zero), reference tokens, HttpOnly + Secure +
+  `SameSite=Strict` cookie. Refresh is single-flight per session in `Web.Bff` and in the frontend.
 - Fail closed everywhere: no token → `401`, no permission or cold cache → `403`.
 - Every security event goes to Audit (§9).
 - Signing keys and client secrets from configuration or a secret store, never committed.
@@ -403,6 +405,84 @@ Alternatives considered:
 Risk to watch: OpenIddict has a learning curve and wants to own its endpoints. Keep it inside
 `Identity.Infrastructure` / `Identity.Api`, behind our own application layer.
 
+### Spike report (phase 0, 2026-12-08)
+
+A throwaway ASP.NET Core app ran an OpenIddict server against a throwaway Oracle schema (`IDSPIKE`, dropped
+afterwards) and was driven end to end with `curl`.
+
+**Versions:** OpenIddict.AspNetCore / OpenIddict.EntityFrameworkCore **7.10.1**, Oracle.EntityFrameworkCore 10.23.26400,
+EF Core 10.0.15, Oracle Free 23, .NET SDK 10.0.404.
+
+**Verdict: OpenIddict works on Oracle and covers what the plan needs, with the settings below.**
+
+| Check | Result |
+|---|---|
+| EF migrations for the OpenIddict tables on Oracle | works |
+| Discovery, JWKS | works; RS256 signing key published |
+| Authorization code + PKCE | works; request without `code_challenge` → `400` |
+| Wrong `code_verifier` | `invalid_grant` |
+| Reusing an authorization code | `invalid_grant`, and OpenIddict **revokes every token issued from that code** |
+| Wrong client secret | `invalid_client` |
+| Access token | signed JWT (`typ: at+jwt`, RS256), ~1.5 KB, `aud=company-api`, claims `sub`, `name`, `email`, `preferred_username`, `sid`, `amr`, `idp` as in §5 (plus OpenIddict's own `client_id`, `oi_*`) |
+| Validation by a service with plain `AddJwtBearer` (Authority + Audience, offline via JWKS) | valid token → `200`; no token or tampered token → `401` |
+| Refresh rotation | every refresh returns a new refresh token |
+| Replay of an old refresh token | rejected **and the whole chain is revoked** (only after setting the reuse leeway to zero, see below) |
+| Revocation endpoint | works; a revoked refresh token → `invalid_grant` |
+
+**Findings that change the implementation:**
+
+1. **Oracle maps unbounded strings to `NVARCHAR2(2000)`.** The authorization-code payload is ~3.5 KB, so the first run
+   failed with `ORA-12899: value too large for column "OIDC_TOKENS"."Payload"`. Fix: map every OpenIddict string
+   property without a max length to **`NCLOB`** (token payload, properties, permissions, redirect URIs, ...).
+2. **Naming.** Default names are mixed-case (`OpenIddictTokens`, `ClientId`). We map them to the repo convention:
+   tables `OIDC_APPLICATIONS`, `OIDC_AUTHORIZATIONS`, `OIDC_SCOPES`, `OIDC_TOKENS`, and upper snake case for columns,
+   keys, foreign keys and indexes. Longest generated name is 56 characters, within Oracle 23's 128 limit.
+3. **Refresh token reuse leeway.** OpenIddict accepts an already used refresh token for **30 seconds** by default
+   (to tolerate parallel requests). In the spike a stolen old refresh token worked. Fix:
+   `SetRefreshTokenReuseLeeway(TimeSpan.Zero)`. Consequence: `Web.Bff` must refresh **once at a time per session**
+   (single-flight), and the frontend must not fire parallel refresh calls; otherwise a legitimate parallel refresh
+   would be treated as theft and end the session.
+4. **Refresh token size.** A self-contained refresh token is an encrypted JWT of ~3.5 KB, too close to the 4 KB cookie
+   limit. Fix: **reference refresh tokens** (`UseReferenceRefreshTokens()`): the cookie holds a 43-character opaque
+   value and the payload stays in `OIDC_TOKENS` (one more reason for finding 1). Rotation and replay detection were
+   re-checked with this setting.
+5. **PKCE method.** Discovery advertises `plain` and `S256` by default. We allow **`S256` only**.
+6. A failed attempt with a wrong `code_verifier` does not burn the code. This follows the spec and is not a risk: the
+   code is useless without the verifier.
+7. The redirect also carries `iss` (RFC 9207). `Web.Bff` should check it equals our issuer.
+8. `System.Security.Cryptography.Pkcs` 8.0.1 comes in transitively with a known vulnerability; the repo already pins
+   10.0.15 centrally in `Directory.Packages.props`, which covers it.
+
+**Server settings for phase 1** (summary of the spike configuration):
+
+```csharp
+services.AddOpenIddict()
+    .AddCore(o => o.UseEntityFrameworkCore().UseDbContext<IdentityDbContext>())
+    .AddServer(o =>
+    {
+        o.SetAuthorizationEndpointUris("connect/authorize")
+         .SetTokenEndpointUris("connect/token")
+         .SetRevocationEndpointUris("connect/revoke");
+        o.AllowAuthorizationCodeFlow().RequireProofKeyForCodeExchange();
+        o.Configure(x => x.CodeChallengeMethods.Remove(CodeChallengeMethods.Plain)); // S256 only
+        o.AllowRefreshTokenFlow();
+        o.SetAccessTokenLifetime(TimeSpan.FromMinutes(15));                          // D9
+        o.SetRefreshTokenLifetime(TimeSpan.FromHours(8));                            // D9, idle (rolling)
+        o.SetRefreshTokenReuseLeeway(TimeSpan.Zero);                                 // finding 3
+        o.UseReferenceRefreshTokens();                                               // finding 4
+        o.DisableAccessTokenEncryption();                                            // services read a plain JWT
+        o.RegisterScopes(Scopes.Profile, Scopes.Email, Scopes.OfflineAccess, "company-api");
+        // Signing / encryption keys: certificates from configuration or a secret store (not ephemeral).
+        o.UseAspNetCore().EnableAuthorizationEndpointPassthrough();
+    });
+// + IdentityDbContext: tables OIDC_*, upper snake case names, NCLOB for unbounded strings (findings 1, 2).
+```
+
+Still to build in phase 1 (not covered by OpenIddict settings):
+- the **7-day absolute** refresh limit (D9): OpenIddict's refresh lifetime is rolling, so the token endpoint handler
+  must reject a refresh when the authorization is older than 7 days;
+- real signing and encryption certificates and their rollover.
+
 ---
 
 ## 14. Phases and deliverables
@@ -411,17 +491,20 @@ Seven phases. Phases **0 to 5** are done now with local username/password. Phase
 SSO details are available (§15).
 
 Every phase is delivered the same way:
-- its own branch (`feature/auth-phase-<n>-<name>`), merged before the next phase starts;
+- on the base branch **`feature/auth`** (created from `main` for this whole feature), one or more commits per phase;
+  `feature/auth` is merged into `main` when the feature is accepted;
 - `dotnet build` (warnings are errors), `dotnet test`, `npm run lint`, `npm run typecheck` and `npm test` all green;
 - `README.md`, `backend/README.md` and this document updated (run steps, ports, topics, status);
 - a **demo scenario** run end to end against the real services, with screenshots or a request log as proof.
 
-### Phase 0: Contracts and spike
+### Phase 0: Contracts and spike (done 2026-12-08)
 
 - **Delivered:**
-  - This document, confirmed (done).
-  - A short spike report added to §13: OpenIddict EF Core stores running on Oracle 23 (table names, migrations, any limits).
-- **Demo:** the spike issues a token from a throwaway project against the `IDENTITY` schema.
+  - This document, confirmed.
+  - Spike report in §13: OpenIddict EF Core stores on Oracle 23, with four findings that change phase 1 (`NCLOB`
+    columns, naming, refresh reuse leeway, reference refresh tokens).
+- **Demo (done):** a throwaway project issued tokens through code + PKCE against a throwaway schema, refreshed with
+  rotation, detected replay, and a plain `JwtBearer` endpoint accepted the token and rejected a tampered one.
 
 ### Phase 1: Identity service
 
