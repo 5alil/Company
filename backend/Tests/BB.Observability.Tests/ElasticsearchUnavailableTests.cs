@@ -57,6 +57,61 @@ public class ElasticsearchUnavailableTests
         Assert.Equal(20_000, sink.Events.Count(e => e.MessageTemplate.Text == "Line {Number}"));
     }
 
+    [Fact]
+    public async Task A_batch_that_cannot_be_delivered_is_counted_once_with_its_events()
+    {
+        var sink = new CapturingSink();
+        await using var app = await TestService.StartAsync(sink, Settings(UnusedPort()));
+        var logger = app.Services.GetRequiredService<ILogger<ElasticsearchUnavailableTests>>();
+        var diagnostics = app.Services.GetRequiredService<ElasticsearchSinkDiagnostics>();
+        var before = diagnostics.LostEvents;
+
+        for (var i = 0; i < 10; i++)
+        {
+            logger.LogInformation("Undeliverable line {Number}", i);
+        }
+
+        // Refused connections fail fast; the batch is tried twice (ExportMaxRetries = 1) and then given up.
+        var watch = Stopwatch.StartNew();
+        while (diagnostics.LostEvents - before < 10 && watch.Elapsed < TimeSpan.FromSeconds(30))
+        {
+            await Task.Delay(100);
+        }
+
+        Assert.True(diagnostics.LostEvents - before >= 10, $"Lost events: {diagnostics.LostEvents - before}.");
+        // Each lost batch once, not once per attempt: never more batches than events.
+        Assert.InRange(diagnostics.LostBatches, 1, diagnostics.LostEvents);
+        Assert.Equal(0, diagnostics.Dropped);
+    }
+
+    [Fact]
+    public void The_minute_report_sums_up_and_resets()
+    {
+        using var diagnostics = new ElasticsearchSinkDiagnostics();
+        Assert.Null(diagnostics.Report());
+
+        diagnostics.OnDropped();
+        diagnostics.OnDropped();
+        diagnostics.OnAttemptFailed("refused");
+        diagnostics.OnAttemptFailed("refused");
+        diagnostics.OnBatchLost(500);
+        diagnostics.OnBatchLost(7);
+        diagnostics.OnRejected("document rejected (400): mapper_parsing_exception …");
+
+        Assert.Equal(
+            "Elasticsearch log sink: 2 log events dropped (buffer full), 507 log events in 2 batches not delivered and 1 documents rejected in the last minute. Last error: document rejected (400): mapper_parsing_exception …",
+            diagnostics.Report());
+        Assert.Null(diagnostics.Report());
+    }
+
+    [Theory]
+    [InlineData("2026-12-08T16:39:27Z Elastic.Serilog.Sinks.ElasticsearchSink`1[X]: Failure to export events over to Elasticsearch. (Permanent, 500 events)", true)]
+    [InlineData("2026-12-08T16:39:27Z Elastic.Serilog.Sinks.ElasticsearchSink`1[X]: Failure to push event over the channel.", true)]
+    [InlineData("2026-12-08T16:40:16Z Elasticsearch log sink: 0 log events dropped (buffer full), 500 log events in 1 batches not delivered", false)]
+    [InlineData("2026-12-08T16:40:16Z Exception while emitting periodic batch from Serilog.Sinks.X", false)]
+    public void Only_the_sinks_per_batch_lines_are_kept_off_the_console(string message, bool hidden) =>
+        Assert.Equal(hidden, PlatformLoggerFactory.IsCountedSinkFailure(message));
+
     private static Dictionary<string, string?> Settings(int port) => new()
     {
         ["Observability:Elasticsearch:Enabled"] = "true",

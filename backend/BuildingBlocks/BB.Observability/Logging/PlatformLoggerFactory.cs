@@ -31,7 +31,15 @@ internal static partial class PlatformLoggerFactory
         // Serilog's own problems (and the sink's drop counts) go to stderr. Global, so enabled once per process.
         if (Interlocked.Exchange(ref _selfLogEnabled, 1) == 0)
         {
-            SelfLog.Enable(Console.Error);
+            var error = TextWriter.Synchronized(Console.Error);
+            SelfLog.Enable(message =>
+            {
+                if (!IsCountedSinkFailure(message))
+                {
+                    error.WriteLine(message);
+                    error.Flush();
+                }
+            });
         }
 
         // Filtering is Logging:LogLevel's job (Microsoft.Extensions.Logging, before Serilog), so Serilog takes everything.
@@ -56,6 +64,15 @@ internal static partial class PlatformLoggerFactory
         configure?.Invoke(configuration);
         return configuration.CreateLogger();
     }
+
+    /// <summary>
+    /// The Elasticsearch sink writes a line of its own for every lost batch and every dropped event (two lines a second
+    /// under load with Elasticsearch down). Both are counted by <see cref="ElasticsearchSinkDiagnostics"/>, which writes
+    /// one summary a minute instead, so they are kept off the console.
+    /// </summary>
+    internal static bool IsCountedSinkFailure(string message) =>
+        message.Contains("Failure to export events over to Elasticsearch", StringComparison.Ordinal)
+        || message.Contains("Failure to push event over the channel", StringComparison.Ordinal);
 
     /// <summary><c>logs-company.&lt;service&gt;-&lt;namespace&gt;</c>; a hyphen is not allowed inside the data set or namespace.</summary>
     internal static DataStreamName DataStream(ServiceInfo service, ElasticsearchLogOptions options)
@@ -98,22 +115,26 @@ internal static partial class PlatformLoggerFactory
                     };
                     channel.BufferItemDropped = _ => diagnostics.OnDropped();
                     channel.PublishToInboundChannelFailureCallback = diagnostics.OnDropped;
-                    channel.ExportExceptionCallback = exception => diagnostics.OnExportFailed(exception.Message);
+                    // Called once per attempt (a batch is tried 1 + ExportMaxRetries times): keeps the reason only.
                     channel.ExportResponseCallback = (response, _) =>
                     {
                         if (!response.ApiCallDetails.HasSuccessfulStatusCode)
                         {
-                            diagnostics.OnExportFailed(response.ApiCallDetails.HttpStatusCode is { } status
+                            diagnostics.OnAttemptFailed(response.ApiCallDetails.HttpStatusCode is { } status
                                 ? $"HTTP {status} from Elasticsearch"
                                 : response.ApiCallDetails.OriginalException?.Message ?? "no answer from Elasticsearch");
                         }
                     };
+                    // Called once when a batch is given up after its last attempt: counts the batch and its events.
+                    channel.ExportMaxRetriesCallback = events => diagnostics.OnBatchLost(events.Count);
+                    // The export itself threw (not a failed answer): the batch is lost, its size unknown.
+                    channel.ExportExceptionCallback = exception => diagnostics.OnBatchLost(0, exception.Message);
                     // Documents Elasticsearch refused one by one (mapping conflict, missing privilege) in a 200 answer.
                     channel.ServerRejectionCallback = rejected =>
                     {
                         foreach (var (_, item) in rejected)
                         {
-                            diagnostics.OnExportFailed($"document rejected ({item.Status}): {item.Error?.Type} {item.Error?.Reason}");
+                            diagnostics.OnRejected($"document rejected ({item.Status}): {item.Error?.Type} {item.Error?.Reason}");
                         }
                     };
                 };

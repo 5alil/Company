@@ -1,0 +1,113 @@
+# Production log shipping sample (docs/LOGGING-PLAN.md §9, phase L4). Not used in development, where each service
+# sends to Elasticsearch directly.
+#
+# One Filebeat 9.6.0 per Docker host. Every service container runs with the production Observability settings
+# (Console:Format = Ecs, Elasticsearch:Enabled = false), so its stdout holds one ECS JSON document per line. Filebeat
+# reads the Docker log files of the containers labelled company.logs=ecs, decodes the JSON as it is (no parsing rules)
+# and writes each document to logs-company.<service>-<environment>, the data streams of the setup job (§8): same index
+# template, ILM policy, data view and saved searches as in development.
+#
+# Needs: ELASTICSEARCH_HOSTS (e.g. https://logs.example.internal:9200), ELASTICSEARCH_API_KEY ("id:api_key" of an API
+# key limited to role-logs-shipper.json), and the cluster's CA certificate mounted at certs/ca.crt. Never commit them.
+# Check this file with: filebeat test config -e    (and, on the host, filebeat test output -e).
+
+filebeat.autodiscover:
+  providers:
+    - type: docker
+      hints.enabled: false
+      templates:
+        # Only our services: run each one with the labels company.logs=ecs and company.service=<service name>.
+        # In the autodiscover event a dotted label is a nested object (company.logs -> company: { logs: … }).
+        - condition:
+            equals:
+              docker.container.labels.company.logs: "ecs"
+          config:
+            # stdout: one ECS JSON document per line, written by BB.Observability.
+            - type: filestream
+              id: company-stdout-${data.docker.container.id}
+              paths:
+                - /var/lib/docker/containers/${data.docker.container.id}/*-json.log
+              parsers:
+                - container:
+                    stream: stdout
+                    format: docker
+                - ndjson:
+                    target: ""
+                    overwrite_keys: true # the document's own @timestamp, message, host.name, ... win
+                    expand_keys: true # "trace.id": "…" -> trace: { id: "…" }
+                    add_error_key: true # a line that is not JSON is kept, with error.message
+            # stderr: what is written outside the logger (an unhandled crash before the logger exists, Serilog's own
+            # problems). Rare, so every block is shipped as one Error document of the service.
+            - type: filestream
+              id: company-stderr-${data.docker.container.id}
+              paths:
+                - /var/lib/docker/containers/${data.docker.container.id}/*-json.log
+              parsers:
+                - container:
+                    stream: stderr
+                    format: docker
+                - multiline: # stack trace lines start with white space: keep them with their first line
+                    type: pattern
+                    pattern: '^\s'
+                    negate: false
+                    match: after
+              processors:
+                - add_fields:
+                    target: log
+                    fields:
+                      level: Error
+                      logger: stderr
+
+processors:
+  # logs-company.<service>-<environment>, written like BB.Observability's direct sink: lower case, and any character
+  # other than a-z, 0-9, "_" and "." becomes "_" (web-bff -> logs-company.web_bff-production).
+  - script:
+      lang: javascript
+      source: |
+        function part(value) {
+          return String(value).toLowerCase().replace(/[^a-z0-9_.]/g, "_");
+        }
+        function process(event) {
+          // A stderr block has no service fields of its own: the container's company.service label names it.
+          var service = event.Get("service.name") || event.Get("docker.container.labels.company_service") || "unknown";
+          var environment = event.Get("service.environment") || "production";
+          event.Put("service.name", service);
+          event.Put("data_stream.type", "logs");
+          event.Put("data_stream.dataset", "company." + part(service));
+          event.Put("data_stream.namespace", part(environment));
+          if (event.Get("stream") === "stderr") {
+            // Docker keeps each line's own line break, so the joined block would have blank lines between lines.
+            var message = event.Get("message");
+            if (message) {
+              event.Put("message", String(message).replace(/\r?\n\r?\n/g, "\n").replace(/\s+$/, ""));
+            }
+          }
+        }
+  # Docker's own fields that are of no use to support (file position, every label of the image); container.name,
+  # container.id and container.image.name stay.
+  - drop_fields:
+      fields: ["log.offset", "log.file", "input", "docker.container.labels"]
+      ignore_missing: true
+
+# Templates, ILM policy and Kibana objects belong to the setup job (backend/observability/setup.sh): Filebeat installs
+# nothing, and its key may only write documents.
+setup.template.enabled: false
+setup.ilm.enabled: false
+
+output.elasticsearch:
+  hosts: ["${ELASTICSEARCH_HOSTS}"]
+  api_key: "${ELASTICSEARCH_API_KEY}"
+  ssl.certificate_authorities: ["/usr/share/filebeat/certs/ca.crt"]
+  index: "%{[data_stream.type]}-%{[data_stream.dataset]}-%{[data_stream.namespace]}"
+
+# Elasticsearch down or slow: Filebeat stops reading and keeps its place in each file (registry volume); it catches up
+# when Elasticsearch is back, as long as Docker has not rotated the lines away (see max-size / max-file in the README).
+queue.mem:
+  events: 4096
+  flush.min_events: 512
+  flush.timeout: 2s
+
+logging.level: info
+logging.to_stderr: true
+monitoring.enabled: false
+http.enabled: false

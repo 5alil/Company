@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **In progress** (2026-12-08). Decisions agreed in chat; phases L0, L1, L2 and L3 built (see the "As built" notes in §5, §6, §7, §8 and §10) |
+| Status | **Done** (2026-12-08). Phases L0–L4 built (see the "As built" notes in §5, §6, §7, §8, §9, §10 and §13); what is left is §14 |
 | Date | 2026-12-08 |
 | Scope | `BB.Observability` (empty today), trace propagation in `BB.Messaging`, adoption in every service (business and platform) and in `Web.Bff`, Elasticsearch + Kibana in Docker, and the error reference in the frontend |
 | Related | [AUDIT-PLAN.md](AUDIT-PLAN.md): business audit trail (who changed what). This plan is the technical side (what went wrong, and where) |
@@ -638,6 +638,46 @@ Where phase L0 differs from the text above:
 - Switching a production service to the direct sink (for example on a host without an agent) is a configuration
   change only.
 
+### As built (phase L4)
+
+- **Filebeat, not Elastic Agent.** The sample is `backend/observability/filebeat/filebeat.yml` for **Filebeat 9.6.0**
+  (same version as the cluster). Why: our lines are already ECS, so all the shipper does is read container files, decode
+  JSON and pick the data stream; Filebeat does that with one process and one YAML file kept in the repository, checked
+  offline by `filebeat test config`. A standalone Elastic Agent runs the same Filebeat code underneath but adds a policy
+  format, its own monitoring data streams and integration packages that are installed through Kibana (more privileges
+  than a create-only key), and its main gain, central management with Fleet, needs a Fleet Server we do not run.
+  Moving to Elastic Agent later changes neither the services nor the data streams.
+- **What it does:** Docker autodiscover starts inputs only for containers labelled **`company.logs=ecs`** (and
+  `company.service=<name>`); in the autodiscover event a dotted label is a nested object, so the condition is
+  `docker.container.labels.company.logs` (`labels.dedot` did not change that in 9.6.0). Per container: a `filestream`
+  input on stdout with the `container` parser and `ndjson` (`target: ""`, `overwrite_keys`, `expand_keys`,
+  `add_error_key`), so a document keeps its own `@timestamp`, `message`, `host.name` and fields; and one on **stderr**
+  with a multiline parser, shipped as one `Error` document per block (`log.logger: stderr`, service from the label),
+  for what is written outside the logger (a crash before the logger exists, Serilog's own problems). A `script`
+  processor sets `data_stream.*` like the direct sink (`web-bff` → `logs-company.web_bff-production`) and the output
+  writes to `%{[data_stream.type]}-%{[data_stream.dataset]}-%{[data_stream.namespace]}`. `setup.template` and
+  `setup.ilm` are off: templates, ILM and Kibana objects stay with the setup job. Docker's file offset and image labels
+  are dropped; `container.name` / `container.id` / `container.image.name` stay.
+- **Account:** an API key limited to `backend/observability/filebeat/role-logs-shipper.json`: cluster `monitor`
+  (Elastic's documented minimum for a Beat that publishes: it reads the cluster version when it connects; the services'
+  `company-logs-writer` has no cluster privilege, so it is not reused) and `create_doc`, `auto_configure` on
+  `logs-company.*`. The end-to-end check below ran with exactly this role, so Filebeat's bulk `create` actions need
+  nothing more.
+- **Docker log driver:** Filebeat reads `json-file` logs (`*-json.log`). Docker Engine's default is `json-file`, but
+  **Docker Desktop's default is `local`**, which Filebeat cannot read; production containers set `json-file` with
+  rotation sized for an outage (`max-size=50m`, `max-file=5`).
+- **Checked:**
+  - `filebeat test config` in a throwaway `docker.elastic.co/beats/filebeat:9.6.0` container (`--rm`): `Config OK`.
+  - End to end, against the development cluster, everything removed afterwards: a throwaway Filebeat container
+    (autodiscover through the Docker socket, `/var/lib/docker/containers` read only) and a throwaway container labelled
+    `company.logs=ecs`, `company.service=web-bff` (`json-file` driver) that printed 40 lines captured from the
+    production-values `Web.Bff` below, plus a three-line .NET crash on stderr. With an API key holding only the
+    shipper role (1 h expiry, invalidated after the check): **41 documents in `logs-company.web_bff-production`**
+    (the 40 lines with their own `@timestamp`, `trace.id`, `http.route`, `labels.*`, `service.*`, `host.name`, and the
+    crash as one `Error` document of `web-bff`), no JSON decode error, no Filebeat warning. The first runs found two
+    mistakes fixed in the sample (the label condition, and the service name of stderr documents, which Filebeat puts
+    under `docker.container.labels.company_service`). The test data stream was deleted.
+
 ---
 
 ## 10. Frontend
@@ -719,7 +759,11 @@ Where phase L0 differs from the text above:
 5. If the action changed data, the dashboard's Audit section searched by **correlation id = that trace id** shows what
    was changed and by whom.
 
-The same steps go into `backend/README.md` (phase L4).
+The same steps are in `backend/README.md`, section "Runbook: find an error by its reference" (phase L4), with the exact
+saved-search names (**Error by id**, **Request story**, placeholder `"<paste>"`), the fields to read, and the Audit link
+`/audit/log?correlationId=<trace id>` ("Everything done in one request"; data changes only, it needs
+`Audit.Records.View`). The Security events page neither filters on nor shows the correlation id, although its records
+have it since L3 (§14).
 
 ---
 
@@ -787,12 +831,100 @@ Each phase ends with a working demo, a green build (0 warnings) and green tests.
 - **Demo:** from a screenshot with a reference to the cause in Kibana in under a minute, by someone who did not write
   the code, following the runbook only.
 
+### As built (phase L4)
+
+Done on 2026-12-08 without an account (nobody could sign in as admin), with the six local services running as left by
+L3 (Payments not running) and throwaway `Web.Bff` instances on port 5116. Shipping: §9 "As built (phase L4)".
+
+- **Runbook** in `backend/README.md` ("Runbook: find an error by its reference"), with the real saved-search names,
+  fields, data stream names and the Audit link (§12). Checked on real data: the reference `V9V8-3CDG` (L2 demo, typed
+  in upper case) finds its one `Error` document in `web-bff` (`Proxy error Request for GET /api/sales/{**catch-all}:
+  cluster sales, destination http://localhost:5087/`, `HttpRequestException` "actively refused", `user.id`) and the
+  `Warning` request line (502 after 4.1 s); its `trace.id` gives the three lines of the story. The demo by a second
+  person is §14 item 12.
+- **Production values** documented in `backend/README.md` (table "Production values"): every `appsettings.json`
+  already holds them (`Console:Format = Ecs`, `Elasticsearch:Enabled = false`); `appsettings.Development.json`
+  overrides them.
+- **Production format proof:** `Web.Bff` started from its build output with `ASPNETCORE_ENVIRONMENT=Production` (so
+  `appsettings.json` alone: ECS console, sink off) and environment variables only for the local addresses (Identity,
+  Kafka, services, client secret), stdout and stderr redirected to files, then 58 498 requests: **58 505 lines on
+  stdout, every one a JSON document** with `@timestamp`, `log.level`, `message`, `ecs.version` 9.0.0, `log.logger`,
+  `service.name` `web-bff`, `service.environment` `production`, `service.version`, `host.name`; request lines with
+  `trace.id`, `span.id`, `http.route`, `url.path` (no query string), `http.response.status_code`, `event.duration`.
+  Nothing else on stdout, stderr empty. About **1.3 KB per line** (mean 1 321 bytes, max 1 353 for request lines).
+- **Documents per request** (production levels: EF Core's SQL lines, which only Sales and Inventory write in
+  Development, left out), counted per trace id in Elasticsearch:
+
+  | Request | Documents | Measured on |
+  |---|---|---|
+  | Answered by `Web.Bff` alone: `/api/*` without a token (401), `/bff/auth/me` without a session (401), a proxied OpenAPI document (the service excludes `/openapi`) | **1** | 3 061 requests through the development `Web.Bff`, and the production-values instance (one line per request) |
+  | Signed-in API call (`web-bff` + service request lines) | **2** | traces of the L1–L3 demos with a `user.id` |
+  | `/bff/auth/me` signed in | 1 | same |
+  | Sign-in start `/identity/connect/authorize` (302 to the sign-in page) | **5** (`web-bff` 1, `identity` 1, OpenIddict 3) | 1 020 requests |
+  | Token refresh `/bff/auth/refresh` → `/connect/token` | **7** (OpenIddict 4) | 6 traces |
+  | Failed sign-in `POST /identity/account/login` | **4** (`web-bff`, `identity`, `Published SignInFailed`, `audit` `Consumed`) | L3 demo trace |
+  | A change through Kafka (warehouse edit) | about **6** (`web-bff`, `inventory`, two `Published`, `sales` and `audit` `Consumed`) | estimated (§14 item 10) |
+  | First call a service validates after it starts | +10 once per process (Identity's discovery and JWKS documents) | demo traces |
+  | A proxy failure (502) | 3 (`Warning` from YARP, the `Error`, the request line) | L2 demo trace |
+
+  Background work adds almost nothing in production (outbox rounds log only at `Warning`, one `audit-retention` line a
+  day, about eight lines per start). In Development, Sales and Inventory add about 330 EF Core lines an hour each (the
+  10-second outbox poll).
+- **Per day, for a realistic load** (assumed, to be replaced by real figures): 200 users a working day, each with 300
+  signed-in API calls, 30 changes through Kafka, 32 token refreshes (15-minute access token over 8 hours), 20
+  `/bff/auth/me`, one sign-in (5 + 4 + 7): about 1 040 documents per user, **about 210 000 documents a day for
+  about 77 000 requests (2.7 per request)**. Stored: Elasticsearch kept 0.2 to 0.35 KB per document in these streams
+  (`logsdb`, Basic license, source stored), so **about 75 MB a day**, about 2.2 GB for 30 days, twice that with one
+  replica. On the hosts: about 270 MB of stdout a day; `web-bff` writes about 77 000 lines (about 115 MB in Docker's
+  `json-file` format), so `max-size=50m`, `max-file=5` keeps about two days for Filebeat to catch up after an outage.
+  OpenIddict's lines are about one document in eight (§14 item 15). Throughput is no concern: one `Web.Bff` instance
+  writing ECS to stdout answered 1 100 to 1 700 requests a second on this machine (p99 under 11 ms), against about 3 a
+  second on average at this load.
+- **Sink with Elasticsearch unreachable** (Development's direct sink; production does not use it). A throwaway
+  `Web.Bff` with production values plus `Observability:Elasticsearch:Enabled = true` and an endpoint nobody serves, 70 s
+  of load at full speed (4 parallel clients, no pause), against the same instance with the sink off:
+
+  | Scenario | Requests | Per second | p50 / p95 / p99 / max (ms) | stderr |
+  |---|---|---|---|---|
+  | Sink off (baseline) | 117 795 | 1 683 | 0.8 / 7.0 / 8.8 / 85 | nothing |
+  | Closed port, buffer 10 000 (default) | 101 268 | 1 447 | 1.0 / 7.8 / 10.9 / 111 | one line: `0 log events dropped (buffer full), 79500 log events in 318 batches not delivered and 0 documents rejected in the last minute. Last error: … actively refused it. (127.0.0.1:9299)` |
+  | Closed port, buffer 100 | 118 293 | 1 690 | 0.8 / 6.8 / 8.5 / 64 | one line: `96794 log events dropped (buffer full), 2800 log events in 56 batches not delivered …` |
+  | Hung endpoint (accepts, never answers), buffer 10 000 | 115 890 | 1 656 | 0.8 / 6.8 / 8.6 / 179 | one line: `0 log events dropped (buffer full), 50000 log events in 200 batches not delivered … Last error: … HttpClient.Timeout of 10 seconds elapsing.` |
+
+  No request waited for Elasticsearch and none failed (every answer as in the baseline: 401 / 401 / 200), and every
+  line still reached stdout (requests + 7 lines each time). Failed sends end in lost batches rather than a full buffer:
+  refused connections fail at once, and a hung Elasticsearch holds several batches at a time for the 10-second timeout
+  while the buffer keeps taking new lines; only the small buffer filled. The one cost is the work of building the
+  batches it tries to send: about 14 % less throughput at saturation with refused connections, at about 500 times the
+  expected load. One summary line per minute on stderr in every case.
+- **Fixed by the check** (`BB.Observability`, `ElasticsearchSinkDiagnostics` and `PlatformLoggerFactory`): the first
+  run (before the fix) found that (1) every failed batch was counted once per attempt (2 × 115 batches reported as 230:
+  `ExportResponseCallback` runs for each attempt) and (2) besides our minute summary, the Elastic sink wrote its own
+  stderr line for every lost batch (`Failure to export events over to Elasticsearch. (Permanent, 500 events)`, 173
+  lines in 75 s, about two a second), so "once a minute" did not hold. Now a batch is counted once, when it is given up
+  (`ExportMaxRetriesCallback`, with its event count); a failed attempt only keeps the reason; documents refused one by
+  one are counted apart; and the sink's own per-batch and per-drop lines are filtered out of Serilog's `SelfLog` (any
+  other Serilog problem still reaches stderr). The summary line is now `Elasticsearch log sink: N log events dropped
+  (buffer full), M log events in B batches not delivered and R documents rejected in the last minute. Last error: …`.
+  Tests: `BB.Observability.Tests` +6 (a refused batch counted once with its events, the summary and its reset, the
+  `SelfLog` filter).
+- **Build and tests:** the services were left running, so the solution was built and tested into a separate output
+  folder (`dotnet build Company.sln --artifacts-path backend/bin/l4-artifacts`, removed afterwards): 0 warnings,
+  **382 tests** green (`BB.Observability.Tests` 68). The running services still use their L3 build; the fix reaches
+  them at their next build and start. Frontend unchanged in L4: lint, type check, 117 tests and build green.
+
 ---
 
 ## 14. Still open
 
+The logging phases L0–L4 are done; what follows was left out on purpose, found while building, or could not be shown
+on this machine.
+
 1. **Production Elasticsearch:** self-managed cluster or Elastic Cloud, its size, replicas, TLS and backups
-   (snapshots). Needed before the first production deployment, not for L0–L3.
+   (snapshots). Needed before the first production deployment. Starting size from the L4 volume check (§13 "As built
+   (phase L4)"): about 0.2 million documents and well under 0.1 GB stored per day at the assumed load, so 30 days of
+   retention fit in a few GB with one replica; the setup job then runs against it with production passwords and
+   `LOGS_RETENTION_DAYS=30`, and the Filebeat API keys are created there.
 2. **Support access to Kibana:** local Kibana users with `company_logs_reader`, or single sign-on through our Identity
    service (OIDC in Kibana needs a paid Elastic license) or the company's identity provider.
 3. **Alerts:** a Kibana rule on "more than N errors in 5 minutes" (index threshold rules are in Basic) and where it
@@ -805,6 +937,33 @@ Each phase ends with a working demo, a green build (0 warnings) and green tests.
    containers may need a configuration source that reloads).
 7. **Several instances of one service:** nothing in this plan assumes one instance (`host.name` tells instances apart),
    but the outbox publisher already does (`OutboxPublisher` remarks).
+8. **Production hosts:** the Filebeat sample assumes Docker hosts with the `json-file` log driver (§9 "As built
+   (phase L4)"). If production runs on Kubernetes, the same `filestream` + `ndjson` input moves to Filebeat's
+   `kubernetes` autodiscover provider (a DaemonSet); the documents and data streams stay the same.
+9. **L9 for database failures** (seen in the L2 demo, §6 "As built (phase L2)"): EF Core and the Oracle provider write
+   three `Error` lines of their own, without `error.id`, next to the handler's one. To decide: levels above `Error` for
+   those categories, or a filter that drops them only inside a request or run that logs its own error.
+10. **Warehouse → Sales trace not shown live** (L3): it needs a sign-in as a user who may edit warehouses, and nobody
+    could sign in as admin during L3 and L4. The code path is covered by `BB.Messaging.Tests`; the steps to run it are
+    in §7 "As built (phase L3)". Expected: about six documents for one edit (§13 "As built (phase L4)").
+11. **Payments was never run locally:** it adopted `BB.Observability` in L1 (architecture tests check it), but it was
+    not running during any demo, so no `payments` document has been seen in Elasticsearch yet.
+12. **The L4 demo by a second person:** "from a screenshot to the cause in under a minute, by someone who did not write
+    the code, with the runbook only" needs that person. The runbook was checked against the real saved searches,
+    fields and data (§13 "As built (phase L4)").
+13. **Security events and the trace:** since L3 security records carry the request's trace id, but the dashboard's
+    Security events page neither shows nor filters on it (the Audit log does, `?correlationId=`).
+14. **Slow proxy failures** (seen in the L2 demo): a stopped service made each refused attempt take 2 to 4 s on Windows,
+    and React Query retries a 5xx twice. A shorter YARP connect timeout, or no client retry on 502 / 503, could be
+    considered.
+15. **OpenIddict lines:** kept at `Information` in production (about one document in eight at the assumed load, §13
+    "As built (phase L4)"; they show which sign-in step failed, with tokens and codes redacted by OpenIddict). One line
+    in Identity's `appsettings.json` (`"OpenIddict": "Warning"`) removes them if they turn out to be noise.
+16. **Test runs write to the development Elasticsearch:** `Web.Bff.Tests` builds its gateway in the `Development`
+    environment and loads `appsettings.Development.json`, so while the local stack runs, its lines (for
+    example `Proxy error … cluster slow, destination http://127.0.0.1:…` with an error id) land in
+    `logs-company.*-development` next to real ones. Turning the sink off in test hosts would keep the **Errors** search
+    clean.
 
 ---
 
