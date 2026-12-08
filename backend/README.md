@@ -228,3 +228,43 @@ dotnet run --project Services/Sales/src/Sales.Api --launch-profile http         
 - Watch it: the logs show `Published WarehouseCreated … [partition p @ offset o]` (Inventory) and `Consumed …` (Sales);
   Kafka UI shows the topic's messages and the `sales-service` group's lag.
 - Settings: section `Kafka` in each service's appsettings (`BootstrapServers`, `ClientId`, `ConsumerGroupId` for consumers).
+
+## Technical logs: Elasticsearch + Kibana (logging plan phase L0)
+
+Technical logs go to **Elasticsearch** and are read in **Kibana** (there is no logs screen in our dashboard). Design and
+decisions: [docs/LOGGING-PLAN.md](../docs/LOGGING-PLAN.md). Phase L0 runs the stack locally; services start sending in
+phase L1.
+
+```
+docker compose -f docker-compose.observability.yml up -d     # start (or apply changes in observability/)
+docker compose -f docker-compose.observability.yml stop      # stop, keep everything
+docker compose -f docker-compose.observability.yml down      # remove the containers, keep the logs (volume company-es-data)
+docker compose -f docker-compose.observability.yml down -v   # remove the containers AND delete all logs
+```
+
+| | URL | Account (dev password) |
+|---|---|---|
+| Kibana (Discover → data view **Company logs**) | http://localhost:5601 | `elastic` / `ElasticDev123` |
+| Elasticsearch | http://localhost:9200 | `elastic` / `ElasticDev123` (superuser: setup and administration only) |
+| Services write logs with | | `company-logs-writer` / `LogsWriterDev123` (create documents in `logs-company.*` only) |
+| Kibana's own connection | | `kibana_system` / `KibanaDev123` (set by the setup job) |
+
+- Official Elastic images `9.6.0`, single node, security on, **HTTP without TLS (development only)**, Basic license.
+  Ports are bound to `127.0.0.1` only. Passwords are compose variables with the dev defaults above
+  (`ELASTIC_PASSWORD`, `KIBANA_SYSTEM_PASSWORD`, `LOGS_WRITER_PASSWORD`; also `LOGS_RETENTION_DAYS`, default 14).
+- `company-elastic-setup` runs on every `up` (`observability/setup.sh`) and is idempotent: it prints `unchanged` or
+  `updated` for each object. It sets the `kibana_system` password; creates the ILM policy `company-logs` (rollover every
+  day or 10 GB, delete after 14 days), the templates `company-logs@custom` and `company-logs` (data streams
+  `logs-company.<service>-<environment>`, `error.id` searchable in any case), the roles `company_logs_writer` and
+  `company_logs_reader`, the user `company-logs-writer`; then imports `observability/kibana/saved-objects.ndjson`
+  (data view **Company logs** and the saved searches **Errors**, **Error by id**, **Request story**, **Slow requests**,
+  **Kafka consumer failures**). Edit the files in `observability/` and run `up` again to apply a change.
+  Logs: `docker logs company-elastic-setup`.
+- **Memory:** Elasticsearch has a 1 GB heap and a 2 GB container limit, Kibana a 1 GB limit (it uses about 0.9 GB), so
+  about 3 GB more next to Oracle and Kafka. Stop the stack when you do not need it.
+- Cluster health is **yellow**, which is normal on one node: a few Kibana system indices ask for a replica that has no
+  second node to live on. Our `logs-company.*` streams have 0 replicas and are green.
+- If Elasticsearch stops with `max virtual memory areas vm.max_map_count [65530] is too low`, raise it in Docker
+  Desktop's WSL VM (needs 262144; this machine already has it). Until the next reboot:
+  `wsl -d docker-desktop sysctl -w vm.max_map_count=262144`; to keep it, add `kernelCommandLine = "sysctl.vm.max_map_count=262144"`
+  under `[wsl2]` in `%USERPROFILE%\.wslconfig` and run `wsl --shutdown`.

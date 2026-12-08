@@ -1,0 +1,2 @@
+# These files are read inside Linux containers (bash, curl): keep LF line endings on every checkout.
+* text eol=lf

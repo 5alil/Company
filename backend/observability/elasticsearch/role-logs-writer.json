@@ -1,0 +1,14 @@
+{
+  "description": "Services write their technical logs: create documents (and the data stream on first write) in logs-company.* only. No read, no delete, no template or settings changes.",
+  "cluster": [],
+  "indices": [
+    {
+      "names": ["logs-company.*"],
+      "privileges": ["create_doc", "auto_configure"]
+    }
+  ],
+  "metadata": {
+    "managed_by": "backend/observability/setup.sh",
+    "setup_hash": "__SETUP_HASH__"
+  }
+}

@@ -392,6 +392,29 @@ No Kibana dashboards in this plan; Discover with these searches is the tool (L1)
 `logs-company.<service>-<environment>`, for example `logs-company.sales-development`. One stream per service, so a
 noisy service can later get its own retention without touching the others; the data view reads them all.
 
+### As built (phase L0)
+
+Where phase L0 differs from the text above:
+
+- **Version 9.6.0** (newest 9.x published in Elastic's registry on 2026-12-08), for all three containers.
+- **Kibana does not wait for the setup job**: it waits for Elasticsearch only, because the setup job itself waits for
+  Kibana (step 6). On the very first start Kibana retries for a few seconds until the job has set the `kibana_system`
+  password.
+- **Ports bound to `127.0.0.1`** (9200, 5601), not to every interface, since the dev passwords are in the repository.
+  `xpack.security.transport.ssl.enabled=false` as well (single node).
+- **Idempotency** by a hash: every object the job writes carries `setup_hash` in its `_meta` / `metadata`; when it
+  matches, the object is not written again (a second `up` leaves the ILM policy at version 1, no container is
+  recreated). The Kibana import uses `overwrite=true` (same objects again).
+- Elasticsearch 9 creates `logs-*-*` backing indices in **`logsdb` index mode** by default; our template keeps that
+  default (on Basic the source is stored, not synthetic).
+- `labels.*` string values keep `ecs@mappings`' keyword mapping (`ignore_above: 1024`); non-string values (for example
+  `labels.kafka_partition: 2`) become `keyword` through our dynamic template.
+- Reader role: Kibana feature privilege `discover_v2: read` (the Discover feature id in Kibana 9) on the default space.
+- Saved searches restore a time range: **Errors** last 24 h, **Error by id** and **Request story** last 30 days; the
+  placeholder to replace is `"<paste>"`.
+- Cluster health is yellow on one node (Kibana security-solution system indices ask for one replica); the
+  `logs-company.*` streams are green.
+
 ---
 
 ## 9. Production: shipping the logs

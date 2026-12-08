@@ -1,0 +1,11 @@
+{
+  "_meta": {
+    "description": "Data streams logs-company.<service>-<environment>. Priority above Elastic's built-in logs template (100). Managed by backend/observability/setup.sh.",
+    "setup_hash": "__SETUP_HASH__"
+  },
+  "index_patterns": ["logs-company.*-*"],
+  "data_stream": {},
+  "priority": 200,
+  "allow_auto_create": true,
+  "composed_of": ["logs@mappings", "logs@settings", "ecs@mappings", "company-logs@custom"]
+}
