@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Draft** (2026-12-08). Decisions agreed in chat; nothing built yet |
+| Status | **In progress** (2026-12-08). Decisions agreed in chat; phases L0 and L1 built (see the "As built" notes in §5 and §8) |
 | Date | 2026-12-08 |
 | Scope | `BB.Observability` (empty today), trace propagation in `BB.Messaging`, adoption in every service (business and platform) and in `Web.Bff`, Elasticsearch + Kibana in Docker, and the error reference in the frontend |
 | Related | [AUDIT-PLAN.md](AUDIT-PLAN.md): business audit trail (who changed what). This plan is the technical side (what went wrong, and where) |
@@ -240,6 +240,75 @@ later), `Elastic.CommonSchema.Serilog` (the ECS formatter). Exact versions are f
 
 Platform services that are still scaffolds (Files, MasterData, Notification, Scheduler, Workflow) adopt it when they are
 built; the tests make that automatic. Payments (a minimal `Program.cs` today) adopts it in phase L1.
+
+### As built (phase L1)
+
+Where phase L1 differs from, or adds to, the text above:
+
+- **Packages:** `Serilog` 4.4.2, `Serilog.Extensions.Logging` 10.0.0 (11.x needs Microsoft.Extensions.Logging 11),
+  `Serilog.Sinks.Console` 6.1.2, `Elastic.Serilog.Sinks` 9.0.0 and `Elastic.CommonSchema.Serilog` 9.0.0;
+  `Microsoft.AspNetCore.TestHost` 10.0.15 for the tests.
+- **API:** `AddPlatformObservability(serviceName)` is on `IHostApplicationBuilder` (so also usable by a worker host);
+  `UsePlatformObservability()` is on `WebApplication`. Service names: `sales`, `inventory`, `payments`, `identity`,
+  `authorization`, `audit`, `web-bff`. In each `Program.cs` the call is the first middleware, before
+  `UseGatewayForwardedHeaders()`.
+- **Provider registration:** the `SerilogLoggerProvider` is registered by hand. Serilog's own `AddSerilog()` also adds a
+  provider-level `Trace` filter, which would make `Logging:LogLevel` ineffective (L3); a test guards it.
+- **Default levels** are an in-memory configuration source inserted *first* (lowest priority), so `appsettings`,
+  environment variables and reloads override them naturally. `Web.Bff`'s `"Yarp": "Information"` was removed (it logged
+  every proxied URL with its query string, including `/identity/connect/authorize`); the default `Warning` applies.
+- **Query strings are never logged on any route**, not only on `/connect/*` and `/bff/auth/*`: the request line logs
+  `url.path` = `PathBase + Path` (for a service behind the gateway: `/api/sales/customers`) and the route template.
+  ASP.NET Core's own "Request starting …" lines (which contain the query string) are below the default `Warning`.
+- **`http.route`** is not an ECS field, so the formatter would have put it under `labels`. A small `EcsDocument`
+  subclass, `PlatformLogDocument`, writes it as a top-level `http.route` (needed by the L0 saved search "Slow requests").
+  It carries Elastic's `[JsonConverter(typeof(EcsDocumentJsonConverterFactory))]`, which is not inherited: without it
+  the sink serialized the subclass with plain property names (no `log.level`, no `ecs.version`). Route templates of
+  grouped minimal APIs end with the group's slash (`/customers/`); `Web.Bff` lines show the YARP route
+  (`/api/sales/{**catch-all}`).
+- **Messages without quotes:** `HTTP GET /customers/{id} answered 200 in 4.1 ms`, not `HTTP "GET" …` (the ECS
+  formatter's default rendering quotes strings).
+- **No OS user in documents:** the ECS formatter's `IncludeUser` is off (it would add the Windows / container account as
+  `user.name`); `user.id` comes only from the token's `sub`. The duplicates `labels.TraceId` / `SpanId` / `ParentId`
+  (Microsoft.Extensions.Logging activity scope) are filtered. ASP.NET Core's request scope still adds
+  `labels.RequestPath` (no query string), `labels.ConnectionId` and `http.request.id`.
+- **Data stream names:** a hyphen is not allowed inside an Elastic data set, so `web-bff` writes to
+  **`logs-company.web_bff-development`** (still matched by `logs-company.*-*` and the data view).
+- **Writer account and pings:** the Elastic transport pings `HEAD /` before its first request, which needs the cluster
+  privilege `monitor`; pings are turned off (`DisablePing()`) so `company-logs-writer` stays create-only.
+- **Buffer:** `Observability:Elasticsearch:BufferSize` (default 10 000 events, at least 100) with
+  `BoundedChannelFullMode.DropWrite`; batches of up to 500 events or every 2 s; one retry. Dropped events and
+  undelivered batches (connection errors, error answers, documents rejected one by one) are counted and written once a
+  minute to stderr through Serilog `SelfLog`: `Elasticsearch log sink: N log events dropped (buffer full) and M batches
+  not delivered in the last minute. Last error: …`. With Elasticsearch stopped, batches fail fast and are lost (the
+  buffer rarely fills); lines written after it is back arrive normally.
+- **Exclude paths:** when `Observability:RequestLogging:ExcludePaths` is empty, the defaults `/health`, `/openapi`,
+  `/swagger` apply; the services' `appsettings.json` list them explicitly. Matching is by path segment, case-insensitive.
+- **Configuration validation:** the options are validated when `AddPlatformObservability` runs (the logger is built
+  there), so invalid settings stop the service before anything else; also registered with `ValidateOnStart`. Checked:
+  console format, at least one http(s) endpoint, exactly one of user name + password or API key, buffer size, exclude
+  paths starting with `/`.
+- **appsettings:** `appsettings.json` = production values (`Console:Format = Ecs`, sink off, `Username =
+  company-logs-writer`, empty password); `appsettings.Development.json` = `Text` console, sink on
+  (`http://localhost:9200`, dev writer password).
+- **Problem details:** `traceId` is the bare 32-hex id of the request's activity (from `IHttpActivityFeature`), falling
+  back to `HttpContext.TraceIdentifier` only for a non-W3C activity. The default exception handling stays (the
+  `ExceptionHandlerMiddleware` logs the exception once at `Error`); `PlatformExceptionHandler` and the error id are L2.
+- **Enforcement** (`Solution.ArchitectureTests`, 31 tests): hosts are found on disk (`*.Api.csproj` and `Web.Bff.csproj`)
+  and each must reference `BB.Observability` (csproj and compiled assembly) and call `AddPlatformObservability("…")` and
+  `UsePlatformObservability()`; no `Program.cs` may call `AddProblemDetails`, `UseExceptionHandler`,
+  `UseStatusCodePages` or `UseDeveloperExceptionPage`; no project other than `BB.Observability` may reference a
+  `Serilog*` / `Elastic.*` package or compile against those assemblies.
+- **Tests** (`backend/Tests/BB.Observability.Tests`, 41 tests): request line (levels, fields, excluded paths, no query
+  string, headers or cookies, filtered by `Logging:LogLevel`), enrichment (service fields, incoming `traceparent`,
+  `user.id` from `sub` and no name or email, work outside a request), problem details `traceId`, ECS document shape and
+  the sink's serialization, configuration validation, default levels, Serilog as the only provider, data stream names,
+  startup / stopped lines and disposal (flush) on shutdown, and with Elasticsearch unreachable: a real Kestrel service
+  starts and answers quickly, and a full buffer drops instead of waiting.
+- **Identity in development** keeps `"OpenIddict": "Information"`: OpenIddict's own lines (endpoint matched, request
+  extracted with sensitive parameters redacted by OpenIddict, discovery and JWKS documents) now also reach
+  Elasticsearch in development. Production uses the default `Information` for `OpenIddict` too; whether to lower it is
+  left for L4's volume check.
 
 ---
 

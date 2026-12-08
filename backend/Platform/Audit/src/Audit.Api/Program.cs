@@ -5,6 +5,7 @@ using Audit.Api.Permissions;
 using Audit.Application;
 using Audit.Infrastructure;
 using Audit.Infrastructure.Persistence;
+using BB.Observability;
 using BB.Security;
 using BB.Web;
 using Platform.Authorization.Client;
@@ -13,10 +14,11 @@ using Platform.Authorization.Client.Enforcement;
 const string ApiTitle = "Audit";
 
 var builder = WebApplication.CreateBuilder(args);
+// Technical logs (ILogger -> ECS -> Elasticsearch / stdout), problem details and the request line: docs/LOGGING-PLAN.md.
+builder.AddPlatformObservability("audit");
 
 // Strict numbers: the OpenAPI document then types ints as `integer` (not `integer | string`) for the generated TS client.
 builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.NumberHandling = JsonNumberHandling.Strict);
-builder.Services.AddProblemDetails();
 builder.Services.AddServiceApiDocs(ApiTitle,
     "Audit service: who did what, when, in every service. Stores Identity's security events (sign-ins, failed sign-ins, "
     + "lockouts, password changes, ended sessions) and the data changes (create, update, delete) of every "
@@ -29,9 +31,8 @@ builder.Services.AddPlatformAuthorization(builder.Configuration, AuditPermission
 
 var app = builder.Build();
 
+app.UsePlatformObservability();
 app.UseGatewayForwardedHeaders();
-app.UseExceptionHandler();
-app.UseStatusCodePages();
 
 if (app.Environment.IsDevelopment())
 {

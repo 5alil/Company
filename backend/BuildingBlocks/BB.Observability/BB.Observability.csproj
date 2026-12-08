@@ -4,4 +4,21 @@
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
 
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <!-- The only project that references Serilog and Elastic packages (LOGGING-PLAN L2, checked by Solution.ArchitectureTests). -->
+  <ItemGroup>
+    <PackageReference Include="Elastic.CommonSchema.Serilog" />
+    <PackageReference Include="Elastic.Serilog.Sinks" />
+    <PackageReference Include="Serilog" />
+    <PackageReference Include="Serilog.Extensions.Logging" />
+    <PackageReference Include="Serilog.Sinks.Console" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="BB.Observability.Tests" />
+  </ItemGroup>
+
 </Project>

@@ -12,6 +12,7 @@ using AuthZ.Application.Features.PermissionCatalog;
 using AuthZ.Application.Seeding;
 using AuthZ.Infrastructure;
 using AuthZ.Infrastructure.Persistence;
+using BB.Observability;
 using BB.Security;
 using BB.Web;
 using Platform.Authorization.Client;
@@ -20,10 +21,11 @@ using Platform.Authorization.Client.Enforcement;
 const string ApiTitle = "Authorization";
 
 var builder = WebApplication.CreateBuilder(args);
+// Technical logs (ILogger -> ECS -> Elasticsearch / stdout), problem details and the request line: docs/LOGGING-PLAN.md.
+builder.AddPlatformObservability("authorization");
 
 // Strict numbers: the OpenAPI document then types ints as `integer` (not `integer | string`) for the generated TS client.
 builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.NumberHandling = JsonNumberHandling.Strict);
-builder.Services.AddProblemDetails();
 builder.Services.AddServiceApiDocs(ApiTitle,
     "Authorization service: the permission catalog (from the services' manifests), roles, and users' roles. Every change "
     + "publishes the affected users' effective permissions to Kafka, so services apply it within about a second. "
@@ -41,9 +43,8 @@ builder.Services.AddHostedService<SnapshotReconciler>();
 
 var app = builder.Build();
 
+app.UsePlatformObservability();
 app.UseGatewayForwardedHeaders();
-app.UseExceptionHandler();
-app.UseStatusCodePages();
 
 if (app.Environment.IsDevelopment())
 {

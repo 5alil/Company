@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using BB.Observability;
 using BB.Security;
 using BB.Web;
 using Platform.Authorization.Client;
@@ -13,10 +14,11 @@ using Sales.Infrastructure.Persistence;
 const string ApiTitle = "Sales";
 
 var builder = WebApplication.CreateBuilder(args);
+// Technical logs (ILogger -> ECS -> Elasticsearch / stdout), problem details and the request line: docs/LOGGING-PLAN.md.
+builder.AddPlatformObservability("sales");
 
 // Strict numbers: the OpenAPI document then types ints as `integer` (not `integer | string`) for the generated TS client.
 builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.NumberHandling = JsonNumberHandling.Strict);
-builder.Services.AddProblemDetails();
 builder.Services.AddServiceApiDocs(ApiTitle, "Sales service: customers, and a read-only copy of Inventory's warehouses fed by Kafka. Errors are RFC 7807 problem details.");
 builder.Services.AddSalesApplication();
 builder.Services.AddSalesInfrastructure(builder.Configuration);
@@ -27,9 +29,8 @@ builder.Services.AddPlatformAuthorization(builder.Configuration, SalesPermission
 
 var app = builder.Build();
 
+app.UsePlatformObservability();
 app.UseGatewayForwardedHeaders();
-app.UseExceptionHandler();
-app.UseStatusCodePages();
 
 if (app.Environment.IsDevelopment())
 {

@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using BB.Observability;
 using BB.Security;
 using BB.Web;
 using Identity.Api.Endpoints.Account;
@@ -16,6 +17,8 @@ using Platform.Authorization.Client;
 const string ApiTitle = "Identity";
 
 var builder = WebApplication.CreateBuilder(args);
+// Technical logs (ILogger -> ECS -> Elasticsearch / stdout), problem details and the request line: docs/LOGGING-PLAN.md.
+builder.AddPlatformObservability("identity");
 
 var identitySection = builder.Configuration.GetSection(IdentityServerOptions.SectionName);
 var identityOptions = identitySection.Get<IdentityServerOptions>() ?? new IdentityServerOptions();
@@ -23,7 +26,6 @@ builder.Services.Configure<IdentityServerOptions>(identitySection);
 
 // Strict numbers: the OpenAPI document then types ints as `integer` (not `integer | string`) for the generated TS client.
 builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.NumberHandling = JsonNumberHandling.Strict);
-builder.Services.AddProblemDetails();
 builder.Services.AddServiceApiDocs(ApiTitle,
     "Identity service: users, local sign-in and the OpenID Connect server (our own tokens). Errors are RFC 7807 problem details. "
     + "The /users API needs a bearer access token from this server.");
@@ -40,9 +42,8 @@ builder.Services.AddPlatformAuthorization(builder.Configuration, IdentityPermiss
 
 var app = builder.Build();
 
+app.UsePlatformObservability();
 app.UseGatewayForwardedHeaders();
-app.UseExceptionHandler();
-app.UseStatusCodePages();
 app.UseAuthentication();
 app.UseAuthorization();
 
