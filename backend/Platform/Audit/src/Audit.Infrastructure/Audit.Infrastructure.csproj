@@ -12,6 +12,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The retention purger is tested against a real database (SQLite) in Audit.IntegrationTests. -->
+    <InternalsVisibleTo Include="Audit.IntegrationTests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Audit.Application\Audit.Application.csproj" />
     <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Infrastructure\BB.Infrastructure.csproj" />
     <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Messaging\BB.Messaging.csproj" />

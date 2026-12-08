@@ -44,6 +44,40 @@ public class UserEventTests
     }
 
     [Fact]
+    public async Task A_new_user_with_the_name_of_a_stale_copy_replaces_it()
+    {
+        // Identity's database was recreated: the same "admin" is registered again with a new id.
+        var oldId = Guid.NewGuid();
+        var newId = Guid.NewGuid();
+        await Handler().HandleAsync(new UserRegistered(oldId, "admin", "admin@x", "Administrator", "Local", Fakes.T0), default);
+
+        await Handler().HandleAsync(new UserRegistered(newId, "Admin", "admin@x", "Administrator", "Local", Fakes.T0.AddMinutes(2)), default);
+
+        Assert.Equal(newId, Assert.Single(_f.Users.All).Id.Value);
+    }
+
+    [Fact]
+    public async Task A_stale_registration_arriving_after_the_newer_one_is_not_copied()
+    {
+        var oldId = Guid.NewGuid();
+        var newId = Guid.NewGuid();
+        await Handler().HandleAsync(new UserRegistered(newId, "admin", "admin@x", "Administrator", "Local", Fakes.T0.AddMinutes(2)), default);
+
+        await Handler().HandleAsync(new UserRegistered(oldId, "admin", "admin@x", "Administrator", "Local", Fakes.T0), default);
+
+        Assert.Equal(newId, Assert.Single(_f.Users.All).Id.Value);
+    }
+
+    [Fact]
+    public async Task Users_with_different_names_are_all_kept()
+    {
+        await Handler().HandleAsync(new UserRegistered(Guid.NewGuid(), "ahmed", "a@x", "Ahmed", "Local", Fakes.T0), default);
+        await Handler().HandleAsync(new UserRegistered(Guid.NewGuid(), "mona", "m@x", "Mona", "Local", Fakes.T0.AddMinutes(1)), default);
+
+        Assert.Equal(2, _f.Users.All.Count);
+    }
+
+    [Fact]
     public async Task Deactivation_and_reactivation_flip_the_status_and_an_unknown_user_is_reported()
     {
         var id = Guid.NewGuid();

@@ -30,11 +30,37 @@ public sealed class UserEventsHandler(IAuditUserRepository users)
         var user = await users.GetByIdAsync(id, cancellationToken);
         if (user is null)
         {
-            users.Add(AuditUser.Register(id, userName, email, displayName, occurredAtUtc));
+            user = AuditUser.Register(id, userName, email, displayName, occurredAtUtc);
+            users.Add(user);
+        }
+        else
+        {
+            user.UpdateProfile(userName, email, displayName, occurredAtUtc);
+        }
+
+        await KeepOneCopyPerUserNameAsync(user, cancellationToken);
+    }
+
+    /// <summary>
+    /// Identity's user names are unique, so two copies with the same user name mean one of them is stale: a user that
+    /// no longer exists in Identity (for example after its database was recreated, the same <c>admin</c> comes back with
+    /// a new id). Identity sends no event for such a user, so the copy is dropped here: the copy whose latest event is the
+    /// newest keeps the name. Records already stored keep their own copy of the actor's name.
+    /// </summary>
+    private async Task KeepOneCopyPerUserNameAsync(AuditUser user, CancellationToken cancellationToken)
+    {
+        var sameName = (await users.ListByUserNameAsync(user.UserName, cancellationToken)).Append(user).DistinctBy(u => u.Id).ToList();
+        if (sameName.Count == 1)
+        {
             return;
         }
 
-        user.UpdateProfile(userName, email, displayName, occurredAtUtc);
+        var newest = sameName.MaxBy(u => u.LastEventAtUtc)!;
+        var keep = newest.LastEventAtUtc > user.LastEventAtUtc ? newest : user;
+        foreach (var stale in sameName.Where(u => u.Id != keep.Id))
+        {
+            users.Remove(stale);
+        }
     }
 
     private async Task<bool> SetActiveAsync(Guid userId, bool isActive, DateTime occurredAtUtc, CancellationToken cancellationToken)

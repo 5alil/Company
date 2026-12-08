@@ -117,7 +117,13 @@ internal sealed class InMemoryUsers : IAuditUserRepository, IAuditUserReadStore
     public Task<AuditUser?> GetByIdAsync(AuditUserId id, CancellationToken cancellationToken) =>
         Task.FromResult(_users.FirstOrDefault(u => u.Id == id));
 
+    public Task<IReadOnlyList<AuditUser>> ListByUserNameAsync(string userName, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<AuditUser>>(
+            [.. _users.Where(u => string.Equals(u.UserName, userName, StringComparison.OrdinalIgnoreCase))]);
+
     public void Add(AuditUser user) => _users.Add(user);
+
+    public void Remove(AuditUser user) => _users.Remove(user);
 
     public Task<IReadOnlyList<AuditUserDto>> SearchAsync(string? search, int limit, CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<AuditUserDto>>(

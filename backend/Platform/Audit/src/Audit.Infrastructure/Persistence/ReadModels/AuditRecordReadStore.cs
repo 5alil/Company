@@ -3,12 +3,15 @@ using Audit.Domain.AuditRecords;
 using Audit.Domain.AuditRecords.Enums;
 using Audit.Infrastructure.Persistence.Configurations;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace Audit.Infrastructure.Persistence.ReadModels;
 
 /// <summary>Read side of the audit records: no tracking, every query limited to the caller's categories.</summary>
-internal sealed class AuditRecordReadStore(AuditDbContext db) : IAuditRecordReadStore
+internal sealed class AuditRecordReadStore(AuditDbContext db, IMemoryCache cache) : IAuditRecordReadStore
 {
+    public static readonly TimeSpan FacetsCacheDuration = TimeSpan.FromMinutes(5);
+
     public async Task<IReadOnlyList<AuditRecordRow>> SearchAsync(AuditSearchCriteria criteria, CancellationToken cancellationToken)
     {
         var query = Visible(criteria.Categories);
@@ -66,8 +69,12 @@ internal sealed class AuditRecordReadStore(AuditDbContext db) : IAuditRecordRead
         {
             var time = after.OccurredAtUtc;
             var position = after.Position;
-            query = query.Where(r => r.OccurredAtUtc < time
-                || (r.OccurredAtUtc == time && EF.Property<long>(r, AuditRecordConfiguration.PositionProperty) < position));
+            // The first condition is implied by the second; it is there for Oracle: a plain bound on the time lets the
+            // index range scan start at the cursor. Without it the OR is only a filter, and every "load more" walks the
+            // index from the newest record down to the cursor (slower the deeper the page; phase D volume check).
+            query = query.Where(r => r.OccurredAtUtc <= time
+                && (r.OccurredAtUtc < time
+                    || (r.OccurredAtUtc == time && EF.Property<long>(r, AuditRecordConfiguration.PositionProperty) < position)));
         }
 
         var rows = await query
@@ -92,13 +99,27 @@ internal sealed class AuditRecordReadStore(AuditDbContext db) : IAuditRecordRead
             .Take(take)
             .ToListAsync(cancellationToken);
 
+    /// <summary>
+    /// The filter values need every distinct (category, service, entity type, action), which is a full scan of the
+    /// largest table in the system (about 0.45 s at a million records in the phase D volume check). They change rarely,
+    /// so they are kept in memory for <see cref="FacetsCacheDuration"/>: a new service or action shows up in the filter
+    /// lists within that time. The records themselves are never cached.
+    /// </summary>
     public async Task<IReadOnlyList<AuditFacetRow>> GetFacetRowsAsync(IReadOnlyCollection<AuditCategory> categories, CancellationToken cancellationToken)
     {
+        var key = "audit-facets:" + string.Join(',', categories.Order());
+        if (cache.TryGetValue(key, out IReadOnlyList<AuditFacetRow>? cached) && cached is not null)
+        {
+            return cached;
+        }
+
         var rows = await Visible(categories)
             .Select(r => new { r.Category, r.Service, EntityType = r.Entity.Type, r.Action })
             .Distinct()
             .ToListAsync(cancellationToken);
-        return [.. rows.Select(r => new AuditFacetRow(r.Category, r.Service, r.EntityType, r.Action))];
+        IReadOnlyList<AuditFacetRow> facets = [.. rows.Select(r => new AuditFacetRow(r.Category, r.Service, r.EntityType, r.Action))];
+        cache.Set(key, facets, FacetsCacheDuration);
+        return facets;
     }
 
     private IQueryable<AuditRecord> Visible(IReadOnlyCollection<AuditCategory> categories)

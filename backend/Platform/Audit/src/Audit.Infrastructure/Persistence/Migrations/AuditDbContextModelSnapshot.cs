@@ -130,7 +130,7 @@ namespace Audit.Infrastructure.Persistence.Migrations
                         .IsDescending()
                         .HasDatabaseName("IX_AUDIT_RECORDS_OCCURRED");
 
-                    b.HasIndex("Category", "Action", "OccurredAtUtc")
+                    b.HasIndex("Category", "Action", "OccurredAtUtc", "Position")
                         .HasDatabaseName("IX_AUDIT_RECORDS_ACTION");
 
                     b.ToTable("AUDIT_RECORDS", "AUDITLOG", t =>

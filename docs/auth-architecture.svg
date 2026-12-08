@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="1000" viewBox="0 0 1280 1000" font-family="Segoe UI, system-ui, -apple-system, Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
-  <title id="title">Authentication and authorization architecture (phases 1 to 4)</title>
-  <desc id="desc">The browser talks only to Web.Bff. Web.Bff is the OIDC client of Identity.Api, which signs users in and issues our own JWT. Every API (AuthZ, Sales, Inventory) checks that JWT and a permission. AuthZ.Api owns the permission catalog, roles and user roles, and publishes each user's effective permissions to a compacted Kafka topic that every service and Web.Bff keep in memory. Planned: Audit.Api consumes the security events (phase 5) and a corporate SSO plugs into Identity (phase 6). Status: work paused on 2026-12-08 after phase 4; phases 0 to 4 are done and merged into main, phase 5 was not started; check first whether auditing was built on another branch.</desc>
+  <title id="title">Authentication and authorization architecture (phases 1 to 5)</title>
+  <desc id="desc">The browser talks only to Web.Bff. Web.Bff is the OIDC client of Identity.Api, which signs users in and issues our own JWT. Every API (AuthZ, Sales, Inventory) checks that JWT and a permission. AuthZ.Api owns the permission catalog, roles and user roles, and publishes each user's effective permissions to a compacted Kafka topic that every service and Web.Bff keep in memory. Audit.Api (phase 5, built as docs/AUDIT-PLAN.md) stores the security events and every service's data changes. Planned: a corporate SSO plugs into Identity (phase 6). Status: phases 0 to 4 are merged into main; phase 5 is done on the branch feature/audit.</desc>
 
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
@@ -19,13 +19,13 @@
 
   <!-- ============ Header ============ -->
   <text x="40" y="50" font-size="20" font-weight="700" fill="#0f172a">Authentication &amp; Authorization architecture</text>
-  <text x="40" y="74" font-size="12.5" fill="#475569">As built in phases 1–4 (local development). Dashed = planned: Audit (phase 5), corporate SSO (phase 6).</text>
+  <text x="40" y="74" font-size="12.5" fill="#475569">As built in phases 1–5 (local development). Dashed = planned: corporate SSO (phase 6).</text>
 
   <!-- ============ Status: where the work stopped ============ -->
-  <rect x="740" y="20" width="500" height="66" rx="10" fill="#fff1f2" stroke="#e11d48" stroke-width="1.5"/>
-  <text x="756" y="40" font-size="12" font-weight="700" fill="#9f1239">Status: paused after phase 4 (2026-12-08)</text>
-  <text x="756" y="58" font-size="11" fill="#9f1239">Phases 0–4 done and merged into main. Audit (phase 5) not started.</text>
-  <text x="756" y="75" font-size="11" fill="#9f1239">Next: phase 5, but first check if Audit was built on another branch.</text>
+  <rect x="740" y="20" width="500" height="66" rx="10" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.5"/>
+  <text x="756" y="40" font-size="12" font-weight="700" fill="#14532d">Status: phases 0–5 done (2026-12-08)</text>
+  <text x="756" y="58" font-size="11" fill="#166534">Phases 0–4 merged into main. Phase 5 (audit) done as AUDIT-PLAN.md,</text>
+  <text x="756" y="75" font-size="11" fill="#166534">branch feature/audit. Next: corporate SSO (phase 6).</text>
 
   <!-- ============ Row 1: browser, token, legend ============ -->
   <rect x="40" y="100" width="240" height="110" rx="12" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.5"/>
@@ -46,7 +46,7 @@
   <rect x="990" y="96" width="250" height="150" rx="12" fill="#f8fafc" stroke="#cbd5e1"/>
   <text x="1004" y="118" font-size="12" font-weight="700" fill="#334155">Legend</text>
   <line x1="1004" y1="136" x2="1036" y2="136" stroke="#475569" stroke-width="2" marker-end="url(#arrow)"/>
-  <text x="1044" y="140" font-size="11" fill="#334155">HTTP, built (phases 1–4)</text>
+  <text x="1044" y="140" font-size="11" fill="#334155">HTTP, built (phases 1–5)</text>
   <line x1="1004" y1="156" x2="1036" y2="156" stroke="#ea580c" stroke-width="2.5" marker-end="url(#arrow-kafka)"/>
   <text x="1044" y="160" font-size="11" fill="#334155">Kafka (outbox → inbox)</text>
   <line x1="1004" y1="176" x2="1036" y2="176" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrow-muted)"/>
@@ -152,7 +152,7 @@
   <!-- Web.Bff → APIs -->
   <path d="M160,460 V600 H467" fill="none" stroke="#475569" stroke-width="2" marker-end="url(#arrow)"/>
   <text x="176" y="592" font-size="10" font-family="Consolas, Menlo, monospace" fill="#334155">/api/authz/* · /api/sales/*</text>
-  <text x="176" y="616" font-size="10" font-family="Consolas, Menlo, monospace" fill="#334155">/api/inventory/*</text>
+  <text x="176" y="616" font-size="10" font-family="Consolas, Menlo, monospace" fill="#334155">/api/inventory/* · /api/audit/*</text>
   <text x="176" y="631" font-size="10.5" fill="#334155">with the user's Bearer token</text>
 
   <!-- ============ Row 4: Kafka ============ -->
@@ -186,10 +186,10 @@
 
   <rect x="932" y="798" width="292" height="128" rx="12" fill="#ffffff" stroke="#ea580c" stroke-width="1.5"/>
   <text x="946" y="820" font-size="11.5" font-weight="700" font-family="Consolas, Menlo, monospace" fill="#7c2d12">identity.security-events.v1</text>
-  <text x="946" y="840" font-size="11.5" font-weight="700" fill="#c2410c">Identity → <tspan fill="#64748b" font-style="italic" font-weight="400">Audit.Api (phase 5)</tspan></text>
+  <text x="946" y="840" font-size="11.5" font-weight="700" fill="#c2410c">Identity → Audit.Api (:5097)</text>
   <text x="946" y="860" font-size="11" fill="#9a3412">sign-ins and failures · lockouts</text>
   <text x="946" y="877" font-size="11" fill="#9a3412">password changes · ended sessions</text>
-  <text x="946" y="894" font-size="11" fill="#9a3412">published; no reader yet (see Status)</text>
+  <text x="946" y="894" font-size="11" fill="#9a3412">stored in schema AUDITLOG (AUDIT-PLAN)</text>
   <text x="946" y="914" font-size="10.5" fill="#b45309">key = user id</text>
 
   <text x="56" y="956" font-size="11" fill="#9a3412">Producers write the event in the same transaction as the change (outbox); consumers record what they handled (inbox), so nothing is lost or applied twice.</text>

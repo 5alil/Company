@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Paused after phase 4** (2026-12-08). Phases 0 to 4 are done and merged into `main`; phase 5 (audit) not started here. See [Where we stopped](#where-we-stopped-handover) |
+| Status | **Phases 0 to 5 done** (2026-12-08). Phases 0 to 4 are merged into `main`; phase 5 (audit) was built as [AUDIT-PLAN.md](AUDIT-PLAN.md) on `feature/audit`. Phase 6 (corporate SSO) is next. See [Where we stopped](#where-we-stopped-handover) |
 | Date | 2026-12-08 |
 | Scope | New `Platform/Identity` service, the existing `Platform/Authorization` scaffold, `Web.Bff`, `BB.Security`, frontend login and admin screens |
 
@@ -95,7 +95,7 @@ Swapping password login for SSO changes only the Identity service.
 
 ## 4. Architecture
 
-![Authentication and authorization architecture: browser and Web.Bff on the left; Identity.Api issues the token; AuthZ, Sales and Inventory check it and a permission; Kafka below carries users, permission manifests and effective permissions; corporate SSO and Audit dashed as planned](auth-architecture.svg)
+![Authentication and authorization architecture: browser and Web.Bff on the left; Identity.Api issues the token; AuthZ, Sales and Inventory check it and a permission; Kafka below carries users, permission manifests and effective permissions; Audit.Api stores the security events; corporate SSO dashed as planned](auth-architecture.svg)
 
 The diagram above is the architecture **as built in phases 1–4** ([`auth-architecture.svg`](auth-architecture.svg), plain SVG). The flowchart below is the original design view.
 
@@ -765,7 +765,13 @@ Every phase is delivered the same way:
 
 ### Phase 5: Audit and security events
 
-The Audit service is still a scaffold, so this phase includes its minimal implementation.
+**Done**, as its own plan: [AUDIT-PLAN.md](AUDIT-PLAN.md) (phases A to D, branch `feature/audit`). It covers everything
+below and goes further: every service's data changes (not only access changes) are captured automatically, there are
+three audit screens (audit log, security events, history of one record) and a retention job. One difference: the actor
+of a change is read from the signed-in user when the change is saved, not from a `user-id` Kafka header (changes made by
+Kafka consumers are recorded as `System`; the header stays a possible later step, AUDIT-PLAN §14 item 2).
+
+The original scope of this phase, kept for reference:
 
 - **Delivered:**
   - `Audit.Api` stores security events (`identity.security-events.v1`) and access changes (role created/changed, role
@@ -797,7 +803,8 @@ The Audit service is still a scaffold, so this phase includes its minimal implem
 ### Where we stopped (handover)
 
 **Work on this plan was paused on 2026-12-08 after phase 4, which is complete.** Phases 0 to 4 were developed on the
-branch `feature/auth` and merged into `main`. Phase 5 (audit) was deliberately **not** started in this branch.
+branch `feature/auth` and merged into `main`. Phase 5 (audit) was then built separately, as
+[AUDIT-PLAN.md](AUDIT-PLAN.md), on the branch `feature/audit`.
 
 **What is done (phases 0 to 4):**
 
@@ -820,11 +827,8 @@ branch `feature/auth` and merged into `main`. Phase 5 (audit) was deliberately *
 
 **What the next person should do:**
 
-1. **Phase 5, audit.** First check whether auditing already exists: it may have been built later on another feature
-   branch, outside this plan. Look at `main` and the open branches for an `Audit.Api` that consumes
-   `identity.security-events.v1` and access-change events, and for the `audit/audit-log` screen. If it exists, check it
-   against the phase 5 deliverables above (failed sign-in, lockout and role assignment visible with who and when) and
-   only fill the gaps. If it does not, build phase 5 as described above.
+1. **Phase 5, audit: done.** Built as [AUDIT-PLAN.md](AUDIT-PLAN.md) (status, measurements and remaining open items
+   there). Merge `feature/audit` into `main` if that has not happened yet.
 2. **Phase 6, corporate SSO,** once the SSO details in §15 item 1 are known.
 3. **Before the first deployment:** key rollover (§15 item 3); several `Web.Bff` instances need sticky sessions or a
    shared store and a shared Data Protection key ring (phase 2 notes).
@@ -836,7 +840,7 @@ branch `feature/auth` and merged into `main`. Phase 5 (audit) was deliberately *
 
 ## 15. Still open
 
-Items 1 and 2 are for phase 6; item 3 is needed before the first deployment. Nothing blocks phases 2 to 5.
+Items 1 and 2 are for phase 6; item 3 is needed before the first deployment.
 
 1. **SSO details:** OIDC discovery URL or SAML metadata, which claims carry the user's id, name and email,
    and whether SSO groups should ever map to roles automatically (proposed: no, admins assign roles, per D4).

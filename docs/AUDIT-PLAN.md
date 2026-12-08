@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Draft for review** (2026-12-08). Nothing built yet. Branch `feature/audit` |
+| Status | **Done** (2026-12-08). Phases A to D built on branch `feature/audit`; differences from this plan are listed in [As built](#as-built-differences-from-the-plan) |
 | Date | 2026-12-08 |
 | Scope | The existing `Platform/Audit` scaffold (`Audit.Api` and `Platform.Audit.Client`), its adoption in Sales, Inventory, Identity and Authorization, `Web.Bff` routes, and a new `audit` module in the frontend |
 | Replaces | Phase 5 of [AUTH-PLAN.md](AUTH-PLAN.md) (this plan covers it and goes further) |
@@ -30,6 +30,7 @@ service, for one user, or for the history of one record.
 11. [Retention](#11-retention)
 12. [Security requirements](#12-security-requirements)
 13. [Phases and deliverables](#13-phases-and-deliverables)
+    - [As built: differences from the plan](#as-built-differences-from-the-plan)
 14. [Still open](#14-still-open)
 15. [Out of scope](#15-out-of-scope)
 
@@ -204,10 +205,13 @@ public sealed record AuditEntryRecorded(
 **Indexes** (the table will be the largest in the system; every search is by time plus one filter):
 
 - `(OCCURRED_AT_UTC DESC, SEQ DESC)`: the default list and keyset paging.
-- `(ACTOR_ID, OCCURRED_AT_UTC)`: what one user did.
-- `(SERVICE, ENTITY_TYPE, ENTITY_ID, OCCURRED_AT_UTC)`: history of one record.
-- `(CATEGORY, ACTION, OCCURRED_AT_UTC)`: for example every failed sign-in.
+- `(ACTOR_ID, OCCURRED_AT_UTC, SEQ)`: what one user did.
+- `(SERVICE, ENTITY_TYPE, ENTITY_ID, OCCURRED_AT_UTC, SEQ)`: history of one record.
+- `(CATEGORY, ACTION, OCCURRED_AT_UTC, SEQ)`: for example every failed sign-in.
 - `(CORRELATION_ID)`: everything done in one request.
+
+Each filter index ends with the whole paging order (`OCCURRED_AT_UTC`, `SEQ`), so one page is read in order from the
+index and the scan stops there; without `SEQ` Oracle sorted every match first (phase D, "Measured").
 
 `Changes` and `Details` are JSON text in `CLOB` columns with an `IS JSON` check constraint (the native `JSON` type was left out to keep EF Core mapping simple). They are shown, not searched; text search covers
 `EntityLabel`, `EntityId` and `ActorName` only.
@@ -224,7 +228,7 @@ Routed by `Web.Bff` as `/api/audit/*`, with Swagger like the other services.
 | `GET /records/{id}` | One record with all its changes or details. |
 | `GET /records?correlationId=…` | Everything done in the same request (same search endpoint). |
 | `GET /entities/{service}/{entityType}/{entityId}/history` | Every change of one record, oldest first. |
-| `GET /facets` | Values for the filter drop-downs: services, entity types per service, actions. |
+| `GET /facets` | Values for the filter drop-downs: services, entity types per service, actions. Cached in memory for 5 minutes (it needs a full scan). |
 | `GET /users?search=` | User picker for the "who" filter (from the `USERS` copy). |
 
 A user with only `Audit.Records.View` never receives security records, and a user with only
@@ -268,6 +272,13 @@ A new module `audit` (`npm run generate:module -- audit`; the empty folder is re
 ## 11. Retention
 
 - `Audit:Retention:Days` = **730** by default. A daily background job deletes records older than that, in batches.
+- **As built:** `AuditRetentionJob` (`Audit.Infrastructure/BackgroundJobs`) runs at startup and then every
+  `Audit:Retention:Interval` (default one day; Development: one minute). It sends `PurgeExpiredRecordsCommand`
+  (`RetentionPolicy` in the Domain fixes the cutoff once per run), which deletes `Audit:Retention:BatchSize` records
+  (default 5,000) per statement, oldest first through the time index, until a batch comes back smaller. Each batch
+  commits on its own, so no long lock. `Audit:Retention:Enabled = false` turns it off; values out of range
+  (`Days` < 1, `Interval` < 1 minute, `BatchSize` outside 1..100,000) stop the service at startup. A record exactly at
+  the cutoff is kept.
 - **Partitioning deferred.** Monthly interval partitions would make deletion instant, but we develop on Oracle Free
   (`gvenzl/oracle-free:23`), which also limits user data to 12 GB. We first confirm the production edition, then
   decide; the scaffold's `PartitionMaintenanceJob` becomes the retention job until then.
@@ -290,6 +301,8 @@ Each phase ends with a working demo, a green build (0 warnings) and green tests.
 
 ### Phase A: Audit service and security events
 
+**Done** (`71fa11c`).
+
 - **Delivered:**
   - `Audit.Domain`, `Audit.Application`, `Audit.Infrastructure` filled in: `AuditRecord`, EF Core on the `AUDITLOG`
     schema with migrations, inbox.
@@ -299,6 +312,8 @@ Each phase ends with a working demo, a green build (0 warnings) and green tests.
 - **Demo:** a failed sign-in and a lockout appear in `GET /api/audit/records` with the user and the reason.
 
 ### Phase B: Change capture in every service
+
+**Done** (`c7619a4`).
 
 - **Delivered:**
   - `Platform.Audit.Client` (§5), `AuditEntryRecorded`, topic `audit.entries.v1`, consumer in `Audit.Api`.
@@ -310,6 +325,8 @@ Each phase ends with a working demo, a green build (0 warnings) and green tests.
 
 ### Phase C: Audit screens
 
+**Done** (`9a02346`).
+
 - **Delivered:** the `audit` module with the three features in §10; "History" links in Customers and Warehouses;
   Arabic and English.
 - **Demo:** the AUTH-PLAN phase 5 demo through the UI: a failed sign-in, a lockout and a role assignment appear in the
@@ -317,9 +334,70 @@ Each phase ends with a working demo, a green build (0 warnings) and green tests.
 
 ### Phase D: Retention and hardening
 
+**Done.**
+
 - **Delivered:** retention job (§11); a volume check (for example 1 million records: search and history stay fast on
   the indexes in §7); `AUTH-PLAN.md` updated to point here for phase 5.
-- **Demo:** records older than the configured days disappear after the job runs; searches on a large table stay fast.
+  - `AuditRetentionJob` and `PurgeExpiredRecordsCommand` (§11), with unit tests (policy, batches, the record exactly at
+    the cutoff is kept) and integration tests of the real `DELETE` and of the job on SQLite.
+  - Migration `AuditIndexesEndWithSeq` (§7), the "load more" query fix and the facets cache, all found by the volume
+    check below.
+  - Duplicate user in the picker: `AUDITLOG.USERS` had two `admin` rows. Cause: the Identity schema was recreated, so
+    `admin` came back with a new id, and the copy never drops a user Identity no longer has (Identity sends no event
+    for it). Fix: the copy keeps one row per user name; when a user is registered or updated, any other copy with the
+    same user name and an older last event is dropped (an older event arriving late does not bring the stale row back).
+    The stale dev row was deleted by hand. `AUTHZ.USERS` has the same stale `admin` row (with its two roles); it is not
+    changed here, because a user copy in Authorization carries roles and a permission snapshot, so dropping it is not
+    the same small fix (§14 item 7).
+- **Demo (2026-12-08, dev):** four records were stored 760, 790, 820 and 729 days in the past; within a minute the job
+  logged "deleted 3 records older than 2024-12-08T13:38Z in 1 batches"; the 729-day record and the million synthetic
+  records were untouched. The batch `DELETE` starts its index range scan at the cutoff (about 20 buffer gets per run
+  when nothing is due).
+- **Measured** (2026-12-08). 1,000,000 synthetic records (spread over the last 729 days: 85% data changes in four
+  services, 15% security events, 200 users plus `admin` with 10%, about 20 records per entity, three per correlation
+  id) next to the 66 real ones, loaded with a SQL script kept outside the repository and deleted afterwards. Oracle
+  Free 23 in Docker on a developer laptop. Times are medians of 5 calls through Web.Bff with an admin token, so they
+  include the gateway, JSON and reading the CLOB columns; 25 records per page unless stated.
+
+  | Query | Before the fixes | After |
+  |---|---|---|
+  | Default list (last 7 days) / whole 2 years | 38 ms / 37 ms | 39 ms / 35 ms |
+  | One user, last 7 days | 49 ms | 38 ms |
+  | One user with 100,000 records, 2 years | **470 ms** (sorts every match) | 33 ms |
+  | One user with 5,000 records, 2 years | 53 ms | 32 ms |
+  | History of one record (20 records) | 32 ms | 30 ms |
+  | Category + action (`SignInFailed`), 7 days / 2 years | 38 ms / **143 ms** | 42 ms / 33 ms |
+  | Correlation id | 14 ms | 14 ms |
+  | "Load more" 150 pages deep (rows 14,901–15,000, 100 per page) | index walked from the newest record, grows with depth | 109 ms per page, 106 buffer gets, flat |
+  | Same, for the user with 100,000 records | 1,298 buffer gets per page at 10,000 deep, growing | 98 ms per page, flat |
+  | Text search (7 days) | 54 ms | 71 ms |
+  | Filter values (`/facets`) | **460 ms** (full scan, on every audit log visit) | 10 ms cached; a full scan at most every 5 minutes |
+  | User picker | 8 ms | 12 ms |
+
+  Every plan uses the §7 indexes. Three fixes came out of it: `SEQ` at the end of the filter indexes (no sort of all
+  matches); a redundant `OCCURRED_AT_UTC <= cursor time` next to the cursor's `OR`, so the range scan starts at the
+  cursor instead of filtering from the newest record; and the facets cache. Two notes for operations: a plan compiled
+  while the table was nearly empty stays in use after a bulk load (history took 3 s until the statistics were
+  gathered and the cached plans flushed), so gather statistics with `no_invalidate => false` after any bulk load; and
+  the load itself took 15 minutes on Oracle Free because of its 10 MB redo logs, which production will not have.
+
+---
+
+## As built: differences from the plan
+
+- **Actor types:** besides `User` and `System`, `Anonymous` (a sign-in attempt with an unknown user name) and
+  `Unknown` (a person did it but the event does not say who, for example an administrator's password reset).
+- **USERS copy:** also keeps the email and the time of the last event applied (so a late, older event does not undo a
+  newer one), and one row per user name (phase D).
+- **Entity history** returns at most 500 records.
+- **Indexes:** the filter indexes end with `SEQ` (§7); `IX_AUDIT_RECORDS_ACTOR` and `IX_AUDIT_RECORDS_ENTITY` are
+  created by the migrations by hand, because EF Core cannot declare indexes on complex-property columns.
+- **Facets** are cached in memory for 5 minutes (§8).
+- **Retention:** the scaffold's `PartitionMaintenanceJob` became `AuditRetentionJob`; besides `Days` it has `Interval`,
+  `BatchSize` and `Enabled` (§11).
+- **AUTH-PLAN phase 5** expected the actor from a `user-id` Kafka header; the actor is read from the signed-in user when
+  the change is saved instead, and work done by Kafka consumers is recorded as `System` (§14 item 2).
+- **Client IP and browser** in security events (§14 item 1) were not added.
 
 ---
 
@@ -336,6 +414,12 @@ Each phase ends with a working demo, a green build (0 warnings) and green tests.
 5. **Export** of a search result to CSV / Excel.
 6. **Production retention of the topic and the outbox:** confirm Kafka replication and retention before the first
    deployment, so no committed entry can be lost before Audit stores it.
+7. **Stale users in `AUTHZ.USERS`:** Authorization's user copy can keep a user Identity no longer has (in dev: the old
+   `admin` after the Identity schema was recreated, with its roles). Harmless for access (no token can be issued for
+   it), but it shows in the Administration screens. A fix needs a way to remove a user from Authorization (roles,
+   snapshot tombstone), or Identity publishing a "user removed" event.
+8. **Partitioning** once the production Oracle edition is known (§11): monthly partitions would make retention a
+   partition drop.
 
 ---
 

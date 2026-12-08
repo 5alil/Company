@@ -71,14 +71,17 @@ internal sealed class AuditRecordConfiguration : IEntityTypeConfiguration<AuditR
                     v => v.ToDictionary(d => d.Key, d => d.Value)));
 
         // §7: every search is by time plus one filter. The first index also serves the default list and keyset paging.
+        // Each filter index ends with (OCCURRED_AT_UTC, SEQ), the full paging order, so Oracle reads one page straight
+        // from the index and stops, instead of sorting every match (measured in phase D: a user with 100k records).
         builder.HasIndex(nameof(AuditRecord.OccurredAtUtc), PositionProperty).HasDatabaseName("IX_AUDIT_RECORDS_OCCURRED")
             .IsDescending(true, true).IsUnique();
-        builder.HasIndex(nameof(AuditRecord.Category), nameof(AuditRecord.Action), nameof(AuditRecord.OccurredAtUtc))
+        builder.HasIndex(nameof(AuditRecord.Category), nameof(AuditRecord.Action), nameof(AuditRecord.OccurredAtUtc), PositionProperty)
             .HasDatabaseName("IX_AUDIT_RECORDS_ACTION");
         builder.HasIndex(r => r.CorrelationId).HasDatabaseName("IX_AUDIT_RECORDS_CORRELATION");
-        // EF Core cannot declare an index on complex-property columns, so IX_AUDIT_RECORDS_ACTOR (ACTOR_ID, OCCURRED_AT_UTC)
-        // and IX_AUDIT_RECORDS_ENTITY (SERVICE, ENTITY_TYPE, ENTITY_ID, OCCURRED_AT_UTC) are created by the InitialAudit
-        // migration itself. Later migrations do not see them, so they are never dropped by a model diff.
+        // EF Core cannot declare an index on complex-property columns, so IX_AUDIT_RECORDS_ACTOR (ACTOR_ID, OCCURRED_AT_UTC,
+        // SEQ) and IX_AUDIT_RECORDS_ENTITY (SERVICE, ENTITY_TYPE, ENTITY_ID, OCCURRED_AT_UTC, SEQ) are created by the
+        // migrations themselves (InitialAudit, then AuditIndexesEndWithSeq). Model diffs do not see them, so they are
+        // never dropped by one.
         builder.Ignore(r => r.DomainEvents);
     }
 }
