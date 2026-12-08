@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Agreed plan. Phases 0 to 4 done (2026-12-08); phase 5 (audit and security events) next |
+| Status | **Paused after phase 4** (2026-12-08). Phases 0 to 4 are done and merged into `main`; phase 5 (audit) not started here. See [Where we stopped](#where-we-stopped-handover) |
 | Date | 2026-12-08 |
 | Scope | New `Platform/Identity` service, the existing `Platform/Authorization` scaffold, `Web.Bff`, `BB.Security`, frontend login and admin screens |
 
@@ -29,7 +29,7 @@ Swapping password login for SSO changes only the Identity service.
 11. [Frontend](#11-frontend)
 12. [Security requirements](#12-security-requirements)
 13. [Library choice: OpenIddict + PKCE](#13-library-choice-openiddict--pkce)
-14. [Phases and deliverables](#14-phases-and-deliverables)
+14. [Phases and deliverables](#14-phases-and-deliverables) ([Where we stopped](#where-we-stopped-handover))
 15. [Still open](#15-still-open)
 16. [Out of scope](#16-out-of-scope)
 
@@ -793,6 +793,44 @@ The Audit service is still a scaffold, so this phase includes its minimal implem
   automatically and the admin adds them to roles.
 - An audit trail of sign-ins and access changes.
 - Everything ready for SSO: phase 6 changes the Identity service and the login page only.
+
+### Where we stopped (handover)
+
+**Work on this plan was paused on 2026-12-08 after phase 4, which is complete.** Phases 0 to 4 were developed on the
+branch `feature/auth` and merged into `main`. Phase 5 (audit) was deliberately **not** started in this branch.
+
+**What is done (phases 0 to 4):**
+
+- **Phase 0, contracts and spike:** this plan confirmed; OpenIddict on Oracle 23 proven with code + PKCE, refresh
+  rotation and replay detection (findings in §13).
+- **Phase 1, Identity service:** `Identity.Api` (5061, schema `IDENTITY`) with users, password policy, lockout, forced
+  password change, sessions (`sid`), our own signed access token and reference refresh tokens, a seeded `admin`, and
+  events on `identity.users.v1` and `identity.security-events.v1`.
+- **Phase 2, real sign-in:** `Web.Bff` (5016) runs the code + PKCE flow, keeps the refresh token in an encrypted
+  `HttpOnly` cookie, and serves `/bff/auth` (login, refresh, me, logout); the React login page, refresh before expiry,
+  forced password change and the "no access yet" page.
+- **Phase 3, authorization:** `AuthZ.Api` (5063, schema `AUTHZ`) with the permission catalog from service manifests,
+  roles, role assignments and per-user effective permission snapshots on Kafka; `Platform.Authorization.Client` and
+  `RequirePermission` protect every Sales and Inventory endpoint (fail closed); the UI shows only what the user may do.
+- **Phase 4, admin console:** the **Administration** section in the React app: overview, users (create, edit, disable,
+  reset password), sessions (end a session), roles with their permissions, user roles, effective user permissions and
+  the permission catalog.
+- **Architecture diagram:** [auth-architecture.svg](auth-architecture.svg) shows the system as built.
+- Build with 0 warnings and all backend and frontend tests green at the time of the merge.
+
+**What the next person should do:**
+
+1. **Phase 5, audit.** First check whether auditing already exists: it may have been built later on another feature
+   branch, outside this plan. Look at `main` and the open branches for an `Audit.Api` that consumes
+   `identity.security-events.v1` and access-change events, and for the `audit/audit-log` screen. If it exists, check it
+   against the phase 5 deliverables above (failed sign-in, lockout and role assignment visible with who and when) and
+   only fill the gaps. If it does not, build phase 5 as described above.
+2. **Phase 6, corporate SSO,** once the SSO details in §15 item 1 are known.
+3. **Before the first deployment:** key rollover (§15 item 3); several `Web.Bff` instances need sticky sessions or a
+   shared store and a shared Data Protection key ring (phase 2 notes).
+4. **Smaller follow-ups:** keep the access token in memory only instead of `localStorage` (§11); Identity has no way to
+   republish `identity.users.v1` after a Kafka wipe (phase 3 notes); the chosen language is not kept across a full page
+   reload, and the Customers table keeps an empty "Actions" column for a read-only user (phase 4 notes).
 
 ---
 
