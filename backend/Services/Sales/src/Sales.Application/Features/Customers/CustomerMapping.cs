@@ -1,9 +1,23 @@
 using Sales.Domain.Customers;
+using Sales.Domain.Warehouses;
 
 namespace Sales.Application.Features.Customers;
 
-internal static class CustomerMapping
+/// <summary>Customer → <see cref="CustomerDto"/>; also used by the read store in Infrastructure.</summary>
+public static class CustomerMapping
 {
-    public static CustomerDto ToDto(this Customer customer) =>
-        new(customer.Id.Value, customer.Name, customer.Email.Value, customer.Phone, customer.CreatedAtUtc, customer.UpdatedAtUtc);
+    /// <param name="defaultWarehouse">The customer's default warehouse, already loaded (null when none is set).</param>
+    public static CustomerDto ToDto(this Customer customer, Warehouse? defaultWarehouse) =>
+        new(
+            customer.Id.Value,
+            customer.Name,
+            customer.Email.Value,
+            customer.Phone,
+            customer.DefaultWarehouseId?.Value,
+            defaultWarehouse is null ? null : DisplayName(defaultWarehouse.Code, defaultWarehouse.Name),
+            defaultWarehouse?.IsActive,
+            customer.CreatedAtUtc,
+            customer.UpdatedAtUtc);
+
+    public static string DisplayName(string code, string name) => $"{code} - {name}";
 }

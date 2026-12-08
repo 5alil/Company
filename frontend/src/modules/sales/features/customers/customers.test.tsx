@@ -1,30 +1,43 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import type { CustomerDto, CustomerRequest } from '@shared/api/generated/sales/model';
+import type { CustomerDto, CustomerRequest, WarehouseDto } from '@shared/api/generated/sales/model';
 import { env } from '@shared/config/env';
 import { renderWithProviders } from '@test/render';
 import { server } from '@test/setup';
 import { CustomersPage } from '.';
 
 const url = `${env.apiBaseUrl}/sales/customers`;
+const warehousesUrl = `${env.apiBaseUrl}/sales/warehouses`;
 const manage = ['Sales.Customers.View', 'Sales.Customers.Manage'];
 
-/** In-memory backend for the customers endpoints, scoped to these tests (dev mode uses the real API). */
-function mockCustomersApi(initial: CustomerDto[] = []) {
+const cairo: WarehouseDto = { id: 'wh-1', code: 'WH-CAI-01', name: 'Cairo Main', location: 'Nasr City', syncedAtUtc: '2026-12-08T05:00:00Z' };
+const alex: WarehouseDto = { id: 'wh-2', code: 'WH-ALX-01', name: 'Alexandria Port', location: 'Alexandria', syncedAtUtc: '2026-12-08T05:00:00Z' };
+
+/** In-memory backend for the customers endpoints (+ Sales' warehouse copy), scoped to these tests (dev mode uses the real API). */
+function mockCustomersApi(initial: CustomerDto[] = [], warehouses: WarehouseDto[] = [cairo, alex]) {
   let customers = [...initial];
-  const toDto = (id: string, body: CustomerRequest): CustomerDto => ({
-    id,
-    ...body,
-    email: body.email.toLowerCase(),
-    createdAtUtc: '2026-12-07T10:00:00Z',
-    updatedAtUtc: null,
-  });
+  const requests: CustomerRequest[] = [];
+  const toDto = (id: string, body: CustomerRequest): CustomerDto => {
+    const warehouse = warehouses.find((w) => w.id === body.defaultWarehouseId);
+    return {
+      id,
+      ...body,
+      email: body.email.toLowerCase(),
+      defaultWarehouseId: warehouse?.id ?? null,
+      defaultWarehouseName: warehouse ? `${warehouse.code} - ${warehouse.name}` : null,
+      defaultWarehouseActive: warehouse ? true : null,
+      createdAtUtc: '2026-12-07T10:00:00Z',
+      updatedAtUtc: null,
+    };
+  };
 
   server.use(
+    http.get(warehousesUrl, () => HttpResponse.json(warehouses)),
     http.get(url, () => HttpResponse.json({ items: customers, totalCount: customers.length, page: 1, pageSize: 10 })),
     http.post(url, async ({ request }) => {
       const body = (await request.json()) as CustomerRequest;
+      requests.push(body);
       if (customers.some((c) => c.email === body.email.toLowerCase())) {
         return HttpResponse.json({ title: 'Conflict', status: 409, errors: { Email: ['taken'] } }, { status: 409 });
       }
@@ -33,7 +46,9 @@ function mockCustomersApi(initial: CustomerDto[] = []) {
       return HttpResponse.json(created, { status: 201 });
     }),
     http.put(`${url}/:id`, async ({ params, request }) => {
-      const updated = toDto(String(params.id), (await request.json()) as CustomerRequest);
+      const body = (await request.json()) as CustomerRequest;
+      requests.push(body);
+      const updated = toDto(String(params.id), body);
       customers = customers.map((c) => (c.id === params.id ? updated : c));
       return HttpResponse.json(updated);
     }),
@@ -42,6 +57,7 @@ function mockCustomersApi(initial: CustomerDto[] = []) {
       return new HttpResponse(null, { status: 204 });
     }),
   );
+  return { requests };
 }
 
 const ahmed: CustomerDto = {
@@ -49,6 +65,9 @@ const ahmed: CustomerDto = {
   name: 'Ahmed Ali',
   email: 'ahmed@example.com',
   phone: '+20 100 123 4567',
+  defaultWarehouseId: null,
+  defaultWarehouseName: null,
+  defaultWarehouseActive: null,
   createdAtUtc: '2026-12-07T10:00:00Z',
   updatedAtUtc: null,
 };
@@ -85,6 +104,50 @@ describe('customers', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
     expect(await screen.findByText('Sara Hassan')).toBeInTheDocument();
+  });
+
+  it('offers the warehouses copied from Inventory and saves the chosen one', async () => {
+    const { requests } = mockCustomersApi();
+    const user = userEvent.setup();
+    renderWithProviders(<CustomersPage />, { permissions: manage });
+
+    await user.click(await screen.findByRole('button', { name: 'New customer' }));
+    const select = await screen.findByLabelText('Default warehouse');
+    expect(within(select).getByRole('option', { name: 'WH-CAI-01 - Cairo Main (Nasr City)' })).toBeInTheDocument();
+    expect(within(select).getByRole('option', { name: 'WH-ALX-01 - Alexandria Port (Alexandria)' })).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(/Name/), 'Sara Hassan');
+    await user.type(screen.getByLabelText(/Email/), 'sara@example.com');
+    await user.type(screen.getByLabelText(/Phone/), '01012345678');
+    await user.selectOptions(select, 'wh-2');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    const row = (await screen.findByText('Sara Hassan')).closest('tr')!;
+    expect(within(row).getByText('WH-ALX-01 - Alexandria Port')).toBeInTheDocument();
+    expect(requests.at(-1)?.defaultWarehouseId).toBe('wh-2');
+  });
+
+  it('sends no warehouse when none is picked, and flags one deleted in Inventory', async () => {
+    const deletedOne: CustomerDto = {
+      ...ahmed,
+      defaultWarehouseId: 'wh-old',
+      defaultWarehouseName: 'WH-OLD-01 - Old Depot',
+      defaultWarehouseActive: false,
+    };
+    const { requests } = mockCustomersApi([deletedOne]);
+    const user = userEvent.setup();
+    renderWithProviders(<CustomersPage />, { permissions: manage });
+
+    const row = (await screen.findByText('Ahmed Ali')).closest('tr')!;
+    expect(within(row).getByText('deleted in Inventory')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Edit Ahmed Ali' }));
+    const select = await screen.findByLabelText('Default warehouse');
+    expect(select).toHaveValue('wh-old');
+    await user.selectOptions(select, '');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(requests.at(-1)?.defaultWarehouseId).toBeNull());
   });
 
   it('shows the server conflict on the email field', async () => {

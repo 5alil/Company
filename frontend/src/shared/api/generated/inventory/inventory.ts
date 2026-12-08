@@ -29,6 +29,7 @@ import type {
   ListWarehousesParams,
   PagedResultOfWarehouseDto,
   ProblemDetails,
+  RepublishWarehousesResponse,
   WarehouseDto,
   WarehouseRequest
 } from './model';
@@ -518,4 +519,80 @@ export const useDeleteWarehouse = <TError = ProblemDetails,
         TContext
       > => {
       return useMutation(getDeleteWarehouseMutationOptions(options), queryClient);
+    }
+
+export const getRepublishWarehousesUrl = () => {
+
+
+
+
+  return `/inventory/warehouses/republish`
+}
+
+/**
+ * Queues a `WarehouseUpdated` event for each warehouse on topic `inventory.warehouses.v1`, so consumers (e.g. Sales) can rebuild their copy. Returns how many events were queued.
+ * @summary Republish every warehouse to Kafka
+ */
+export const republishWarehouses = async ( options?: Parameters<typeof httpRequest>[1]): Promise<RepublishWarehousesResponse> => {
+
+  return httpRequest<RepublishWarehousesResponse>(getRepublishWarehousesUrl(),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getRepublishWarehousesMutationKey = () => ['republishWarehouses'] as const;
+
+export const getRepublishWarehousesMutationOptions = <TError = unknown,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof republishWarehouses>>, TError,void, TContext>, request?: SecondParameter<typeof httpRequest>}
+): UseMutationOptions<Awaited<ReturnType<typeof republishWarehouses>>, TError,void, TContext> => {
+
+const mutationKey = getRepublishWarehousesMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof republishWarehouses>>, void> = () => {
+
+
+          return  republishWarehouses(requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type RepublishWarehousesMutationResult = NonNullable<Awaited<ReturnType<typeof republishWarehouses>>>
+
+    export type RepublishWarehousesMutationError = unknown
+
+
+    /**
+ * Queues a `WarehouseUpdated` event for each warehouse on topic `inventory.warehouses.v1`, so consumers (e.g. Sales) can rebuild their copy. Returns how many events were queued.
+ * @summary Republish every warehouse to Kafka
+ */
+export const useRepublishWarehouses = <TError = unknown,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof republishWarehouses>>, TError,void, TContext>, request?: SecondParameter<typeof httpRequest>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof republishWarehouses>>,
+        TError,
+        void,
+        TContext
+      > => {
+      return useMutation(getRepublishWarehousesMutationOptions(options), queryClient);
     }

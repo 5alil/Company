@@ -1,11 +1,12 @@
+using BB.Application.Messaging;
 using BB.Domain;
 using Inventory.Application.Abstractions;
 using Inventory.Domain.Warehouses;
 
 namespace Inventory.Application.Features.Warehouses.Commands.DeleteWarehouse;
 
-/// <summary>Handles <see cref="DeleteWarehouseCommand"/>.</summary>
-public sealed class DeleteWarehouseCommandHandler(IWarehouseRepository warehouses, IUnitOfWork unitOfWork)
+/// <summary>Handles <see cref="DeleteWarehouseCommand"/>. The removal and its <c>WarehouseDeleted</c> outbox row are committed together.</summary>
+public sealed class DeleteWarehouseCommandHandler(IWarehouseRepository warehouses, IOutbox outbox, IUnitOfWork unitOfWork, IClock clock)
 {
     public async Task<Result> Handle(DeleteWarehouseCommand command, CancellationToken cancellationToken)
     {
@@ -17,6 +18,7 @@ public sealed class DeleteWarehouseCommandHandler(IWarehouseRepository warehouse
         }
 
         warehouses.Remove(warehouse);
+        outbox.EnqueueDeleted(warehouse, clock.UtcNow);
         await unitOfWork.SaveChangesAsync(cancellationToken);
         return Result.Success();
     }

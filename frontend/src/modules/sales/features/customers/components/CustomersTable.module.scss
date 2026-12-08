@@ -1,3 +1,14 @@
+.warehouse {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  align-items: center;
+}
+
+.none {
+  color: var(--color-text-muted);
+}
+
 .actions {
   display: inline-flex;
   gap: var(--space-1);

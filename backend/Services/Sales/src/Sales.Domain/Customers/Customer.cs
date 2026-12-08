@@ -1,18 +1,20 @@
 using System.Text.RegularExpressions;
 using BB.Domain;
 using Sales.Domain.Shared.ValueObjects;
+using Sales.Domain.Warehouses;
 
 namespace Sales.Domain.Customers;
 
 /// <summary>Aggregate Root of the Customers aggregate. Orders reference a customer by <see cref="CustomerId"/>.</summary>
 public sealed partial class Customer : AggregateRoot<CustomerId>
 {
-    private Customer(CustomerId id, string name, Email email, string phone, DateTime createdAtUtc)
+    private Customer(CustomerId id, string name, Email email, string phone, WarehouseId? defaultWarehouseId, DateTime createdAtUtc)
         : base(id)
     {
         Name = name;
         Email = email;
         Phone = phone;
+        DefaultWarehouseId = defaultWarehouseId;
         CreatedAtUtc = createdAtUtc;
     }
 
@@ -22,11 +24,15 @@ public sealed partial class Customer : AggregateRoot<CustomerId>
 
     public string Phone { get; private set; }
 
+    /// <summary>Warehouse this customer's orders ship from by default (optional). One of Sales' warehouse copies.</summary>
+    public WarehouseId? DefaultWarehouseId { get; private set; }
+
     public DateTime CreatedAtUtc { get; private init; }
 
     public DateTime? UpdatedAtUtc { get; private set; }
 
-    public static Result<Customer> Create(string? name, string? email, string? phone, DateTime nowUtc)
+    /// <param name="defaultWarehouseId">Must be an active warehouse; the use case checks that (it needs the repository).</param>
+    public static Result<Customer> Create(string? name, string? email, string? phone, WarehouseId? defaultWarehouseId, DateTime nowUtc)
     {
         var validated = Validate(name, email, phone);
         if (validated.IsFailure)
@@ -35,10 +41,10 @@ public sealed partial class Customer : AggregateRoot<CustomerId>
         }
 
         var (validName, validEmail, validPhone) = validated.Value;
-        return new Customer(CustomerId.New(), validName, validEmail, validPhone, nowUtc);
+        return new Customer(CustomerId.New(), validName, validEmail, validPhone, defaultWarehouseId, nowUtc);
     }
 
-    public Result Update(string? name, string? email, string? phone, DateTime nowUtc)
+    public Result Update(string? name, string? email, string? phone, WarehouseId? defaultWarehouseId, DateTime nowUtc)
     {
         var validated = Validate(name, email, phone);
         if (validated.IsFailure)
@@ -47,6 +53,7 @@ public sealed partial class Customer : AggregateRoot<CustomerId>
         }
 
         (Name, Email, Phone) = validated.Value;
+        DefaultWarehouseId = defaultWarehouseId;
         UpdatedAtUtc = nowUtc;
         return Result.Success();
     }

@@ -11,5 +11,6 @@ export * from './httpValidationProblemDetailsErrors';
 export * from './listWarehousesParams';
 export * from './pagedResultOfWarehouseDto';
 export * from './problemDetails';
+export * from './republishWarehousesResponse';
 export * from './warehouseDto';
 export * from './warehouseRequest';

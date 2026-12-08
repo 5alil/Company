@@ -1,4 +1,4 @@
-﻿import { defineConfig } from 'orval';
+import { defineConfig } from 'orval';
 
 /**
  * One entry per backend service. Output goes to src/shared/api/generated/<service>/ and is never edited by hand.
@@ -25,9 +25,12 @@ const service = (name: string, target: string) => ({
   },
 });
 
+// Web.Bff address, same variable as the Vite dev proxy (vite.config.ts). Default: the usual local gateway.
+const bffUrl = process.env.BFF_URL ?? 'http://localhost:5016';
+
 export default defineConfig({
-  sales: service('sales', 'http://localhost:5016/api/sales/openapi/v1.json'),
-  inventory: service('inventory', 'http://localhost:5016/api/inventory/openapi/v1.json'),
+  sales: service('sales', `${bffUrl}/api/sales/openapi/v1.json`),
+  inventory: service('inventory', `${bffUrl}/api/inventory/openapi/v1.json`),
   // workflow: service('workflow', 'http://localhost:5016/api/workflow/openapi/v1.json'),
   // authz: service('authz', 'http://localhost:5016/api/authz/openapi/v1.json'),
   // audit: service('audit', 'http://localhost:5016/api/audit/openapi/v1.json'),

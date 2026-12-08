@@ -4,6 +4,8 @@ using Sales.Application.Features.Customers.Commands.DeleteCustomer;
 using Sales.Application.Features.Customers.Commands.UpdateCustomer;
 using Sales.Application.Features.Customers.Queries.GetCustomerById;
 using Sales.Application.Features.Customers.Queries.ListCustomers;
+using Sales.Application.Features.Warehouses.Queries.ListWarehouses;
+using Sales.Application.IntegrationEventHandlers.Inventory;
 
 namespace Sales.Application;
 
@@ -17,6 +19,10 @@ public static class DependencyInjection
         services.AddScoped<CreateCustomerCommandHandler>();
         services.AddScoped<UpdateCustomerCommandHandler>();
         services.AddScoped<DeleteCustomerCommandHandler>();
+        services.AddScoped<ListWarehousesQueryHandler>();
+
+        // Integration events from other services (called by the Kafka consumers in Infrastructure).
+        services.AddScoped<WarehouseEventsHandler>();
         return services;
     }
 }

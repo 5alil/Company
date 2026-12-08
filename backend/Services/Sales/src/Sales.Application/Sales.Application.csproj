@@ -11,6 +11,8 @@
   <ItemGroup>
     <ProjectReference Include="..\Sales.Domain\Sales.Domain.csproj" />
     <ProjectReference Include="..\Sales.Contracts\Sales.Contracts.csproj" />
+    <!-- Allowed cross-service reference: Inventory's published contracts (Kafka topic + integration events). -->
+    <ProjectReference Include="..\..\..\Inventory\src\Inventory.Contracts\Inventory.Contracts.csproj" />
     <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Application\BB.Application.csproj" />
   </ItemGroup>
 

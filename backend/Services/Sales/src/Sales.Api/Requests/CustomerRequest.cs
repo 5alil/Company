@@ -7,4 +7,6 @@ namespace Sales.Api.Requests;
 public sealed record CustomerRequest(
     [property: Description("Full name, 1-200 characters.")] string Name,
     [property: Description("Email address; stored lower-case, unique across customers.")] string Email,
-    [property: Description("Phone: digits, spaces, '+', '-' and parentheses, 5-30 characters.")] string Phone);
+    [property: Description("Phone: digits, spaces, '+', '-' and parentheses, 5-30 characters.")] string Phone,
+    [property: Description("Optional default warehouse: an id from GET /warehouses (Sales' copy of Inventory's warehouses).")]
+    Guid? DefaultWarehouseId = null);

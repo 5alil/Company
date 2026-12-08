@@ -1,7 +1,9 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Sales.Domain.Customers;
 using Sales.Domain.Shared.ValueObjects;
+using Sales.Domain.Warehouses;
 
 namespace Sales.Infrastructure.Persistence.Configurations;
 
@@ -24,6 +26,12 @@ internal sealed class CustomerConfiguration : IEntityTypeConfiguration<Customer>
             email.Property(e => e.Value).HasColumnName("EMAIL").HasMaxLength(Email.MaxLength).IsRequired());
 
         builder.Property(c => c.Phone).HasColumnName("PHONE").HasMaxLength(CustomerErrors.PhoneMaxLength).IsRequired();
+
+        builder.Property(c => c.DefaultWarehouseId).HasColumnName("DEFAULT_WAREHOUSE_ID")
+            .HasConversion(new ValueConverter<WarehouseId, Guid>(id => id.Value, value => new WarehouseId(value)));
+        builder.HasOne<Warehouse>().WithMany().HasForeignKey(c => c.DefaultWarehouseId)
+            .HasConstraintName("FK_CUSTOMERS_DEFAULT_WAREHOUSE").OnDelete(DeleteBehavior.Restrict);
+
         // Oracle TIMESTAMP has no time zone: values are stored as UTC and marked as UTC when read back.
         builder.Property(c => c.CreatedAtUtc).HasColumnName("CREATED_AT_UTC")
             .HasConversion(v => v, v => DateTime.SpecifyKind(v, DateTimeKind.Utc));

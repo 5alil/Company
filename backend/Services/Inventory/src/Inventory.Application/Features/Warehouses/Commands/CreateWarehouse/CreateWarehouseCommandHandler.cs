@@ -1,11 +1,15 @@
+using BB.Application.Messaging;
 using BB.Domain;
 using Inventory.Application.Abstractions;
 using Inventory.Domain.Warehouses;
 
 namespace Inventory.Application.Features.Warehouses.Commands.CreateWarehouse;
 
-/// <summary>Handles <see cref="CreateWarehouseCommand"/>: validates through the aggregate, checks code uniqueness, saves.</summary>
-public sealed class CreateWarehouseCommandHandler(IWarehouseRepository warehouses, IUnitOfWork unitOfWork, IClock clock)
+/// <summary>
+/// Handles <see cref="CreateWarehouseCommand"/>: validates through the aggregate, checks code uniqueness, saves.
+/// The warehouse and its <c>WarehouseCreated</c> outbox row are committed together.
+/// </summary>
+public sealed class CreateWarehouseCommandHandler(IWarehouseRepository warehouses, IOutbox outbox, IUnitOfWork unitOfWork, IClock clock)
 {
     public async Task<Result<WarehouseDto>> Handle(CreateWarehouseCommand command, CancellationToken cancellationToken)
     {
@@ -22,6 +26,7 @@ public sealed class CreateWarehouseCommandHandler(IWarehouseRepository warehouse
         }
 
         warehouses.Add(warehouse);
+        outbox.EnqueueCreated(warehouse, clock.UtcNow);
         await unitOfWork.SaveChangesAsync(cancellationToken);
         return warehouse.ToDto();
     }

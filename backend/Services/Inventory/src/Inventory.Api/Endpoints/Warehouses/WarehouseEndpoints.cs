@@ -4,6 +4,7 @@ using Inventory.Api.Requests;
 using Inventory.Application.Features.Warehouses;
 using Inventory.Application.Features.Warehouses.Commands.CreateWarehouse;
 using Inventory.Application.Features.Warehouses.Commands.DeleteWarehouse;
+using Inventory.Application.Features.Warehouses.Commands.RepublishWarehouses;
 using Inventory.Application.Features.Warehouses.Commands.UpdateWarehouse;
 using Inventory.Application.Features.Warehouses.Queries.GetWarehouseById;
 using Inventory.Application.Features.Warehouses.Queries.ListWarehouses;
@@ -50,6 +51,12 @@ public static class WarehouseEndpoints
             .WithSummary("Delete a warehouse")
             .ProducesProblem(StatusCodes.Status404NotFound);
 
+        group.MapPost("/republish", RepublishWarehouses)
+            .WithName("RepublishWarehouses")
+            .WithSummary("Republish every warehouse to Kafka")
+            .WithDescription("Queues a `WarehouseUpdated` event for each warehouse on topic `inventory.warehouses.v1`, "
+                + "so consumers (e.g. Sales) can rebuild their copy. Returns how many events were queued.");
+
         return app;
     }
 
@@ -81,6 +88,10 @@ public static class WarehouseEndpoints
         var result = await handler.Handle(new UpdateWarehouseCommand(id, request.Code, request.Name, request.Location), cancellationToken);
         return result.IsSuccess ? TypedResults.Ok(result.Value) : result.ToProblem();
     }
+
+    private static async Task<Ok<RepublishWarehousesResponse>> RepublishWarehouses(
+        RepublishWarehousesCommandHandler handler, CancellationToken cancellationToken) =>
+        TypedResults.Ok(new RepublishWarehousesResponse(await handler.Handle(new RepublishWarehousesCommand(), cancellationToken)));
 
     private static async Task<Results<NoContent, ProblemHttpResult>> DeleteWarehouse(
         [Description("Warehouse id.")] Guid id, DeleteWarehouseCommandHandler handler, CancellationToken cancellationToken)

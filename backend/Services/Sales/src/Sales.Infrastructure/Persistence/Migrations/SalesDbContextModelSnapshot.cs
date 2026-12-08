@@ -24,6 +24,34 @@ namespace Sales.Infrastructure.Persistence.Migrations
 
             OracleModelBuilderExtensions.UseIdentityColumns(modelBuilder);
 
+            modelBuilder.Entity("BB.Messaging.Inbox.InboxMessage", b =>
+                {
+                    b.Property<Guid>("MessageId")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("MESSAGE_ID");
+
+                    b.Property<string>("EventType")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("NVARCHAR2(200)")
+                        .HasColumnName("EVENT_TYPE");
+
+                    b.Property<DateTime>("HandledAtUtc")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("HANDLED_AT_UTC");
+
+                    b.Property<string>("Topic")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("NVARCHAR2(200)")
+                        .HasColumnName("TOPIC");
+
+                    b.HasKey("MessageId")
+                        .HasName("PK_INBOX_MESSAGES");
+
+                    b.ToTable("INBOX_MESSAGES", "SALES");
+                });
+
             modelBuilder.Entity("Sales.Domain.Customers.Customer", b =>
                 {
                     b.Property<Guid>("Id")
@@ -33,6 +61,10 @@ namespace Sales.Infrastructure.Persistence.Migrations
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("TIMESTAMP(7)")
                         .HasColumnName("CREATED_AT_UTC");
+
+                    b.Property<Guid?>("DefaultWarehouseId")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("DEFAULT_WAREHOUSE_ID");
 
                     b.Property<string>("Name")
                         .IsRequired()
@@ -64,7 +96,60 @@ namespace Sales.Infrastructure.Persistence.Migrations
                     b.HasKey("Id")
                         .HasName("PK_CUSTOMERS");
 
+                    b.HasIndex("DefaultWarehouseId");
+
                     b.ToTable("CUSTOMERS", "SALES");
+                });
+
+            modelBuilder.Entity("Sales.Domain.Warehouses.Warehouse", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("ID");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("NVARCHAR2(20)")
+                        .HasColumnName("CODE");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("BOOLEAN")
+                        .HasColumnName("IS_ACTIVE");
+
+                    b.Property<DateTime>("LastEventAtUtc")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("LAST_EVENT_AT_UTC");
+
+                    b.Property<string>("Location")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("NVARCHAR2(200)")
+                        .HasColumnName("LOCATION");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("NVARCHAR2(200)")
+                        .HasColumnName("NAME");
+
+                    b.Property<DateTime>("SyncedAtUtc")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("SYNCED_AT_UTC");
+
+                    b.HasKey("Id")
+                        .HasName("PK_WAREHOUSES");
+
+                    b.ToTable("WAREHOUSES", "SALES");
+                });
+
+            modelBuilder.Entity("Sales.Domain.Customers.Customer", b =>
+                {
+                    b.HasOne("Sales.Domain.Warehouses.Warehouse", null)
+                        .WithMany()
+                        .HasForeignKey("DefaultWarehouseId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_CUSTOMERS_DEFAULT_WAREHOUSE");
                 });
 #pragma warning restore 612, 618
         }

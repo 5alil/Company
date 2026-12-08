@@ -1,5 +1,12 @@
+@use '@shared/styles' as *;
+
 .form {
   display: grid;
   gap: var(--space-4);
   min-inline-size: min(28rem, 80vw);
+}
+
+.loading {
+  margin: 0;
+  color: var(--color-text-muted);
 }

@@ -1,5 +1,6 @@
 using Inventory.Application.Features.Warehouses.Commands.CreateWarehouse;
 using Inventory.Application.Features.Warehouses.Commands.DeleteWarehouse;
+using Inventory.Application.Features.Warehouses.Commands.RepublishWarehouses;
 using Inventory.Application.Features.Warehouses.Commands.UpdateWarehouse;
 using Inventory.Application.Features.Warehouses.Queries.GetWarehouseById;
 using Inventory.Application.Features.Warehouses.Queries.ListWarehouses;
@@ -17,6 +18,7 @@ public static class DependencyInjection
         services.AddScoped<CreateWarehouseCommandHandler>();
         services.AddScoped<UpdateWarehouseCommandHandler>();
         services.AddScoped<DeleteWarehouseCommandHandler>();
+        services.AddScoped<RepublishWarehousesCommandHandler>();
         return services;
     }
 }

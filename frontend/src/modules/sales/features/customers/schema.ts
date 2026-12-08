@@ -15,8 +15,10 @@ export const customerFormSchema = z.object({
     .min(1, 'customers.validation.phoneRequired')
     .max(30, 'customers.validation.phoneInvalid')
     .regex(/^\+?[0-9 ()-]{5,}$/, 'customers.validation.phoneInvalid'),
+  /** Warehouse id from the drop-down; '' = no default warehouse. */
+  defaultWarehouseId: z.string(),
 });
 
 export type CustomerFormValues = z.infer<typeof customerFormSchema>;
 
-export const emptyCustomerForm: CustomerFormValues = { name: '', email: '', phone: '' };
+export const emptyCustomerForm: CustomerFormValues = { name: '', email: '', phone: '', defaultWarehouseId: '' };

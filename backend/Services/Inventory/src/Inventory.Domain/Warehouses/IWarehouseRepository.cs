@@ -7,6 +7,8 @@ public interface IWarehouseRepository
 
     Task<bool> CodeExistsAsync(string code, WarehouseId? excludeId, CancellationToken cancellationToken);
 
+    Task<IReadOnlyList<Warehouse>> ListAllAsync(CancellationToken cancellationToken);
+
     void Add(Warehouse warehouse);
 
     void Remove(Warehouse warehouse);

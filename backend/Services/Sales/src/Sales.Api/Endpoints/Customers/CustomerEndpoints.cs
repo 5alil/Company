@@ -33,6 +33,7 @@ public static class CustomerEndpoints
             .WithName("CreateCustomer")
             .WithSummary("Create a customer")
             .WithDescription("Name, email and phone are required. The email is stored lower-case and must be unique. "
+                + "`defaultWarehouseId` is optional and must be an active warehouse from GET /warehouses. "
                 + "400: invalid fields (`errors` is keyed by field). 409: the email is already used.")
             .ProducesValidationProblem(StatusCodes.Status400BadRequest)
             .ProducesValidationProblem(StatusCodes.Status409Conflict);
@@ -71,14 +72,14 @@ public static class CustomerEndpoints
     private static async Task<Results<Created<CustomerDto>, ProblemHttpResult>> CreateCustomer(
         CustomerRequest request, CreateCustomerCommandHandler handler, CancellationToken cancellationToken)
     {
-        var result = await handler.Handle(new CreateCustomerCommand(request.Name, request.Email, request.Phone), cancellationToken);
+        var result = await handler.Handle(new CreateCustomerCommand(request.Name, request.Email, request.Phone, request.DefaultWarehouseId), cancellationToken);
         return result.IsSuccess ? TypedResults.Created($"/customers/{result.Value.Id}", result.Value) : result.ToProblem();
     }
 
     private static async Task<Results<Ok<CustomerDto>, ProblemHttpResult>> UpdateCustomer(
         [Description("Customer id.")] Guid id, CustomerRequest request, UpdateCustomerCommandHandler handler, CancellationToken cancellationToken)
     {
-        var result = await handler.Handle(new UpdateCustomerCommand(id, request.Name, request.Email, request.Phone), cancellationToken);
+        var result = await handler.Handle(new UpdateCustomerCommand(id, request.Name, request.Email, request.Phone, request.DefaultWarehouseId), cancellationToken);
         return result.IsSuccess ? TypedResults.Ok(result.Value) : result.ToProblem();
     }
 

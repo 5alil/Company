@@ -10,6 +10,12 @@ It includes two working end-to-end examples that go from a React screen all the 
 
 Both have full CRUD: list with search and paging, create, update and delete. Use them as the reference pattern when you build new features.
 
+A third example shows **asynchronous messaging between services with Kafka**:
+
+- **Inventory → Kafka → Sales**: every warehouse change in Inventory is published as an event; Sales keeps its own copy
+  of the warehouses and offers it as the **Default warehouse** drop-down in the customer form. Add a warehouse in
+  Inventory and it appears in Sales within about a second, without Sales ever calling Inventory.
+
 ---
 
 ## Contents
@@ -21,6 +27,7 @@ Both have full CRUD: list with search and paging, create, update and delete. Use
 - [Backend design](#backend-design)
 - [Frontend design](#frontend-design)
 - [How a request flows](#how-a-request-flows)
+- [Messaging between services (Kafka)](#messaging-between-services-kafka)
 - [Getting started](#getting-started)
 - [API documentation (Swagger)](#api-documentation-swagger)
 - [Tests and quality checks](#tests-and-quality-checks)
@@ -48,9 +55,15 @@ flowchart LR
         MORE["Payments, Authorization,<br/>Audit ... (scaffolded)"]
     end
 
+    subgraph Kafka["Kafka (Docker, KRaft)"]
+        BROKER{{"Kafka broker<br/>:9092"}}
+        TOPIC[["topic<br/>inventory.warehouses.v1<br/>(3 partitions)"]]
+        KUI["Kafka UI<br/>:8080"]
+    end
+
     subgraph Oracle["Oracle Free 23 (Docker, :1521)"]
-        S[("SALES schema")]
-        I[("INVENTORY schema")]
+        S[("SALES schema<br/>CUSTOMERS, WAREHOUSES (copy),<br/>INBOX_MESSAGES")]
+        I[("INVENTORY schema<br/>WAREHOUSES,<br/>OUTBOX_MESSAGES")]
     end
 
     UI -- "/api/*" --> BFF
@@ -59,7 +72,14 @@ flowchart LR
     BFF -. future routes .-> MORE
     SALES --> S
     INV --> I
+    INV == "publish WarehouseCreated /<br/>Updated / Deleted (outbox)" ==> TOPIC
+    TOPIC == "consume (group sales-service)" ==> SALES
+    BROKER --- TOPIC
+    KUI -. browse topics, messages, lag .-> BROKER
 ```
+
+Synchronous calls (solid arrows) go browser → gateway → service → its own schema. Services never call each other:
+they integrate **asynchronously through Kafka** (thick arrows). See [Messaging between services (Kafka)](#messaging-between-services-kafka).
 
 Key ideas:
 
@@ -69,6 +89,11 @@ Key ideas:
 - **Database per service.**
   - Each service connects with its own Oracle user/schema (`SALES`, `INVENTORY`).
   - A service cannot read another service's tables.
+- **Services talk through events, not calls.**
+  - A service that owns data publishes integration events to Kafka; a service that needs that data keeps its own
+    copy, updated by a consumer. Example: Inventory publishes warehouse events, Sales keeps `SALES.WAREHOUSES`.
+  - Topic names and event records live in the publisher's `*.Contracts`, which the consumer is allowed to reference.
+  - Transactional **outbox** (publisher) and **inbox** (consumer) make it reliable: no lost events, no double processing.
 - **Single entry point.**
   - The browser talks only to `Web.Bff`, a YARP gateway.
   - The gateway routes `/api/<service>/*` to the right service and strips the prefix.
@@ -89,6 +114,8 @@ Key ideas:
 | Persistence | EF Core 10 + Oracle.EntityFrameworkCore, EF migrations |
 | Database | Oracle Database Free 23 in Docker (`gvenzl/oracle-free`) |
 | Gateway / BFF | YARP reverse proxy (`Web.Bff`) |
+| Messaging | Apache Kafka 4.1 in Docker (KRaft, no ZooKeeper), Confluent.Kafka client, outbox + inbox in `BB.Messaging` |
+| Kafka tooling | Kafka UI (`ghcr.io/kafbat/kafka-ui`) to browse topics, messages and consumer lag |
 | API docs | Microsoft.AspNetCore.OpenApi + Swagger UI |
 | Errors | RFC 7807 Problem Details (`400` / `404` / `409` with per-field errors) |
 | Frontend | React 19, TypeScript, Vite |
@@ -108,7 +135,9 @@ Company/
 │   ├── BuildingBlocks/          shared technical libraries (BB.*); never reference a service
 │   │   ├── BB.Domain            Entity, AggregateRoot, ValueObject, Result, Error, domain events
 │   │   ├── BB.Web               Result → ProblemDetails, OpenAPI + Swagger setup
-│   │   └── BB.Application, BB.Infrastructure, BB.Messaging, BB.Security, BB.Observability
+│   │   ├── BB.Messaging         Kafka: producer, outbox (table + publisher), inbox consumer base
+│   │   ├── BB.Application       ports shared by use cases (IOutbox)
+│   │   └── BB.Infrastructure, BB.Security, BB.Observability
 │   │                            (empty projects reserved for shared code)
 │   ├── Services/                business services
 │   │   ├── Sales/               src/ (Domain, Application, Infrastructure, Api, Contracts), tests/, docs/, deploy/
@@ -121,6 +150,7 @@ Company/
 │   ├── BFF/Web.Bff/             API gateway (YARP)
 │   ├── Tests/                   solution-wide architecture tests
 │   ├── *.slnf                   one solution filter per service
+│   ├── docker-compose.kafka.yml Kafka broker + topic creation + Kafka UI
 │   ├── Directory.Build.props    shared build settings
 │   └── Directory.Packages.props central NuGet versions
 ├── frontend/                    React application
@@ -139,12 +169,26 @@ Company/
 | Service | Port (dev) | Gateway route | Database schema | Status |
 |---|---|---|---|---|
 | `Web.Bff` (gateway) | 5016 | — | — | Running: routes Sales and Inventory, combined Swagger page |
-| `Sales.Api` | 5087 | `/api/sales/*` | `SALES` | Working: Customers CRUD |
-| `Inventory.Api` | 5071 | `/api/inventory/*` | `INVENTORY` | Working: Warehouses CRUD |
+| `Sales.Api` | 5087 | `/api/sales/*` | `SALES` | Working: Customers CRUD; **consumes** warehouse events from Kafka |
+| `Inventory.Api` | 5071 | `/api/inventory/*` | `INVENTORY` | Working: Warehouses CRUD; **publishes** warehouse events to Kafka |
 | `Payments.Api` | — | — | — | Scaffolded |
 | `AuthZ.Api` (Authorization) | — | — | — | Scaffolded |
 | `Audit.Api` | — | — | — | Scaffolded |
 | Files, MasterData, Notification, Scheduler, Workflow | — | — | — | Folders reserved |
+
+### Ports at a glance (local development)
+
+| Port | What | Runs as |
+|---|---|---|
+| 5173 | React app (Vite dev server) | `npm run dev` |
+| 5016 | `Web.Bff` gateway | `dotnet run` |
+| 5087 | `Sales.Api` | `dotnet run` |
+| 5071 | `Inventory.Api` | `dotnet run` |
+| 1521 | Oracle Free 23 (`FREEPDB1`) | Docker container `company-oracle` |
+| **9092** | **Kafka broker**, for the services on the host (`Kafka:BootstrapServers = localhost:9092`) | Docker container `company-kafka` |
+| 19092 | Kafka broker, for containers on the compose network (`kafka:19092`, used by Kafka UI) | same container, not published |
+| 9093 | Kafka KRaft controller (internal) | same container, not published |
+| **8080** | **Kafka UI**: http://localhost:8080 | Docker container `company-kafka-ui` |
 
 ---
 
@@ -155,9 +199,9 @@ Each service follows the same layering:
 | Layer | Responsibility | May reference |
 |---|---|---|
 | `*.Domain` | Aggregates, value objects, business rules, repository interfaces. Returns `Result`, never throws for business errors. | `BB.Domain` |
-| `*.Contracts` | Public messages / DTOs other services may use | nothing |
+| `*.Contracts` | Public messages other services may use: Kafka topic names (`Topics.cs`) and integration event records (`IntegrationEvents/`) | nothing |
 | `*.Application` | Use cases: one folder per command/query with its handler; read-store and unit-of-work ports | Domain, Contracts, `BB.Application` |
-| `*.Infrastructure` | EF Core `DbContext`, configurations, repositories, read models, migrations | Application, `BB.Infrastructure`, `BB.Messaging` |
+| `*.Infrastructure` | EF Core `DbContext`, configurations, repositories, read models, migrations, Kafka consumers (`Messaging/Consumers/`) | Application, `BB.Infrastructure`, `BB.Messaging` |
 | `*.Api` | Minimal-API endpoints, request records, permissions, `Program.cs` host | Application, Infrastructure, `BB.Web`, `BB.Security`, `BB.Observability` |
 
 How a feature is laid out, using Sales → Customers as the example:
@@ -239,6 +283,68 @@ Example: saving a new customer.
 
 ---
 
+## Messaging between services (Kafka)
+
+Example: a warehouse added in Inventory shows up in the Sales customer form.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as User
+    participant INV as Inventory.Api
+    participant IDB as INVENTORY schema
+    participant K as Kafka :9092<br/>inventory.warehouses.v1
+    participant SAL as Sales.Api
+    participant SDB as SALES schema
+
+    U->>INV: POST /warehouses (via Web.Bff)
+    INV->>IDB: one transaction: INSERT WAREHOUSES + INSERT OUTBOX_MESSAGES
+    INV-->>U: 201 Created
+    INV->>K: OutboxPublisher sends WarehouseCreated (key = warehouse id)
+    INV->>IDB: mark outbox row processed
+    K->>SAL: consumer group sales-service receives it
+    SAL->>SDB: one transaction: upsert WAREHOUSES + INSERT INBOX_MESSAGES
+    SAL->>K: store offset (committed)
+    U->>SAL: GET /warehouses (customer form opens)
+    SAL-->>U: drop-down now lists the new warehouse
+```
+
+| Topic | Producer | Events | Key | Consumer group |
+|---|---|---|---|---|
+| `inventory.warehouses.v1` (3 partitions) | `Inventory.Api` | `WarehouseCreated`, `WarehouseUpdated`, `WarehouseDeleted` | warehouse id | `sales-service` (`Sales.Api`) |
+
+How it stays reliable:
+
+- **Outbox (publisher side).** The use case writes the change and an `OUTBOX_MESSAGES` row in the same transaction.
+  A background publisher sends the row to Kafka right after the commit (and retries every 10 s if Kafka is down).
+  So an event is sent if and only if the change was saved, and Inventory keeps working while Kafka is down.
+- **Inbox (consumer side).** Kafka delivers at least once. The consumer saves its changes and the message id in
+  `INBOX_MESSAGES` in one transaction, and skips a message id it has already handled. A failing message is retried.
+- **Ordering.** The key is the warehouse id, so all events of one warehouse go to one partition and arrive in order.
+  Events older than the copy (`LAST_EVENT_AT_UTC`) are ignored.
+- **Catch-up.** If Sales is stopped, it reads what it missed when it starts again. Warehouses created before Kafka
+  was set up are sent with `POST /api/inventory/warehouses/republish`.
+- **Deletes.** A deleted warehouse is kept in Sales as inactive: it leaves the drop-down, and customers that already
+  use it show it marked "deleted in Inventory".
+
+Where the code is:
+
+| Piece | Location |
+|---|---|
+| Shared Kafka mechanics | `backend/BuildingBlocks/BB.Messaging` (`Outbox/`, `Inbox/KafkaInboxConsumer.cs`, `KafkaProducer.cs`, `KafkaOptions.cs`) |
+| Outbox port for use cases | `backend/BuildingBlocks/BB.Application/Messaging/IOutbox.cs` |
+| Contract (topic + events) | `Inventory.Contracts/Topics.cs`, `Inventory.Contracts/IntegrationEvents/` |
+| Publishing | `Inventory.Application/Features/Warehouses/Commands/*` (`outbox.Enqueue…` before `SaveChanges`) |
+| Consuming | `Sales.Infrastructure/Messaging/Consumers/InventoryWarehouseEventsConsumer.cs` → `Sales.Application/IntegrationEventHandlers/Inventory/WarehouseEventsHandler.cs` |
+| Sales' copy + API | `Sales.Domain/Warehouses`, `GET /api/sales/warehouses` |
+| UI | `frontend/src/modules/sales/features/customers` (drop-down + "Default warehouse" column) |
+| Settings | section `Kafka` in each service's `appsettings*.json`: `BootstrapServers`, `ClientId`, `ConsumerGroupId` |
+
+To watch it: the Inventory log prints `Published WarehouseCreated … [partition p @ offset o]`, the Sales log prints
+`Consumed …`, and **Kafka UI (http://localhost:8080)** shows the topic's messages and the `sales-service` group's lag.
+
+---
+
 ## Getting started
 
 ### Prerequisites
@@ -262,7 +368,19 @@ docker exec company-oracle createAppUser INVENTORY InventoryDev123 FREEPDB1
 > These passwords are throwaway local values. They match the `appsettings.Development.json` files.
 > Never reuse them in a shared or production environment. Give real environments their own credentials through configuration or a secret store.
 
-### 2. Build and run the backend
+### 2. Start Kafka and Kafka UI
+
+From the `backend/` folder:
+
+```bash
+docker compose -f docker-compose.kafka.yml up -d
+```
+
+This starts the broker on **localhost:9092**, creates the topic `inventory.warehouses.v1` (3 partitions), and opens
+**Kafka UI on http://localhost:8080**. `docker compose -f docker-compose.kafka.yml down` removes them, including
+the topic's messages (see the republish note below).
+
+### 3. Build and run the backend
 
 The commands below are run from the `backend/` folder. Run each one in its own terminal.
 
@@ -270,14 +388,17 @@ The commands below are run from the `backend/` folder. Run each one in its own t
 dotnet tool restore
 dotnet build Company.sln
 
-dotnet run --project Services/Sales/src/Sales.Api --launch-profile http          # :5087, applies migrations
-dotnet run --project Services/Inventory/src/Inventory.Api --launch-profile http  # :5071, applies migrations
+dotnet run --project Services/Sales/src/Sales.Api --launch-profile http          # :5087, applies migrations, starts the Kafka consumer
+dotnet run --project Services/Inventory/src/Inventory.Api --launch-profile http  # :5071, applies migrations, starts the outbox publisher
 dotnet run --project BFF/Web.Bff --launch-profile http                           # :5016 gateway
 ```
 
 Health checks: `http://localhost:5016/health`, `http://localhost:5087/health`, `http://localhost:5071/health`.
 
-### 3. Run the frontend
+First time only (or after `docker compose … down`): send the existing warehouses to Sales with
+`POST http://localhost:5016/api/inventory/warehouses/republish` (Swagger → Inventory → "Republish every warehouse to Kafka").
+
+### 4. Run the frontend
 
 ```bash
 cd frontend
@@ -289,6 +410,10 @@ Open:
 
 - http://localhost:5173/sales/customers
 - http://localhost:5173/inventory/warehouses
+- http://localhost:8080 (Kafka UI)
+
+Try the Kafka example: add a warehouse in **Inventory → Warehouses**, then open **Sales → Customers → New customer**:
+the new warehouse is in the **Default warehouse** drop-down.
 
 Sign-in is not implemented in the backend yet. In development, `VITE_API_MOCKING=true` (`.env.development`) makes MSW mock **only** the `/bff/auth` endpoints with a dev user. All `/api` calls go through the real gateway and services.
 
@@ -345,6 +470,14 @@ npm run build                # production build to dist/
     --startup-project Services/<Svc>/src/<Svc>.Api \
     --output-dir Persistence/Migrations
   ```
+- **New integration event (Kafka):**
+  - Publisher: add the topic to `<Svc>.Contracts/Topics.cs` and the event record to `<Svc>.Contracts/IntegrationEvents/`,
+    call `outbox.Enqueue(...)` in the use case before `SaveChanges`, and register `AddKafkaMessaging` + `AddKafkaOutbox<TDbContext>`
+    (apply `OutboxMessageConfiguration`, add `OutboxSaveChangesInterceptor` to the DbContext).
+  - Consumer: derive from `KafkaInboxConsumer<TDbContext>` in `Infrastructure/Messaging/Consumers/`, put the logic in an
+    `Application/IntegrationEventHandlers/` handler (no `SaveChanges` there), apply `InboxMessageConfiguration`, register
+    with `AddKafkaConsumer<T>` and set `Kafka:ConsumerGroupId`.
+  - Create the topic in `docker-compose.kafka.yml` (auto-creation is off).
 - **Expose a service through the gateway:**
   - Add a route and a cluster in `backend/BFF/Web.Bff/appsettings.json`. Copy the `sales` route, including its transforms.
   - Add its Swagger endpoint in `Web.Bff/Program.cs`.
@@ -367,6 +500,7 @@ npm run build                # production build to dist/
 - **Working:**
   - Sales → Customers and Inventory → Warehouses, from React through the gateway, the services and Oracle.
   - Swagger for both services.
+  - Kafka messaging Inventory → Sales (warehouse events) with outbox/inbox, visible in the customer form's drop-down.
 - **Not wired yet:**
   - **Authentication / authorization:**
     - The services define permissions such as `Sales.Customers.View` / `Sales.Customers.Manage`, but do not enforce them yet.
@@ -375,12 +509,14 @@ npm run build                # production build to dist/
   - **Docker images and containers:**
     - The gateway's base config targets `http://sales-api:8080` / `http://inventory-api:8080`.
     - `appsettings.Development.json` points it at `localhost`.
-- **Out of scope for now:** messaging between services and production deployment.
+- **Kafka limits (dev setup):** a single broker (replication factor 1); one outbox publisher per service instance
+  is assumed (several instances would need row locking); no schema registry, events are plain JSON.
+- **Out of scope for now:** production deployment.
 
 ---
 
 ## More documentation
 
-- [`backend/README.md`](backend/README.md): backend rules, solution filters, how to run the reference examples
+- [`backend/README.md`](backend/README.md): backend rules, solution filters, how to run the reference examples, Kafka example details
 - [`frontend/README.md`](frontend/README.md): frontend scripts, decisions, open items
 - [`SCAFFOLD-REVIEW.md`](SCAFFOLD-REVIEW.md): full backend project tree and references

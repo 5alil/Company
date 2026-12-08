@@ -71,3 +71,50 @@ dotnet run --project Services/Inventory/src/Inventory.Api --launch-profile http
 - Describe endpoints with `WithSummary`/`WithDescription`/`Produces*` and `[Description]` on request records (see `CustomerEndpoints.cs`).
 
 - Auth is not wired yet: the frontend mocks only `/bff/auth` with MSW, and the API does not enforce `SalesPermissions` (TODO in `CustomerEndpoints`).
+
+## Kafka example: Inventory → Sales (warehouse events)
+
+When a warehouse is created, changed or deleted in **Inventory**, **Sales** learns about it through Kafka and keeps its
+own copy (`SALES.WAREHOUSES`). The customer form in Sales offers that copy as the **Default warehouse** drop-down, so a
+warehouse added in `/inventory/warehouses` appears in `/sales/customers` within about a second, and Sales never calls Inventory.
+
+```
+Inventory.Api ── one transaction ──► INVENTORY.WAREHOUSES + INVENTORY.OUTBOX_MESSAGES
+                                            │ OutboxPublisher (background, woken on commit)
+                                            ▼
+                  Kafka topic inventory.warehouses.v1  (3 partitions, key = warehouse id)
+                                            │ consumer group sales-service
+                                            ▼
+Sales.Api  InventoryWarehouseEventsConsumer ── one transaction ──► SALES.WAREHOUSES + SALES.INBOX_MESSAGES
+                                            ▼
+                  GET /api/sales/warehouses  →  drop-down in the customer form
+```
+
+| Piece | Where |
+|---|---|
+| Kafka + Kafka UI (Docker, KRaft, no ZooKeeper) | `docker-compose.kafka.yml` |
+| Shared mechanics: outbox, publisher, producer, inbox consumer base, options | `BuildingBlocks/BB.Messaging` (`IOutbox` port in `BB.Application/Messaging`) |
+| Published contract (topic + events) | `Inventory.Contracts/Topics.cs`, `Inventory.Contracts/IntegrationEvents/` |
+| Producer side | handlers in `Inventory.Application/Features/Warehouses/Commands/*` call `outbox.Enqueue…` before `SaveChanges` |
+| Consumer side | `Sales.Infrastructure/Messaging/Consumers/InventoryWarehouseEventsConsumer.cs` → `Sales.Application/IntegrationEventHandlers/Inventory/WarehouseEventsHandler.cs` |
+| Sales' copy | `Sales.Domain/Warehouses`, read API `Sales.Api/Endpoints/Warehouses` |
+| Frontend | `frontend/src/modules/sales/features/customers` (drop-down + "Default warehouse" column) |
+
+Guarantees: an event is sent **if and only if** the change was committed (outbox); delivery is at-least-once and the
+consumer drops redeliveries by message id (inbox); one warehouse's events stay in order (same key → same partition);
+late, older events are ignored (`LAST_EVENT_AT_UTC`). If Kafka is down, Inventory still works and the outbox catches up later;
+if Sales is down, it reads what it missed when it starts.
+
+Run it (on top of the steps above):
+
+```
+docker compose -f docker-compose.kafka.yml up -d     # broker on localhost:9092, Kafka UI on http://localhost:8080
+dotnet run --project Services/Inventory/src/Inventory.Api --launch-profile http   # migration adds OUTBOX_MESSAGES
+dotnet run --project Services/Sales/src/Sales.Api --launch-profile http           # migration adds WAREHOUSES, INBOX_MESSAGES
+```
+
+- Warehouses created before Kafka was set up (or after `docker compose down`) are not in Sales yet: call
+  `POST /api/inventory/warehouses/republish` once (Swagger) to resend every warehouse.
+- Watch it: the logs show `Published WarehouseCreated … [partition p @ offset o]` (Inventory) and `Consumed …` (Sales);
+  Kafka UI shows the topic's messages and the `sales-service` group's lag.
+- Settings: section `Kafka` in each service's appsettings (`BootstrapServers`, `ClientId`, `ConsumerGroupId` for consumers).

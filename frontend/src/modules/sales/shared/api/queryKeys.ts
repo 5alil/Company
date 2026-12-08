@@ -11,4 +11,9 @@ export const salesKeys = {
     details: () => [...salesKeys.customers.all(), 'detail'] as const,
     detail: (id: string) => [...salesKeys.customers.details(), id] as const,
   },
+  /** Sales' read-only copy of Inventory's warehouses (fed by Kafka). */
+  warehouses: {
+    all: () => [...salesKeys.all, 'warehouses'] as const,
+    list: () => [...salesKeys.warehouses.all(), 'list'] as const,
+  },
 };

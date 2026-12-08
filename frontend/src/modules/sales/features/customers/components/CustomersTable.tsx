@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { CustomerDto } from '@shared/api/generated/sales/model';
 import { Can } from '@shared/auth/permissions';
-import { Button, DataTable, type Column } from '@shared/ui';
+import { Badge, Button, DataTable, type Column } from '@shared/ui';
 import { salesPermissions } from '../../../permissions';
 import styles from './CustomersTable.module.scss';
 
@@ -22,6 +22,19 @@ export function CustomersTable({ customers, isLoading, empty, onEdit, onDelete }
     { key: 'name', header: t('customers.fields.name'), cell: (c) => c.name },
     { key: 'email', header: t('customers.fields.email'), cell: (c) => c.email },
     { key: 'phone', header: t('customers.fields.phone'), cell: (c) => <bdi dir="ltr">{c.phone}</bdi> },
+    {
+      key: 'defaultWarehouse',
+      header: t('customers.fields.defaultWarehouse'),
+      cell: (c) =>
+        c.defaultWarehouseName ? (
+          <span className={styles.warehouse}>
+            <bdi>{c.defaultWarehouseName}</bdi>
+            {c.defaultWarehouseActive === false && <Badge tone="warning">{t('customers.warehouseRemoved')}</Badge>}
+          </span>
+        ) : (
+          <span className={styles.none}>—</span>
+        ),
+    },
     {
       key: 'actions',
       header: t('customers.actionsColumn'),

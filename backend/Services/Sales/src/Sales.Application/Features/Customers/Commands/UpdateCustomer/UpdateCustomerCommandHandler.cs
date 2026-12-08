@@ -1,11 +1,13 @@
 using BB.Domain;
 using Sales.Application.Abstractions;
 using Sales.Domain.Customers;
+using Sales.Domain.Warehouses;
 
 namespace Sales.Application.Features.Customers.Commands.UpdateCustomer;
 
 /// <summary>Handles <see cref="UpdateCustomerCommand"/>.</summary>
-public sealed class UpdateCustomerCommandHandler(ICustomerRepository customers, IUnitOfWork unitOfWork, IClock clock)
+public sealed class UpdateCustomerCommandHandler(
+    ICustomerRepository customers, IWarehouseRepository warehouses, IUnitOfWork unitOfWork, IClock clock)
 {
     public async Task<Result<CustomerDto>> Handle(UpdateCustomerCommand command, CancellationToken cancellationToken)
     {
@@ -16,10 +18,12 @@ public sealed class UpdateCustomerCommandHandler(ICustomerRepository customers, 
             return CustomerErrors.NotFound(id);
         }
 
-        var updated = customer.Update(command.Name, command.Email, command.Phone, clock.UtcNow);
-        if (updated.IsFailure)
+        var warehouse = await DefaultWarehouseRule.CheckAsync(warehouses, command.DefaultWarehouseId, customer.DefaultWarehouseId, cancellationToken);
+        var warehouseId = command.DefaultWarehouseId is { } wid ? new WarehouseId(wid) : (WarehouseId?)null;
+        var updated = customer.Update(command.Name, command.Email, command.Phone, warehouseId, clock.UtcNow);
+        if (updated.IsFailure || warehouse.IsFailure)
         {
-            return Result.Failure<CustomerDto>([.. updated.Errors]);
+            return Result.Failure<CustomerDto>([.. updated.Errors, .. warehouse.Errors]);
         }
 
         if (await customers.EmailExistsAsync(customer.Email, excludeId: id, cancellationToken))
@@ -28,6 +32,6 @@ public sealed class UpdateCustomerCommandHandler(ICustomerRepository customers, 
         }
 
         await unitOfWork.SaveChangesAsync(cancellationToken);
-        return customer.ToDto();
+        return customer.ToDto(warehouse.Value);
     }
 }

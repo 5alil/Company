@@ -19,6 +19,9 @@ internal sealed class WarehouseRepository(InventoryDbContext db) : IWarehouseRep
         return query.AnyAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<Warehouse>> ListAllAsync(CancellationToken cancellationToken) =>
+        await db.Warehouses.OrderBy(w => w.Code).ToListAsync(cancellationToken);
+
     public void Add(Warehouse warehouse) => db.Warehouses.Add(warehouse);
 
     public void Remove(Warehouse warehouse) => db.Warehouses.Remove(warehouse);

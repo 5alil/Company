@@ -19,7 +19,8 @@
     "fields": {
       "name": "Name",
       "email": "Email",
-      "phone": "Phone"
+      "phone": "Phone",
+      "defaultWarehouse": "Default warehouse"
     },
     "createTitle": "New customer",
     "editTitle": "Edit customer",
@@ -34,7 +35,13 @@
       "emailInvalid": "Enter a valid email address.",
       "emailTaken": "Another customer already uses this email.",
       "phoneRequired": "Phone is required.",
-      "phoneInvalid": "Use digits, spaces, +, - and parentheses (at least 5)."
-    }
+      "phoneInvalid": "Use digits, spaces, +, - and parentheses (at least 5).",
+      "warehouseUnknown": "Pick a warehouse from the list."
+    },
+    "noWarehouse": "— No default warehouse —",
+    "warehouseHint": "Copied from Inventory through Kafka: a warehouse added there appears here within seconds.",
+    "warehousesLoading": "Loading warehouses…",
+    "warehousesLoadFailed": "Warehouses could not be loaded.",
+    "warehouseRemoved": "deleted in Inventory"
   }
 }

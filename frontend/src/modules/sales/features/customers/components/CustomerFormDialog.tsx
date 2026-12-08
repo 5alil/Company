@@ -2,7 +2,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { useEffect, useId, type ReactNode } from 'react';
 import { FormProvider, useForm } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
-import { Button, Dialog, FormField } from '@shared/ui';
+import { Button, Dialog, FormField, FormSelect, type SelectOption } from '@shared/ui';
 import { customerFormSchema, emptyCustomerForm, type CustomerFormValues } from '../schema';
 import styles from './CustomerFormDialog.module.scss';
 
@@ -11,6 +11,10 @@ export interface CustomerFormDialogProps {
   title: ReactNode;
   /** Values to start from (edit) or undefined (create). */
   initialValues?: CustomerFormValues;
+  /** Choices of the default-warehouse drop-down; undefined while they load. */
+  warehouseOptions: readonly SelectOption[] | undefined;
+  /** Text under the drop-down (where the list comes from, or why it is empty). */
+  warehouseHint: ReactNode;
   isPending: boolean;
   /** Server-side field errors (values are i18n keys or plain text), applied to the matching inputs. */
   fieldErrors?: Partial<Record<keyof CustomerFormValues, string>>;
@@ -21,7 +25,18 @@ export interface CustomerFormDialogProps {
 }
 
 /** Create/edit form in a modal. Presentational: props in, events out. No API calls. */
-export function CustomerFormDialog({ open, title, initialValues, isPending, fieldErrors, formError, onSubmit, onClose }: CustomerFormDialogProps) {
+export function CustomerFormDialog({
+  open,
+  title,
+  initialValues,
+  warehouseOptions,
+  warehouseHint,
+  isPending,
+  fieldErrors,
+  formError,
+  onSubmit,
+  onClose,
+}: CustomerFormDialogProps) {
   const { t } = useTranslation('sales');
   const formId = useId();
   const form = useForm<CustomerFormValues>({
@@ -65,6 +80,19 @@ export function CustomerFormDialog({ open, title, initialValues, isPending, fiel
           <FormField<CustomerFormValues> name="name" label={t('customers.fields.name')} required autoComplete="name" translateError={translateError} />
           <FormField<CustomerFormValues> name="email" label={t('customers.fields.email')} required type="email" dir="ltr" autoComplete="email" translateError={translateError} />
           <FormField<CustomerFormValues> name="phone" label={t('customers.fields.phone')} required type="tel" dir="ltr" autoComplete="tel" translateError={translateError} />
+          {/* Mounted once the options exist, so the select can show the customer's current warehouse. */}
+          {warehouseOptions ? (
+            <FormSelect<CustomerFormValues>
+              name="defaultWarehouseId"
+              label={t('customers.fields.defaultWarehouse')}
+              options={warehouseOptions}
+              placeholder={t('customers.noWarehouse')}
+              hint={warehouseHint}
+              translateError={translateError}
+            />
+          ) : (
+            <p className={styles.loading}>{t('customers.warehousesLoading')}</p>
+          )}
         </form>
       </FormProvider>
     </Dialog>

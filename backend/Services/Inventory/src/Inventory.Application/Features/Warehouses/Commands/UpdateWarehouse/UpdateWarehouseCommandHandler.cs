@@ -1,11 +1,12 @@
+using BB.Application.Messaging;
 using BB.Domain;
 using Inventory.Application.Abstractions;
 using Inventory.Domain.Warehouses;
 
 namespace Inventory.Application.Features.Warehouses.Commands.UpdateWarehouse;
 
-/// <summary>Handles <see cref="UpdateWarehouseCommand"/>.</summary>
-public sealed class UpdateWarehouseCommandHandler(IWarehouseRepository warehouses, IUnitOfWork unitOfWork, IClock clock)
+/// <summary>Handles <see cref="UpdateWarehouseCommand"/>. The change and its <c>WarehouseUpdated</c> outbox row are committed together.</summary>
+public sealed class UpdateWarehouseCommandHandler(IWarehouseRepository warehouses, IOutbox outbox, IUnitOfWork unitOfWork, IClock clock)
 {
     public async Task<Result<WarehouseDto>> Handle(UpdateWarehouseCommand command, CancellationToken cancellationToken)
     {
@@ -27,6 +28,7 @@ public sealed class UpdateWarehouseCommandHandler(IWarehouseRepository warehouse
             return WarehouseErrors.CodeTaken;
         }
 
+        outbox.EnqueueUpdated(warehouse, clock.UtcNow);
         await unitOfWork.SaveChangesAsync(cancellationToken);
         return warehouse.ToDto();
     }
