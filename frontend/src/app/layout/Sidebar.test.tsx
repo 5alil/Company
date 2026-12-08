@@ -34,19 +34,31 @@ const adminPermissions = [
   'Identity.Users.View',
   'Identity.Users.Manage',
   'Identity.Sessions.Manage',
+  'Audit.Records.View',
+  'Audit.SecurityEvents.View',
 ];
 
 describe('Sidebar', () => {
   afterEach(() => i18n.changeLanguage('en'));
 
-  it('shows one Administration section with both admin modules to an administrator', () => {
+  it('shows one Administration section with every admin module to an administrator', () => {
     renderSidebar(adminPermissions);
 
     const section = screen.getByRole('heading', { name: 'Administration' }).closest('section')!;
     const links = within(section)
       .getAllByRole('link')
       .map((link) => link.textContent);
-    expect(links).toEqual(['Overview', 'Roles', 'User roles', 'User permissions', 'Permission catalog', 'Users', 'Sessions']);
+    expect(links).toEqual([
+      'Overview',
+      'Roles',
+      'User roles',
+      'User permissions',
+      'Permission catalog',
+      'Users',
+      'Sessions',
+      'Audit log',
+      'Security events',
+    ]);
     expect(screen.getAllByRole('heading', { name: 'Administration' })).toHaveLength(1);
   });
 
@@ -65,10 +77,19 @@ describe('Sidebar', () => {
     expect(within(section).getAllByRole('link').map((link) => link.textContent)).toEqual(['Users']);
   });
 
+  it('shows each audit screen only with its permission', () => {
+    renderSidebar(['Audit.SecurityEvents.View']);
+
+    const section = screen.getByRole('heading', { name: 'Administration' }).closest('section')!;
+    expect(within(section).getAllByRole('link').map((link) => link.textContent)).toEqual(['Security events']);
+    expect(screen.getByRole('link', { name: 'Security events' })).toHaveAttribute('href', '/audit/security-events');
+  });
+
   it('is in Arabic by default language', async () => {
     await i18n.changeLanguage('ar');
     renderSidebar(adminPermissions);
     expect(screen.getByRole('heading', { name: 'الإدارة' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'أدوار المستخدمين' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'سجل التدقيق' })).toBeInTheDocument();
   });
 });

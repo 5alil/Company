@@ -1,4 +1,5 @@
 using BB.Messaging.Inbox;
+using BB.Messaging.Outbox;
 using Microsoft.EntityFrameworkCore;
 using Sales.Domain.Customers;
 using Sales.Domain.Warehouses;
@@ -22,5 +23,8 @@ public sealed class SalesDbContext(DbContextOptions<SalesDbContext> options) : D
 
         // INBOX_MESSAGES: ids of the Kafka messages already handled, so a redelivery is skipped (BB.Messaging).
         modelBuilder.ApplyConfiguration(new InboxMessageConfiguration());
+
+        // OUTBOX_MESSAGES: audit entries waiting to be sent to Kafka (BB.Messaging, Platform.Audit.Client).
+        modelBuilder.ApplyConfiguration(new OutboxMessageConfiguration());
     }
 }

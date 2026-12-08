@@ -17,6 +17,7 @@
     <ProjectReference Include="..\Identity.Application\Identity.Application.csproj" />
     <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Infrastructure\BB.Infrastructure.csproj" />
     <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Messaging\BB.Messaging.csproj" />
+    <ProjectReference Include="..\..\..\Audit\src\Platform.Audit.Client\Platform.Audit.Client.csproj" />
   </ItemGroup>
 
 </Project>

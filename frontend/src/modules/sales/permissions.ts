@@ -4,4 +4,8 @@ export const salesPermissions = {
     view: 'Sales.Customers.View',
     manage: 'Sales.Customers.Manage',
   },
+  /** Audit service: the "History" link of a customer opens the audit module's history screen (a link, not an import). */
+  audit: {
+    recordsView: 'Audit.Records.View',
+  },
 } as const;

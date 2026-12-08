@@ -7,6 +7,12 @@
   <ItemGroup>
     <ProjectReference Include="..\Audit.Contracts\Audit.Contracts.csproj" />
     <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Infrastructure\BB.Infrastructure.csproj" />
+    <!-- The audit entry goes into the service's own OUTBOX_MESSAGES (BB.Messaging), in the same SaveChanges. -->
+    <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Messaging\BB.Messaging.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Platform.Audit.Client.Tests" />
   </ItemGroup>
 
 </Project>

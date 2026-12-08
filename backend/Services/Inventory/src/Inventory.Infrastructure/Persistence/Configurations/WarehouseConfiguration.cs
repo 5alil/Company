@@ -1,15 +1,17 @@
 using Inventory.Domain.Warehouses;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Platform.Audit.Client.Configuration;
 
 namespace Inventory.Infrastructure.Persistence.Configurations;
 
-/// <summary>Maps the Warehouse aggregate to INVENTORY.WAREHOUSES (upper-case names: Oracle's unquoted convention).</summary>
+/// <summary>Maps the Warehouse aggregate to INVENTORY.WAREHOUSES (upper-case names: Oracle's unquoted convention). Audited.</summary>
 internal sealed class WarehouseConfiguration : IEntityTypeConfiguration<Warehouse>
 {
     public void Configure(EntityTypeBuilder<Warehouse> builder)
     {
         builder.ToTable("WAREHOUSES");
+        builder.IsAuditable(label: w => w.Name);
 
         builder.HasKey(w => w.Id).HasName("PK_WAREHOUSES");
         builder.Property(w => w.Id)
@@ -28,7 +30,8 @@ internal sealed class WarehouseConfiguration : IEntityTypeConfiguration<Warehous
         builder.Property(w => w.CreatedAtUtc).HasColumnName("CREATED_AT_UTC")
             .HasConversion(v => v, v => DateTime.SpecifyKind(v, DateTimeKind.Utc));
         builder.Property(w => w.UpdatedAtUtc).HasColumnName("UPDATED_AT_UTC")
-            .HasConversion(v => v, v => v.HasValue ? DateTime.SpecifyKind(v.Value, DateTimeKind.Utc) : v);
+            .HasConversion(v => v, v => v.HasValue ? DateTime.SpecifyKind(v.Value, DateTimeKind.Utc) : v)
+            .IsNotAudited(); // the audit record has its own time
 
         builder.Ignore(w => w.DomainEvents);
     }

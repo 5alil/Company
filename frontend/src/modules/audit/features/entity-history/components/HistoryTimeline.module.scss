@@ -1,0 +1,86 @@
+@use '@shared/styles' as *;
+
+.timeline {
+  display: grid;
+  gap: var(--space-4);
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.step {
+  position: relative;
+  padding-inline-start: var(--space-5);
+
+  // The line and dot of the timeline, on the reading-start side (right in Arabic).
+  &::before {
+    position: absolute;
+    inset-block: 0 calc(-1 * var(--space-4));
+    inset-inline-start: 0.4rem;
+    content: '';
+    border-inline-start: 2px solid var(--color-border);
+  }
+
+  &:last-child::before {
+    inset-block-end: 0;
+  }
+
+  &::after {
+    position: absolute;
+    inset-block-start: var(--space-4);
+    inset-inline-start: 0.1rem;
+    inline-size: 0.75rem;
+    block-size: 0.75rem;
+    content: '';
+    background: var(--color-primary);
+    border-radius: var(--radius-full);
+  }
+}
+
+.card {
+  @include card;
+
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  padding: var(--space-4);
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  align-items: center;
+}
+
+.time {
+  font-weight: 600;
+}
+
+.actor {
+  color: var(--color-text-muted);
+}
+
+.link {
+  margin-inline-start: auto;
+  font-size: var(--text-sm);
+  color: var(--color-primary);
+}
+
+.details {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+  gap: var(--space-3);
+  margin: 0;
+
+  dt {
+    font-family: ui-monospace, monospace;
+    font-size: var(--text-xs);
+    color: var(--color-text-muted);
+  }
+
+  dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+}

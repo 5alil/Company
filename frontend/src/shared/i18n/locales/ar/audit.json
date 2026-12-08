@@ -1,0 +1,142 @@
+{
+  "nav": {
+    "section": "التدقيق",
+    "log": "سجل التدقيق",
+    "securityEvents": "الأحداث الأمنية"
+  },
+  "services": {
+    "Sales": "المبيعات",
+    "Inventory": "المخزون",
+    "Authorization": "الصلاحيات",
+    "Identity": "الهوية",
+    "Audit": "التدقيق"
+  },
+  "entityTypes": {
+    "Customer": "عميل",
+    "Warehouse": "مستودع",
+    "Role": "دور",
+    "UserAccess": "صلاحيات مستخدم",
+    "User": "مستخدم"
+  },
+  "actions": {
+    "Created": "إنشاء",
+    "Updated": "تعديل",
+    "Deleted": "حذف",
+    "SignInSucceeded": "تسجيل دخول",
+    "SignInFailed": "فشل تسجيل الدخول",
+    "UserLockedOut": "قفل الحساب",
+    "PasswordChanged": "تغيير كلمة المرور",
+    "SessionRevoked": "إنهاء جلسة"
+  },
+  "reasons": {
+    "InvalidCredentials": "اسم المستخدم أو كلمة المرور غير صحيحة",
+    "LockedOut": "الحساب مقفل",
+    "Disabled": "الحساب معطّل",
+    "Administrator": "أنهاها المسؤول",
+    "UserDisabled": "عُطّل المستخدم",
+    "PasswordReset": "أعاد المسؤول تعيين كلمة المرور",
+    "SessionExpired": "انتهت صلاحية الجلسة"
+  },
+  "actor": {
+    "system": "النظام ({{name}})",
+    "anonymous": "{{name}} (مستخدم غير معروف)",
+    "unknown": "غير مسجّل"
+  },
+  "filters": {
+    "label": "عوامل التصفية",
+    "from": "من",
+    "to": "إلى",
+    "defaultRange": "دون تحديد تواريخ تُعرض آخر 7 أيام.",
+    "service": "الخدمة",
+    "allServices": "كل الخدمات",
+    "entityType": "نوع السجل",
+    "allEntityTypes": "كل الأنواع",
+    "action": "العملية",
+    "allActions": "كل العمليات",
+    "event": "الحدث",
+    "allEvents": "كل الأحداث",
+    "user": "المستخدم",
+    "userPlaceholder": "ابحث عن مستخدم",
+    "userMatches": "المستخدمون المطابقون",
+    "noUsers": "لا يوجد مستخدمون مطابقون",
+    "removeUser": "إزالة تصفية المستخدم {{name}}",
+    "text": "نص",
+    "textPlaceholder": "اسم السجل أو معرّفه أو اسم المستخدم",
+    "clear": "مسح التصفية"
+  },
+  "changes": {
+    "title": "التغييرات",
+    "property": "الخاصية",
+    "old": "القيمة السابقة",
+    "new": "القيمة الجديدة",
+    "noValue": "بلا قيمة",
+    "none": "لم تُسجَّل تغييرات على الخصائص."
+  },
+  "log": {
+    "title": "سجل التدقيق",
+    "subtitle": "من غيّر ماذا ومتى في كل الخدمات. الأحدث أولًا.",
+    "columns": {
+      "time": "الوقت",
+      "user": "المستخدم",
+      "service": "الخدمة",
+      "action": "العملية",
+      "record": "السجل",
+      "summary": "ما تغيّر"
+    },
+    "summaryMore": "+{{count}}",
+    "details": "التفاصيل",
+    "detailsOf": "تفاصيل {{record}}",
+    "loadMore": "تحميل المزيد",
+    "loadFailed": "تعذّر تحميل سجل التدقيق.",
+    "empty": "لا توجد تغييرات تطابق عوامل التصفية.",
+    "sameRequestTitle": "كل ما تم في طلب واحد",
+    "entityTitle": "تغييرات سجل واحد",
+    "showAll": "عرض الكل"
+  },
+  "details": {
+    "time": "الوقت",
+    "user": "المستخدم",
+    "service": "الخدمة",
+    "action": "العملية",
+    "record": "السجل",
+    "recordId": "معرّف السجل",
+    "correlationId": "معرّف الطلب",
+    "sameRequest": "كل ما تم في هذا الطلب",
+    "history": "تاريخ هذا السجل",
+    "close": "إغلاق"
+  },
+  "security": {
+    "title": "الأحداث الأمنية",
+    "subtitle": "تسجيلات الدخول ومحاولات الدخول الفاشلة وقفل الحسابات وتغيير كلمات المرور وإنهاء الجلسات. الأحدث أولًا.",
+    "columns": {
+      "time": "الوقت",
+      "event": "الحدث",
+      "user": "المستخدم",
+      "reason": "السبب",
+      "details": "التفاصيل"
+    },
+    "lockedUntil": "مقفل حتى {{time}}",
+    "method": "الطريقة: {{method}}",
+    "methods": {
+      "pwd": "كلمة المرور",
+      "ext": "الدخول الموحّد"
+    },
+    "byAdministrator": "بواسطة المسؤول",
+    "byUser": "بواسطة المستخدم نفسه",
+    "session": "الجلسة {{id}}",
+    "loadFailed": "تعذّر تحميل الأحداث الأمنية.",
+    "empty": "لا توجد أحداث أمنية تطابق عوامل التصفية."
+  },
+  "history": {
+    "title": "تاريخ السجل",
+    "heading": "تاريخ {{type}}",
+    "subtitle": "{{service}} · المعرّف {{id}}",
+    "oldestFirst": "الأقدم أولًا.",
+    "empty": "لم تُسجَّل أي تغييرات لهذا السجل.",
+    "loadFailed": "تعذّر تحميل التاريخ.",
+    "limit": "تُعرض أول {{count}} تغييرًا فقط.",
+    "showInLog": "عرض في سجل التدقيق",
+    "by": "بواسطة {{name}}",
+    "sameRequest": "كل ما تم في هذا الطلب"
+  }
+}

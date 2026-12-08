@@ -7,6 +7,7 @@
 
   <ItemGroup>
     <PackageReference Include="coverlet.collector" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" />
@@ -18,6 +19,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Platform.Audit.Client\Platform.Audit.Client.csproj" />
+    <!-- The services' real models: checked for what they audit and that no secret-like property is recorded. -->
+    <ProjectReference Include="..\..\..\..\Services\Sales\src\Sales.Infrastructure\Sales.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\..\..\Services\Inventory\src\Inventory.Infrastructure\Inventory.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\..\Authorization\src\AuthZ.Infrastructure\AuthZ.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\..\Identity\src\Identity.Infrastructure\Identity.Infrastructure.csproj" />
   </ItemGroup>
 
 </Project>

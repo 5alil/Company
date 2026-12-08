@@ -14,6 +14,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Platform.Audit.Client;
+using Platform.Audit.Client.Capture;
 
 namespace AuthZ.Infrastructure;
 
@@ -36,8 +38,9 @@ public static class DependencyInjection
                 oracle.MigrationsHistoryTable("__EFMigrationsHistory", AuthZDbContext.Schema);
                 oracle.UseOracleSQLCompatibility(OracleSQLCompatibility.DatabaseVersion23);
             })
-            // A commit that adds outbox rows (snapshots) wakes the Kafka publisher immediately.
-            .AddInterceptors(sp.GetRequiredService<OutboxSaveChangesInterceptor>()));
+            // Audit entries of changed roles and user roles go into the outbox of the same save (before the outbox
+            // interceptor looks for new rows); a commit that adds outbox rows wakes the Kafka publisher immediately.
+            .AddInterceptors(sp.GetRequiredService<AuditSaveChangesInterceptor>(), sp.GetRequiredService<OutboxSaveChangesInterceptor>()));
 
         services.AddScoped<IPermissionCatalogRepository, PermissionCatalogRepository>();
         services.AddScoped<IRoleRepository, RoleRepository>();
@@ -50,6 +53,10 @@ public static class DependencyInjection
         // Snapshots: written to OUTBOX_MESSAGES by the use cases, sent to authz.effective-permissions.v1 in the background.
         services.AddKafkaMessaging(configuration);
         services.AddKafkaOutbox<AuthZDbContext>();
+
+        // Changes of roles (with their permissions) and of users' roles → audit.entries.v1, through the outbox
+        // (docs/AUDIT-PLAN.md §4, decision A9).
+        services.AddPlatformAudit(configuration, serviceName: "Authorization");
 
         // Manifests (authz.permission-manifests.v1) → catalog; Identity's users (identity.users.v1) → USERS copy.
         services.AddKafkaConsumer<PermissionManifestsConsumer>();

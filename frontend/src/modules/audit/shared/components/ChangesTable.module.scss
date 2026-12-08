@@ -1,0 +1,17 @@
+.property {
+  font-family: ui-monospace, monospace;
+  font-size: var(--text-sm);
+}
+
+.old {
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.new {
+  overflow-wrap: anywhere;
+}
+
+.none {
+  color: var(--color-text-muted);
+}

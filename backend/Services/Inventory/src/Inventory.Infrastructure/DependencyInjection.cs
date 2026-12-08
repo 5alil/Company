@@ -10,10 +10,12 @@ using Inventory.Infrastructure.Time;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Platform.Audit.Client;
+using Platform.Audit.Client.Capture;
 
 namespace Inventory.Infrastructure;
 
-/// <summary>Registers the Inventory infrastructure services (Oracle persistence, repositories, clock, Kafka outbox).</summary>
+/// <summary>Registers the Inventory infrastructure services (Oracle persistence, repositories, clock, Kafka outbox, audit).</summary>
 public static class DependencyInjection
 {
     public const string ConnectionStringName = "InventoryDb";
@@ -29,8 +31,9 @@ public static class DependencyInjection
                 oracle.MigrationsHistoryTable("__EFMigrationsHistory", InventoryDbContext.Schema);
                 oracle.UseOracleSQLCompatibility(OracleSQLCompatibility.DatabaseVersion23);
             })
-            // A commit that adds outbox rows wakes the Kafka publisher immediately.
-            .AddInterceptors(sp.GetRequiredService<OutboxSaveChangesInterceptor>()));
+            // Audit entries of changed warehouses go into the outbox of the same save (before the outbox interceptor looks
+            // for new rows); a commit that adds outbox rows wakes the Kafka publisher immediately.
+            .AddInterceptors(sp.GetRequiredService<AuditSaveChangesInterceptor>(), sp.GetRequiredService<OutboxSaveChangesInterceptor>()));
 
         services.AddScoped<IWarehouseRepository, WarehouseRepository>();
         services.AddScoped<IWarehouseReadStore, WarehouseReadStore>();
@@ -40,6 +43,9 @@ public static class DependencyInjection
         // Warehouse events: written to OUTBOX_MESSAGES by the handlers, sent to Kafka by a background publisher.
         services.AddKafkaMessaging(configuration);
         services.AddKafkaOutbox<InventoryDbContext>();
+
+        // Changes of warehouses → audit.entries.v1, through the outbox (docs/AUDIT-PLAN.md §5).
+        services.AddPlatformAudit(configuration, serviceName: "Inventory");
         return services;
     }
 }
