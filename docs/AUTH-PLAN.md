@@ -1,0 +1,533 @@
+# Authentication & Authorization Plan
+
+| | |
+|---|---|
+| Status | Agreed plan, not implemented yet |
+| Date | 2026-12-08 |
+| Scope | New `Platform/Identity` service, the existing `Platform/Authorization` scaffold, `Web.Bff`, `BB.Security`, frontend login and admin screens |
+
+The plan in one paragraph: users sign in with a username and password first, and with the corporate SSO later.
+Either way, our own **Identity** service maps the person to an internal user and issues **our own token**. Every
+service trusts only that token. The **Authorization** service decides what a user may do: services declare their
+permissions, admins group permissions into roles and assign roles to users, and every endpoint checks a permission.
+Swapping password login for SSO changes only the Identity service.
+
+---
+
+## Contents
+
+1. [Decisions](#1-decisions)
+2. [Where we start from](#2-where-we-start-from)
+3. [Core idea: one internal token](#3-core-idea-one-internal-token)
+4. [Architecture](#4-architecture)
+5. [The token](#5-the-token)
+6. [Flows](#6-flows)
+7. [Permission model](#7-permission-model)
+8. [Data model](#8-data-model)
+9. [Messaging (Kafka)](#9-messaging-kafka)
+10. [Gateway routes and ports](#10-gateway-routes-and-ports)
+11. [Frontend](#11-frontend)
+12. [Security requirements](#12-security-requirements)
+13. [Library choice: OpenIddict + PKCE](#13-library-choice-openiddict--pkce)
+14. [Phases and deliverables](#14-phases-and-deliverables)
+15. [Still open](#15-still-open)
+16. [Out of scope](#16-out-of-scope)
+
+---
+
+## 1. Decisions
+
+| # | Topic | Decision |
+|---|---|---|
+| D1 | Services | **Two separate services**: `Platform/Identity` (new: who you are) and `Platform/Authorization` (existing scaffold: what you may do). |
+| D2 | First sign-in method | Local username + password, through a login page. **Not** HTTP `Authorization: Basic` on every request. |
+| D3 | SSO | Corporate custom SSO that may speak **OIDC and SAML**. Identity supports both as external providers. Comes in a later phase. |
+| D4 | SSO user provisioning | **Just-in-time**: the first SSO sign-in creates the user with **no roles and no permissions**. An admin grants access afterwards. |
+| D5 | "Clients" | The **business services** (Sales, Inventory, ...). Each service declares its own permissions, because it knows them best. |
+| D6 | Protocol / library | OIDC authorization code flow with **PKCE**, implemented with **OpenIddict** (see §13). |
+| D7 | Authorization model | **Role-based on top of permissions**: permissions are the unit of enforcement, roles are named sets of permissions, users get roles. Code always checks a permission, never a role name. |
+| D8 | Access only through roles | A user gets permissions **only through roles**. No direct permissions on a user. A user with no role has no access. |
+| D9 | Token lifetimes | Access token **15 minutes**. Refresh: **8 hours** idle, **7 days** absolute. |
+| D10 | Dev ports | `Identity.Api` **5061**, `AuthZ.Api` **5063**. |
+
+---
+
+## 2. Where we start from
+
+- **Frontend: already SSO-shaped.** `frontend/src/app/auth/authApi.ts` documents the contract
+  `GET /bff/auth/login?returnUrl&state` → `/auth/callback?code&state` → `POST /bff/auth/token {code}` → `GET /bff/auth/me` → `POST /bff/auth/logout`.
+  - Today MSW mocks these endpoints in development (`VITE_API_MOCKING=true`).
+  - `RequireAuth`, `RequirePermission`, `<Can>` and `usePermissions` already exist.
+  - The access token is kept encrypted in `localStorage` (`shared/auth/tokenStorage.ts`). There is no refresh yet.
+- **Authorization: empty scaffold with the right shape.** `backend/Platform/Authorization` has `Roles`, `UserAccess`,
+  `PermissionCatalog`, `EffectivePermissionsCalculator`, the events `PermissionsManifest` and `EffectivePermissionsSnapshot`,
+  and `Platform.Authorization.Client` (`PermissionsRegistry`, `ManifestPublisher`, `SnapshotConsumer`, `PermissionCache`,
+  `HasPermissionAttribute`, `PermissionAuthorizationHandler`, `MePermissionsEndpoint`). Every class is a TODO.
+- **Permissions declared, not enforced.** `SalesPermissions` and `InventoryPermissions` hold `Module.Resource.Action`
+  codes, and `CustomerEndpoints` has a TODO to require them.
+- **Empty pieces:** `BB.Security` has no code, `Sales.Application/Abstractions/ICurrentUser` is a stub,
+  `Web.Bff/Auth/` is an empty folder.
+- **No identity at all:** no users, no login, no token issuer.
+
+---
+
+## 3. Core idea: one internal token
+
+```
+                ┌── phase 1: username + password (local)
+  person ──►    │
+                └── later:   corporate SSO (OIDC or SAML)
+                                     │
+                                     ▼
+                       Identity service (ours)
+          maps the person to an internal user (stable GUID)
+                                     │
+                                     ▼
+          issues OUR token (signed JWT) ── the only token services trust
+```
+
+- **Only the sign-in method changes.** Local login and SSO end in the same token with the same claims.
+- **The internal user id is the identity everywhere.** Services, roles, audit records and Kafka events use the internal
+  `UserId` (GUID). The SSO subject is stored once, in `EXTERNAL_LOGINS`, and nowhere else.
+- **Services never talk to the SSO.** Adding or changing an SSO provider touches the Identity service only.
+
+---
+
+## 4. Architecture
+
+```mermaid
+flowchart LR
+    SPA[React SPA] -->|/bff/auth/*, /api/*| BFF[Web.Bff]
+    BFF -->|OIDC code + PKCE, refresh, revoke| ID[Identity.Api]
+    BFF -->|/api/sales/*| SAL[Sales.Api]
+    BFF -->|/api/inventory/*| INV[Inventory.Api]
+    BFF -->|/api/identity/*, /api/authz/*| ADM[Identity.Api / AuthZ.Api admin APIs]
+    ID -.->|later: OIDC / SAML| SSO[(Corporate SSO)]
+    ID -->|identity.users.v1| K[(Kafka)]
+    SAL -->|authz.permission-manifests.v1| K
+    INV -->|authz.permission-manifests.v1| K
+    K --> AZ[AuthZ.Api]
+    AZ -->|authz.effective-permissions.v1| K
+    K -->|snapshots| SAL
+    K -->|snapshots| INV
+    K -->|snapshots| BFF
+```
+
+| Component | Responsibility |
+|---|---|
+| **`Platform/Identity`** (new, schema `IDENTITY`) | Users, local credentials, lockout, sessions, refresh tokens, issuing the JWT, OIDC discovery and JWKS, the OpenIddict client entry for `Web.Bff`, and later external providers (OIDC, SAML) and JIT provisioning. Publishes `identity.users.v1`. |
+| **`Platform/Authorization`** (existing scaffold, schema `AUTHZ`) | Permission catalog (filled from service manifests), roles, user ↔ role assignments, effective permissions. Publishes one snapshot per user. |
+| **`Web.Bff`** | Implements `/bff/auth/*` (the contract the frontend already uses). It is the **confidential OIDC client** of Identity: holds the client secret, does the code exchange with PKCE, keeps the refresh token in an HttpOnly cookie. Rejects `/api/*` without a valid token. Rate-limits login. |
+| **`BB.Security`** (empty today) | `AddPlatformAuthentication()`: JWT bearer validation against Identity's JWKS (offline, no call per request), issuer and audience checks. The shared `ICurrentUser` implementation (reads `sub`, `name`, `email`, `sid`). |
+| **`BB.Application`** | Gets the `ICurrentUser` port (moved out of `Sales.Application`), so every service shares it. |
+| **`Platform.Authorization.Client`** | Used by every service and by `Web.Bff`: declare permissions, publish the manifest at startup, keep a local permission cache from the snapshot topic, enforce permissions on endpoints (fail closed). |
+
+Services keep validating the token themselves even behind the gateway (defense in depth): the gateway check is a
+fast reject, not the only check.
+
+---
+
+## 5. The token
+
+**Access token:** a JWT signed with an asymmetric key (RS256 or ES256), published through `/.well-known/jwks.json`.
+
+| Claim | Value |
+|---|---|
+| `iss` | Identity service URL |
+| `aud` | `company-api` |
+| `sub` | internal `UserId` (GUID) |
+| `name`, `email`, `preferred_username` | profile |
+| `sid` | session id (lets us revoke a session) |
+| `amr` | `pwd` (local) or `ext` (SSO) |
+| `idp` | `local` or the SSO provider name |
+| `iat`, `exp`, `jti` | standard |
+
+- **Lifetime:** 15 minutes (decision D9).
+- **No permissions inside the token, on purpose.** Permissions reach services through Kafka (§7), so a role change
+  applies within about a second without a new sign-in, and the token stays small.
+- **Refresh token:** valid 8 hours idle and 7 days at most (D9). Issued by Identity to `Web.Bff`, stored by the BFF in an HttpOnly, Secure, `SameSite=Strict` cookie
+  scoped to `/bff/auth`. Rotated on every use (a reused refresh token revokes the whole session). Stored hashed.
+- **Signing keys:** from configuration or a certificate store, never generated per start in non-dev environments.
+  Rollover keeps the old public key in JWKS until every token it signed has expired.
+
+---
+
+## 6. Flows
+
+### 6.1 Local sign-in (phase 1)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as User
+    participant SPA as React SPA
+    participant BFF as Web.Bff
+    participant ID as Identity.Api
+
+    SPA->>BFF: GET /bff/auth/login?returnUrl&state
+    BFF->>BFF: create PKCE verifier + challenge, keep verifier in a short-lived cookie
+    BFF-->>SPA: 302 to Identity /connect/authorize (client=web-bff, code_challenge, redirect_uri=/auth/callback)
+    SPA->>ID: authorize: no Identity session yet
+    ID-->>SPA: 302 to the SPA login page
+    U->>SPA: username + password
+    SPA->>ID: POST /account/login (through Web.Bff)
+    ID->>ID: verify password, lockout, must-change-password
+    ID-->>SPA: Identity session cookie, back to /connect/authorize
+    ID-->>SPA: 302 /auth/callback?code&state
+    SPA->>BFF: POST /bff/auth/token { code }
+    BFF->>ID: POST /connect/token (code, code_verifier, client secret)
+    ID-->>BFF: access token + refresh token
+    BFF-->>SPA: { accessToken, expiresIn } + refresh cookie
+    SPA->>BFF: GET /bff/auth/me
+    BFF-->>SPA: user from token claims + permissions from the local cache
+```
+
+Steps 6 to 9 are the **only part that changes** when SSO arrives. The frontend contract (`/login`, `/auth/callback`,
+`/token`, `/me`, `/logout`) stays as it is today.
+
+### 6.2 SSO sign-in (later phase)
+
+1. Same start: `/bff/auth/login` → Identity `/connect/authorize`.
+2. Identity sends the browser to the corporate SSO, through an **OIDC** handler or a **SAML** handler depending on how
+   the provider is configured (both supported; see §13).
+3. The SSO returns to Identity. Identity looks up `EXTERNAL_LOGINS` by (provider, subject):
+   - **found:** that internal user;
+   - **not found:** create a new internal user (JIT, decision D4) with **no roles**, link the external login,
+     publish `UserRegistered`.
+4. Identity issues **the same authorization code** as in local sign-in. Everything after that is identical.
+5. A JIT user with no roles signs in successfully but sees a "no access yet, contact your administrator" page.
+6. Local password login stays only for a **break-glass administrator** account. Normal users sign in through SSO.
+
+### 6.3 Every API request
+
+1. The SPA sends `Authorization: Bearer <access token>` (already done by `shared/api/httpClient.ts`).
+2. `Web.Bff` validates the token; no or invalid token → `401`.
+3. The service validates the token again (`BB.Security`) and builds `ICurrentUser`.
+4. The endpoint's `RequirePermission(...)` checks the local permission cache → `403` if missing (fail closed).
+
+### 6.4 Refresh and sign-out
+
+- **Refresh:** new endpoint `POST /bff/auth/refresh` (to add to the frontend contract). The BFF uses the refresh cookie
+  and returns a new access token. The frontend calls it before expiry or on the first `401`, then retries once.
+- **Sign-out:** `POST /bff/auth/logout` → the BFF revokes the refresh token at Identity, ends the session (`sid`) and
+  clears the cookie. With SSO: also OIDC end-session or SAML single logout, in the SSO phase.
+- **Deactivating a user:** Identity revokes all their sessions and publishes `UserDeactivated`. Authorization publishes
+  an **empty** permission snapshot for them, so every service returns `403` within about a second, even before the
+  access token expires.
+
+---
+
+## 7. Permission model
+
+**Decision D7: role-based, with permissions as the unit of enforcement.**
+
+- **Permission:** a code `Module.Resource.Action`, for example `Sales.Customers.View`, `Sales.Customers.Manage`.
+  Declared by the service that enforces it. The same strings are used in the frontend (show/hide only).
+- **Role:** a named set of permissions created by an admin, for example "Sales Clerk" = `Sales.Customers.View` +
+  `Inventory.Warehouses.View`.
+- **User access:** a user has zero or more roles. Effective permissions = union of the permissions of all their roles.
+- **Code never checks a role name.** Endpoints, the frontend and the BFF check permissions only.
+- **No direct permissions on a user** (decision D8). Access is granted only through roles, which keeps it easy to review.
+  The `authz-admin/features/user-permissions` folder is used for a **read-only** view of a user's effective permissions
+  and the role each one comes from. The `UserAccess` aggregate in the scaffold holds roles only.
+
+### How services ("clients") declare their permissions
+
+1. Each service lists its permissions in `PermissionsRegistry` (from its existing constants such as `SalesPermissions`),
+   with a display name and description (Arabic and English).
+2. On startup `ManifestPublisher` publishes a `PermissionsManifest` (service name, version, list) to
+   `authz.permission-manifests.v1`.
+3. Authorization upserts the catalog for that service. A permission that disappears from a manifest is marked
+   **deprecated**, not deleted, so roles that use it can be reviewed first.
+4. The admin sees every service and its permissions in the catalog screen and builds roles from them.
+
+### How decisions reach services
+
+1. On any change (role edited, role assigned, user deactivated), Authorization recomputes the effective permissions of
+   each affected user (`EffectivePermissionsCalculator`) and publishes an `EffectivePermissionsSnapshot`
+   (userId, permissions, version) to the **compacted** topic `authz.effective-permissions.v1`, key = userId.
+2. `SnapshotConsumer` in every service (and in `Web.Bff`) reads the topic from the beginning at startup and keeps
+   `PermissionCache` up to date. The service reports **ready** only after it has caught up.
+3. Enforcement: `.RequirePermission(SalesPermissions.CustomersView)` on minimal-API endpoints (endpoint filter plus
+   authorization policy). Unknown user, missing permission or cold cache → `403`.
+
+### Bootstrapping
+
+- A seeded **administrator** user (local credentials, password from configuration or a secret store, must change on
+  first sign-in).
+- A seeded **system role** "Platform Administrator" with the admin permissions below. System roles cannot be deleted.
+  Business permissions are granted explicitly, not by wildcard.
+
+| Permission | Owner |
+|---|---|
+| `Identity.Users.View`, `Identity.Users.Manage` | Identity |
+| `Identity.Sessions.Manage` | Identity |
+| `Authorization.Catalog.View` | Authorization |
+| `Authorization.Roles.View`, `Authorization.Roles.Manage` | Authorization |
+| `Authorization.UserRoles.Manage` | Authorization |
+
+---
+
+## 8. Data model
+
+**IDENTITY schema**
+
+| Table | Main columns | Note |
+|---|---|---|
+| `USERS` | Id, UserName, Email, DisplayName, Status (Active / Disabled), Source (Local / External), CreatedAtUtc, LastSignInAtUtc | aggregate root |
+| `LOCAL_CREDENTIALS` | UserId, PasswordHash, MustChangePassword, FailedAttempts, LockoutEndUtc, PasswordChangedAtUtc | only for local users |
+| `EXTERNAL_LOGINS` | UserId, Provider, Subject, LinkedAtUtc | **empty in phase 1; it is what makes SSO a plug-in** |
+| `EXTERNAL_PROVIDERS` | Name, Protocol (Oidc / Saml), settings, Enabled | SSO phase |
+| OpenIddict tables | applications, authorizations, scopes, tokens | sessions and refresh tokens (stored hashed) |
+| `OUTBOX_MESSAGES` | | from `BB.Messaging` |
+
+**AUTHZ schema**
+
+| Table | Main columns |
+|---|---|
+| `PERMISSIONS` | Code, Service, DisplayNameAr, DisplayNameEn, Description, IsDeprecated, LastSeenVersion |
+| `ROLES` | Id, Name, Description, IsSystem |
+| `ROLE_PERMISSIONS` | RoleId, PermissionCode |
+| `USER_ROLES` | UserId, RoleId, AssignedBy, AssignedAtUtc |
+| `USERS` | copy fed by `identity.users.v1` (id, name, email, status) for user pickers |
+| `INBOX_MESSAGES`, `OUTBOX_MESSAGES` | from `BB.Messaging` |
+
+---
+
+## 9. Messaging (Kafka)
+
+| Topic | Producer | Events | Key | Consumers |
+|---|---|---|---|---|
+| `identity.users.v1` | Identity | `UserRegistered`, `UserUpdated`, `UserDeactivated`, `UserReactivated` | userId | Authorization, Audit |
+| `authz.permission-manifests.v1` | every service | `PermissionsManifest` | service name | Authorization |
+| `authz.effective-permissions.v1` (**compacted**) | Authorization | `EffectivePermissionsSnapshot` | userId | every service, `Web.Bff` |
+| `identity.security-events.v1` | Identity | `SignInSucceeded`, `SignInFailed`, `UserLockedOut`, `PasswordChanged`, `SessionRevoked` | userId | Audit |
+
+- Topics are created in `backend/docker-compose.kafka.yml` (auto-creation is off). The compacted topic needs
+  `cleanup.policy=compact`.
+- Same reliability rules as the warehouse example: outbox on the producer side, inbox on the consumer side.
+- The acting user travels as a new `user-id` header in `MessageHeaders`, so the Audit service can record the actor of
+  changes made through events.
+
+---
+
+## 10. Gateway routes and ports
+
+| Route | Handled by |
+|---|---|
+| `/bff/auth/login`, `/token`, `/refresh`, `/me`, `/logout` | `Web.Bff` itself |
+| `/identity/connect/*`, `/identity/account/*` | proxied to Identity (authorize, login form post, end-session) |
+| `/api/identity/*` | Identity admin API (users, sessions) |
+| `/api/authz/*` | Authorization admin API (catalog, roles, user roles) |
+| `/api/sales/*`, `/api/inventory/*` | unchanged, now require a valid token |
+
+Dev ports (decision D10): `Identity.Api` **5061**, `AuthZ.Api` **5063** (existing: Web.Bff 5016, Sales 5087, Inventory 5071).
+Both new services get Swagger through the gateway, like Sales and Inventory.
+
+---
+
+## 11. Frontend
+
+**Changes to existing code**
+
+- Real login page in `app/auth` (username, password, lockout message, forced password change). In the SSO phase it gets
+  a "Sign in with company account" button, and local login is kept only for the break-glass admin.
+- "No access yet" page for a signed-in user with no permissions (JIT SSO users).
+- `POST /bff/auth/refresh` in `authApi.ts`, called before expiry or on the first `401`.
+- Turn off the auth mock (`VITE_API_MOCKING=false`) once `Web.Bff` serves `/bff/auth`.
+- Once refresh exists, consider keeping the access token in memory only instead of `localStorage`; the refresh cookie
+  restores it after a page reload.
+
+**New admin console** (generated with `npm run generate:module` / `generate:feature`). It appears in the sidebar as
+"Administration" only for users who have the admin permissions.
+
+| Module / feature | Screen | Permission |
+|---|---|---|
+| `authz-admin/overview` | admin home: number of users, roles, registered services; users with no role (waiting for access); services whose manifest has not arrived | `Authorization.Catalog.View` |
+| `identity-admin/users` | list, search, create local user, edit, disable/enable, reset password, unlock; badge Local / SSO | `Identity.Users.*` |
+| `identity-admin/sessions` | a user's active sessions, revoke | `Identity.Sessions.Manage` |
+| `authz-admin/permissions-catalog` (folder exists) | every service (Sales, Inventory, ...) and its permissions, deprecated marked, last manifest time per service | `Authorization.Catalog.View` |
+| `authz-admin/roles` (folder exists) | create/edit/delete role; pick permissions **grouped by service** (a Sales section, an Inventory section, ...); see which users have the role | `Authorization.Roles.*` |
+| `authz-admin/user-roles` (folder exists) | assign/remove roles for a user; filter "users with no role" (new SSO users) | `Authorization.UserRoles.Manage` |
+| `authz-admin/user-permissions` (folder exists) | **read-only**: a user's effective permissions per service, and the role each one comes from | `Authorization.Roles.View` |
+
+Business screens use the same permissions to show or hide actions: for example a user with only
+`Sales.Customers.View` sees the customers list without the New / Edit / Delete buttons (`<Can>`), and the API returns
+`403` if the call is made anyway.
+
+---
+
+## 12. Security requirements
+
+- Passwords hashed with a slow algorithm (ASP.NET Core `PasswordHasher`, PBKDF2, or Argon2). Never logged.
+- Password policy and lockout after N failed attempts (values in configuration). Same error for "unknown user" and
+  "wrong password".
+- Login and token endpoints rate-limited in `Web.Bff` (`RateLimiting/` folder exists).
+- PKCE on every authorization code flow, `state` checked, redirect URIs on an exact allow-list.
+- Refresh tokens: rotation with reuse detection, HttpOnly + Secure + `SameSite=Strict` cookie, stored hashed.
+- Fail closed everywhere: no token → `401`, no permission or cold cache → `403`.
+- Every security event goes to Audit (§9).
+- Signing keys and client secrets from configuration or a secret store, never committed.
+
+---
+
+## 13. Library choice: OpenIddict + PKCE
+
+**PKCE: yes, always.** It costs almost nothing and stops a stolen authorization code from being used. It is required
+by OAuth 2.1 and recommended even for confidential clients like our BFF.
+
+**OpenIddict: recommended** for the protocol part of the Identity service.
+
+What it gives us:
+- A standard OIDC server: authorization code + PKCE, refresh token rotation, revocation, discovery, JWKS, key rollover.
+- Client registry (`web-bff` now; machine clients with `client_credentials` later, for example for the Scheduler).
+- `OpenIddict.Client`, which can sign in against an external OIDC provider: the corporate SSO's OIDC side.
+- .NET native, open source (Apache 2.0), actively maintained, EF Core stores (works with the Oracle provider; to be
+  confirmed with a spike in phase 1).
+
+What it does **not** give us, and how we cover it:
+- **Users and passwords:** our own `Users` aggregate in DDD style, like the rest of the code, using ASP.NET Core's
+  `PasswordHasher` only (not the full ASP.NET Core Identity UI).
+- **Login UI:** ours (the SPA login page).
+- **SAML:** a separate ASP.NET Core authentication handler (for example `Sustainsys.Saml2`). The SAML assertion becomes
+  an external sign-in to Identity, mapped to an internal user exactly like OIDC; OpenIddict then issues our token.
+
+Alternatives considered:
+
+| Option | Why not |
+|---|---|
+| Write the token issuer by hand | Security-sensitive protocol code (codes, PKCE, rotation, key rollover) we would have to get right and maintain alone. |
+| Duende IdentityServer | Mature, but needs a paid commercial license. |
+| Keycloak | Full product (Java). It would replace our Identity service instead of being part of our platform, with its own UI and data. |
+
+Risk to watch: OpenIddict has a learning curve and wants to own its endpoints. Keep it inside
+`Identity.Infrastructure` / `Identity.Api`, behind our own application layer.
+
+---
+
+## 14. Phases and deliverables
+
+Seven phases. Phases **0 to 5** are done now with local username/password. Phase **6** (SSO) starts when the corporate
+SSO details are available (§15).
+
+Every phase is delivered the same way:
+- its own branch (`feature/auth-phase-<n>-<name>`), merged before the next phase starts;
+- `dotnet build` (warnings are errors), `dotnet test`, `npm run lint`, `npm run typecheck` and `npm test` all green;
+- `README.md`, `backend/README.md` and this document updated (run steps, ports, topics, status);
+- a **demo scenario** run end to end against the real services, with screenshots or a request log as proof.
+
+### Phase 0: Contracts and spike
+
+- **Delivered:**
+  - This document, confirmed (done).
+  - A short spike report added to §13: OpenIddict EF Core stores running on Oracle 23 (table names, migrations, any limits).
+- **Demo:** the spike issues a token from a throwaway project against the `IDENTITY` schema.
+
+### Phase 1: Identity service
+
+- **Delivered:**
+  - `backend/Platform/Identity/` with the same layout as the other services: `Identity.Domain`, `.Application`,
+    `.Infrastructure`, `.Api`, `.Contracts`, tests, `docs/`, `deploy/Dockerfile`, and `Identity.slnf`.
+  - Oracle user/schema `IDENTITY` (setup step in README) and EF migrations.
+  - `Users` aggregate, local credentials, password policy, lockout, must-change-password.
+  - OpenIddict endpoints: authorize (code + PKCE), token, refresh (rotation), revoke, discovery, JWKS. The `web-bff` client registered.
+  - Users admin API (list, create, edit, disable/enable, reset password, unlock, sessions) for phase 4 to use.
+  - Seeded administrator account.
+  - `identity.users.v1` and `identity.security-events.v1` through the outbox; topics added to `docker-compose.kafka.yml`.
+  - Swagger through the gateway; `Identity.Api` on **5061**.
+- **Demo:** sign in as the seeded admin through the code + PKCE flow and decode the token (claims of §5).
+
+### Phase 2: Real sign-in (BFF, BB.Security, login page)
+
+- **Delivered:**
+  - `Web.Bff`: `/bff/auth/login`, `/token`, `/refresh`, `/me`, `/logout`; refresh cookie; `/api/*` requires a token; login rate limiting.
+  - `BB.Security`: `AddPlatformAuthentication()`; `ICurrentUser` moved to `BB.Application` with its implementation.
+  - Sales and Inventory validate the token on every endpoint.
+  - Frontend: login page, forced password change, "no access yet" page, silent refresh, auth mock (MSW) turned off.
+- **Demo:** open the React app → login page → sign in as admin → Customers and Warehouses work → wait for the
+  access token to expire, the session continues (refresh) → sign out → an API call without a token gets `401`.
+
+### Phase 3: Authorization service and enforcement
+
+- **Delivered:**
+  - `AuthZ.Api` implemented on **5063**, schema `AUTHZ`, migrations: permission catalog, roles, user roles, effective
+    permissions, snapshots on the compacted topic; admin API for catalog, roles and user roles.
+  - `Platform.Authorization.Client` implemented: `PermissionsRegistry`, `ManifestPublisher`, `SnapshotConsumer`,
+    `PermissionCache`, `RequirePermission(...)`, fail closed, readiness after catch-up.
+  - Sales and Inventory declare their permissions and **every endpoint requires one**.
+  - `/bff/auth/me` returns the real permissions; Sales and Inventory screens hide actions the user lacks.
+  - Seeded role "Platform Administrator" assigned to the seeded admin.
+- **Demo (through Swagger, screens come in phase 4):** the catalog lists Sales and Inventory permissions; a user with
+  only `Sales.Customers.View` can list customers, gets `403` on create, and gets `403` on warehouses; after adding a role
+  with `Inventory.Warehouses.Manage` the warehouses calls work within about a second, with no new sign-in.
+
+### Phase 4: Admin console (the management dashboard)
+
+- **Delivered:** the screens of §11, in Arabic (default, RTL) and English, each with its tests:
+  - Overview (admin home)
+  - Users (create, edit, disable, reset password, unlock) and their sessions
+  - Permission catalog (per service)
+  - Roles (permissions grouped by service: Sales, Inventory, ...)
+  - User roles (assign / remove, users with no role)
+  - A user's effective permissions (read-only, with the source role)
+- **Demo, the target scenario:**
+  1. Admin signs in and opens **Administration**.
+  2. Creates user *Ahmed*.
+  3. Creates role *Sales viewer + Warehouse manager* with `Sales.Customers.View` (from the Sales section) and
+     `Inventory.Warehouses.View` + `Inventory.Warehouses.Manage` (from the Inventory section).
+  4. Assigns the role to Ahmed.
+  5. Ahmed signs in: sees Customers **read-only** (no New / Edit / Delete), and Warehouses with **full** management.
+  6. Admin removes the role: Ahmed loses access within about a second.
+
+### Phase 5: Audit and security events
+
+The Audit service is still a scaffold, so this phase includes its minimal implementation.
+
+- **Delivered:**
+  - `Audit.Api` stores security events (`identity.security-events.v1`) and access changes (role created/changed, role
+    assigned/removed, user disabled), with the acting user from the new `user-id` Kafka header.
+  - Screen `audit/audit-log` (folder exists): search by user, event type and date.
+- **Demo:** a failed sign-in, a lockout and a role assignment appear in the audit log with who did it and when.
+
+### Phase 6: Corporate SSO (later)
+
+- **Delivered:**
+  - External providers in Identity: **OIDC** (`OpenIddict.Client`) and **SAML** (SAML handler), configured per provider.
+  - `EXTERNAL_LOGINS`, just-in-time user creation with **no role** (decision D4).
+  - "Sign in with company account" on the login page; local login kept only for the break-glass admin.
+  - SSO sign-out; "Link SSO account to existing user" admin action.
+- **Demo:** a corporate user signs in through SSO, lands on "no access yet", appears in "users with no role" on the
+  overview, the admin assigns a role, the user can work. **No change in Sales or Inventory.**
+
+### What you have at the end of phase 5
+
+- Two new running services, `Identity.Api` (5061) and `AuthZ.Api` (5063), each with its own Oracle schema, behind the gateway.
+- Real sign-in in the React app with your own token, refresh and sign-out.
+- Every Sales and Inventory endpoint protected by a permission, and the screens showing only what the user may do.
+- An **Administration** console to manage users, roles and their permissions across services, without code changes.
+- A new service gets the same protection by declaring its permissions: its permissions appear in the catalog
+  automatically and the admin adds them to roles.
+- An audit trail of sign-ins and access changes.
+- Everything ready for SSO: phase 6 changes the Identity service and the login page only.
+
+---
+
+## 15. Still open
+
+Only phase 6 items; nothing blocks phases 0 to 5.
+
+1. **SSO details:** OIDC discovery URL or SAML metadata, which claims carry the user's id, name and email,
+   and whether SSO groups should ever map to roles automatically (proposed: no, admins assign roles, per D4).
+2. **Linking a JIT user to an existing local user** with the same email: proposed only by an explicit admin action,
+   never automatically.
+
+Settled on 2026-12-08: token lifetimes (D9), access only through roles (D8), ports (D10).
+
+---
+
+## 16. Out of scope
+
+- Data-level permissions (for example "only warehouse X"). Can be added later as a separate concept on top of roles.
+- Multi-tenancy.
+- Production deployment, HA for the Identity service, HSM-backed keys.
+- Multi-factor authentication for local login (the corporate SSO is expected to handle MFA).
