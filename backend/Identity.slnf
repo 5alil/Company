@@ -16,7 +16,9 @@
       "Platform\\Identity\\src\\Identity.Contracts\\Identity.Contracts.csproj",
       "Platform\\Identity\\tests\\Identity.Domain.Tests\\Identity.Domain.Tests.csproj",
       "Platform\\Identity\\tests\\Identity.Application.Tests\\Identity.Application.Tests.csproj",
-      "Platform\\Identity\\tests\\Identity.ArchitectureTests\\Identity.ArchitectureTests.csproj"
+      "Platform\\Identity\\tests\\Identity.ArchitectureTests\\Identity.ArchitectureTests.csproj",
+      "Platform\\Authorization\\src\\AuthZ.Contracts\\AuthZ.Contracts.csproj",
+      "Platform\\Authorization\\src\\Platform.Authorization.Client\\Platform.Authorization.Client.csproj"
     ]
   }
 }

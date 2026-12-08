@@ -48,11 +48,4 @@ public sealed class BffAuthOptions
     /// zero), so only one refresh per token may ever reach it.
     /// </summary>
     public TimeSpan RefreshSharingWindow { get; set; } = TimeSpan.FromSeconds(15);
-
-    /// <summary>
-    /// Phase 2 only: permissions <c>/bff/auth/me</c> reports for every signed-in user, so the SPA shows the screens the
-    /// services already allow (they check the token, not permissions, until phase 3). Replaced by the Authorization
-    /// service's real permissions in phase 3. An empty list shows the "no access yet" page.
-    /// </summary>
-    public List<string> InterimPermissions { get; set; } = [];
 }

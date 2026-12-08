@@ -1,6 +1,9 @@
 using System.Text.Json.Serialization;
 using BB.Security;
 using BB.Web;
+using Platform.Authorization.Client;
+using Platform.Authorization.Client.Enforcement;
+using Sales.Api.Permissions;
 using Sales.Api.Endpoints.Customers;
 using Sales.Api.Endpoints.Warehouses;
 using Sales.Application;
@@ -19,6 +22,8 @@ builder.Services.AddSalesApplication();
 builder.Services.AddSalesInfrastructure(builder.Configuration);
 // Every endpoint needs a valid access token from the Identity service (BB.Security); health and OpenAPI opt out.
 builder.Services.AddPlatformAuthentication(builder.Configuration);
+// Every endpoint also needs a permission: declared here (manifest to Authorization), checked from the Kafka snapshot cache.
+builder.Services.AddPlatformAuthorization(builder.Configuration, SalesPermissions.Declare);
 
 var app = builder.Build();
 
@@ -35,7 +40,9 @@ if (app.Environment.IsDevelopment())
 app.MapServiceApiDocs(ApiTitle);
 app.UsePlatformAuthentication();
 app.MapGet("/health", () => TypedResults.Ok(new { status = "ok", service = "sales" })).ExcludeFromDescription().AllowAnonymous();
+app.MapPlatformReadiness();
 app.MapCustomerEndpoints();
 app.MapWarehouseEndpoints();
+app.VerifyEveryEndpointRequiresAPermission();
 
 app.Run();

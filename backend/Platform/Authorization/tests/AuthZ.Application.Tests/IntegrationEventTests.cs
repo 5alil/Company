@@ -1,0 +1,132 @@
+using AuthZ.Application.Features.Roles.Commands.EnsureSystemRoles;
+using AuthZ.Application.IntegrationEventHandlers;
+using AuthZ.Application.IntegrationEventHandlers.Identity;
+using AuthZ.Application.Seeding;
+using AuthZ.Contracts.Events;
+using AuthZ.Domain.PermissionCatalog;
+using AuthZ.Domain.UserAccess;
+using Identity.Contracts.IntegrationEvents;
+
+namespace AuthZ.Application.Tests;
+
+public class IntegrationEventTests
+{
+    private readonly Fakes _f = new Fakes().WithBusinessCatalog();
+
+    private UserEventsHandler Users() => new(_f.Users, _f.Roles, _f.Snapshots, _f.Seed, _f.Clock);
+
+    private static UserRegistered Registered(string userName, string source = "Local") =>
+        new(Guid.NewGuid(), userName, userName + "@company.local", userName, source, Fakes.T0);
+
+    [Fact]
+    public async Task A_registered_user_is_copied_without_roles_or_permissions()
+    {
+        var e = Registered("ahmed");
+
+        await Users().HandleAsync(e, default);
+
+        var user = Assert.Single(_f.Users.All);
+        Assert.Equal(e.UserId, user.Id.Value);
+        Assert.Empty(user.Roles);
+        Assert.Empty(_f.Outbox.Messages);
+    }
+
+    [Fact]
+    public async Task The_seeded_administrator_gets_the_administrator_role_and_the_seed_roles()
+    {
+        _f.Seed.Roles.Add(new AuthorizationSeed.SeedRole { Name = "Demo", Permissions = ["Sales.Customers.View"] });
+        await new EnsureSystemRolesCommandHandler(_f.Roles, _f.Users, _f.Snapshots, _f.Seed, _f.UnitOfWork, _f.Clock)
+            .Handle(new EnsureSystemRolesCommand(), default);
+        var e = Registered("Admin");
+
+        await Users().HandleAsync(e, default);
+
+        var admin = Assert.Single(_f.Users.All);
+        Assert.True(admin.HasRole(SystemRoles.PlatformAdministrator.Id));
+        Assert.Equal(2, admin.Roles.Count);
+        var snapshot = Assert.Single(_f.SnapshotsOf(e.UserId));
+        Assert.Contains("Authorization.UserRoles.Manage", snapshot.Permissions);
+        Assert.Contains("Sales.Customers.View", snapshot.Permissions);
+    }
+
+    [Fact]
+    public async Task An_external_user_with_the_administrators_name_gets_nothing()
+    {
+        await new EnsureSystemRolesCommandHandler(_f.Roles, _f.Users, _f.Snapshots, _f.Seed, _f.UnitOfWork, _f.Clock)
+            .Handle(new EnsureSystemRolesCommand(), default);
+
+        await Users().HandleAsync(Registered("admin", UserEventsHandler.ExternalSource), default);
+
+        Assert.Empty(Assert.Single(_f.Users.All).Roles);
+        Assert.Empty(_f.Outbox.Messages);
+    }
+
+    [Fact]
+    public async Task A_deactivated_user_gets_an_empty_snapshot_and_a_reactivated_one_gets_the_roles_back()
+    {
+        var ahmed = _f.AddUser("ahmed", _f.AddRole("Viewer", "Sales.Customers.View"));
+
+        Assert.True(await Users().HandleAsync(new UserDeactivated(ahmed.Id.Value, Fakes.T0.AddMinutes(1)), default));
+        Assert.True(await Users().HandleAsync(new UserReactivated(ahmed.Id.Value, Fakes.T0.AddMinutes(2)), default));
+
+        var snapshots = _f.SnapshotsOf(ahmed.Id.Value);
+        Assert.Empty(snapshots[0].Permissions);
+        Assert.Equal(["Sales.Customers.View"], snapshots[1].Permissions);
+        Assert.Single(ahmed.Roles);
+    }
+
+    [Fact]
+    public async Task A_redelivered_deactivation_publishes_nothing_more()
+    {
+        var ahmed = _f.AddUser("ahmed", _f.AddRole("Viewer", "Sales.Customers.View"));
+        var e = new UserDeactivated(ahmed.Id.Value, Fakes.T0.AddMinutes(1));
+
+        await Users().HandleAsync(e, default);
+        await Users().HandleAsync(e, default);
+
+        Assert.Single(_f.SnapshotsOf(ahmed.Id.Value));
+    }
+
+    [Fact]
+    public async Task Events_of_unknown_users_are_skipped() =>
+        Assert.False(await Users().HandleAsync(new UserDeactivated(Guid.NewGuid(), Fakes.T0), default));
+
+    [Fact]
+    public async Task A_profile_update_is_copied()
+    {
+        var ahmed = _f.AddUser("ahmed");
+
+        await Users().HandleAsync(new UserUpdated(ahmed.Id.Value, "ahmed", "new@company.local", "Ahmed A.", Fakes.T0.AddMinutes(1)), default);
+
+        Assert.Equal("new@company.local", ahmed.Email);
+        Assert.Equal("Ahmed A.", ahmed.DisplayName);
+    }
+
+    [Fact]
+    public async Task The_first_manifest_of_a_service_creates_its_catalog()
+    {
+        var manifest = new PermissionsManifest("Payments", "p1",
+            [new PermissionDefinition("Payments.Invoices.View", "View invoices", "عرض الفواتير")], Fakes.T0);
+
+        var outcome = await new PermissionsManifestReceivedHandler(_f.Catalogs, _f.Clock).HandleAsync(manifest, default);
+
+        Assert.Equal(ManifestOutcome.Applied, outcome.Value);
+        Assert.Contains("Payments.Invoices.View", await _f.Catalogs.GetActiveCodesAsync(default));
+    }
+
+    [Fact]
+    public async Task An_invalid_manifest_creates_nothing()
+    {
+        var manifest = new PermissionsManifest("Payments", "p1",
+            [new PermissionDefinition("Sales.Customers.View", "Steal", "سرقة")], Fakes.T0);
+
+        var outcome = await new PermissionsManifestReceivedHandler(_f.Catalogs, _f.Clock).HandleAsync(manifest, default);
+
+        Assert.True(outcome.IsFailure);
+        Assert.DoesNotContain(_f.Catalogs.All, c => c.Service == "Payments");
+    }
+
+    [Fact]
+    public void Unknown_user_ids_have_a_not_found_error() =>
+        Assert.Equal(BB.Domain.ErrorType.NotFound, UserAccessErrors.NotFound(new UserId(Guid.NewGuid())).Type);
+}

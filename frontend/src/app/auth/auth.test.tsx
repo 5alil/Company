@@ -6,6 +6,7 @@ import { env } from '@shared/config/env';
 import { renderWithProviders } from '@test/render';
 import { server } from '@test/setup';
 import { RequireAuth } from '../router/guards/RequireAuth';
+import { RequirePermission } from '../router/guards/RequirePermission';
 import type { CurrentUser } from './authApi';
 import { browserNavigation } from './browserNavigation';
 import { LoginPage } from './LoginPage';
@@ -150,5 +151,26 @@ describe('RequireAuth', () => {
     renderWithProviders(ui);
 
     expect(screen.getByText('app')).toBeInTheDocument();
+  });
+});
+
+describe('RequirePermission', () => {
+  const anyOf = ['Inventory.Warehouses.View', 'Inventory.Warehouses.Manage'];
+
+  it('opens the page when the user has any of the permissions', () => {
+    renderWithProviders(<RequirePermission permission={anyOf}>page</RequirePermission>, {
+      permissions: ['Inventory.Warehouses.Manage'],
+    });
+
+    expect(screen.getByText('page')).toBeInTheDocument();
+  });
+
+  it('shows Forbidden when the user has none of them', () => {
+    renderWithProviders(<RequirePermission permission={anyOf}>page</RequirePermission>, {
+      permissions: ['Sales.Customers.View'],
+    });
+
+    expect(screen.getByText('403')).toBeInTheDocument();
+    expect(screen.queryByText('page')).not.toBeInTheDocument();
   });
 });

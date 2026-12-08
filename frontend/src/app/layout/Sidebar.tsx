@@ -9,10 +9,10 @@ import { UserControls } from './UserControls';
 /** Built from every module's nav.ts, filtered by the user's permissions. On mobile it also holds the user controls. */
 export function Sidebar({ id }: { id: string }) {
   const { t } = useTranslation();
-  const { has } = usePermissions();
+  const { allows } = usePermissions();
 
   const sections = appModules
-    .map((module) => ({ name: module.name, items: module.nav.filter((item) => !item.permission || has(item.permission)) }))
+    .map((module) => ({ name: module.name, items: module.nav.filter((item) => !item.permission || allows(item.permission)) }))
     .filter((section) => section.items.length > 0);
 
   return (

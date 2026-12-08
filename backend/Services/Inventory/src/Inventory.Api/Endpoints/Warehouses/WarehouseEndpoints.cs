@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using BB.Web;
+using Inventory.Api.Permissions;
 using Inventory.Api.Requests;
 using Inventory.Application.Features.Warehouses;
 using Inventory.Application.Features.Warehouses.Commands.CreateWarehouse;
@@ -9,13 +10,14 @@ using Inventory.Application.Features.Warehouses.Commands.UpdateWarehouse;
 using Inventory.Application.Features.Warehouses.Queries.GetWarehouseById;
 using Inventory.Application.Features.Warehouses.Queries.ListWarehouses;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Platform.Authorization.Client.Enforcement;
 
 namespace Inventory.Api.Endpoints.Warehouses;
 
 /// <summary>HTTP surface of the Warehouses feature. Thin: binds input, calls the use-case handler, maps the result.</summary>
 public static class WarehouseEndpoints
 {
-    // TODO: require InventoryPermissions.WarehousesView / WarehousesManage once authentication is wired (Platform.Authorization.Client).
+    // Reads need Inventory.Warehouses.View (or Manage: who may change may also read), changes Inventory.Warehouses.Manage (docs/AUTH-PLAN.md §7).
     public static IEndpointRouteBuilder MapWarehouseEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/warehouses").WithTags("Warehouses");
@@ -23,12 +25,14 @@ public static class WarehouseEndpoints
         group.MapGet("/", ListWarehouses)
             .WithName("ListWarehouses")
             .WithSummary("List warehouses")
-            .WithDescription("One page of warehouses ordered by code. `search` matches code, name or location (case-insensitive).");
+            .WithDescription("One page of warehouses ordered by code. `search` matches code, name or location (case-insensitive).")
+            .RequirePermission(InventoryPermissions.WarehousesView, InventoryPermissions.WarehousesManage);
 
         group.MapGet("/{id:guid}", GetWarehouseById)
             .WithName("GetWarehouseById")
             .WithSummary("Get a warehouse")
-            .ProducesProblem(StatusCodes.Status404NotFound);
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .RequirePermission(InventoryPermissions.WarehousesView, InventoryPermissions.WarehousesManage);
 
         group.MapPost("/", CreateWarehouse)
             .WithName("CreateWarehouse")
@@ -36,7 +40,8 @@ public static class WarehouseEndpoints
             .WithDescription("Code, name and location are required. The code is stored upper-case and must be unique. "
                 + "400: invalid fields (`errors` is keyed by field). 409: the code is already used.")
             .ProducesValidationProblem(StatusCodes.Status400BadRequest)
-            .ProducesValidationProblem(StatusCodes.Status409Conflict);
+            .ProducesValidationProblem(StatusCodes.Status409Conflict)
+            .RequirePermission(InventoryPermissions.WarehousesManage);
 
         group.MapPut("/{id:guid}", UpdateWarehouse)
             .WithName("UpdateWarehouse")
@@ -44,18 +49,21 @@ public static class WarehouseEndpoints
             .WithDescription("Replaces code, name and location. Same rules as create.")
             .ProducesValidationProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status404NotFound)
-            .ProducesValidationProblem(StatusCodes.Status409Conflict);
+            .ProducesValidationProblem(StatusCodes.Status409Conflict)
+            .RequirePermission(InventoryPermissions.WarehousesManage);
 
         group.MapDelete("/{id:guid}", DeleteWarehouse)
             .WithName("DeleteWarehouse")
             .WithSummary("Delete a warehouse")
-            .ProducesProblem(StatusCodes.Status404NotFound);
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .RequirePermission(InventoryPermissions.WarehousesManage);
 
         group.MapPost("/republish", RepublishWarehouses)
             .WithName("RepublishWarehouses")
             .WithSummary("Republish every warehouse to Kafka")
             .WithDescription("Queues a `WarehouseUpdated` event for each warehouse on topic `inventory.warehouses.v1`, "
-                + "so consumers (e.g. Sales) can rebuild their copy. Returns how many events were queued.");
+                + "so consumers (e.g. Sales) can rebuild their copy. Returns how many events were queued.")
+            .RequirePermission(InventoryPermissions.WarehousesManage);
 
         return app;
     }

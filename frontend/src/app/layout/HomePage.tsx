@@ -7,8 +7,8 @@ import { StatusPage } from '../errors/StatusPage';
 /** `/`: go to the first sidebar entry the user can open, or show a welcome message. */
 export function HomePage() {
   const { t } = useTranslation();
-  const { has } = usePermissions();
-  const first = appModules.flatMap((module) => module.nav).find((item) => !item.permission || has(item.permission));
+  const { allows } = usePermissions();
+  const first = appModules.flatMap((module) => module.nav).find((item) => !item.permission || allows(item.permission));
 
   if (first) return <Navigate to={first.path} replace />;
   return (

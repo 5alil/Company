@@ -5,6 +5,7 @@ using BB.Security;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Options;
+using Platform.Authorization.Client.Enforcement;
 using Web.Bff.RateLimiting;
 
 namespace Web.Bff.Auth;
@@ -148,13 +149,25 @@ public static class AuthEndpoints
         return TypedResults.NoContent();
     }
 
-    /// <summary>The signed-in user, from the access token. Permissions: phase 2 placeholder (see <see cref="BffAuthOptions.InterimPermissions"/>).</summary>
-    private static CurrentUserResponse Me(ICurrentUser user, IOptions<BffAuthOptions> options) =>
-        new(
+    /// <summary>
+    /// The signed-in user, from the access token, with their effective permissions from this gateway's own copy of the
+    /// Authorization snapshots (docs/AUTH-PLAN.md §7): never from the token. 503 until that copy has been read.
+    /// </summary>
+    private static Results<Ok<CurrentUserResponse>, ProblemHttpResult> Me(ICurrentUser user, IPermissionChecker permissions, HttpContext http)
+    {
+        if (!permissions.IsReady)
+        {
+            return TypedResults.Problem(
+                title: "Permissions loading", detail: "Try again shortly.", statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+
+        http.Response.Headers.CacheControl = "no-store";
+        return TypedResults.Ok(new CurrentUserResponse(
             user.RequiredUserId.ToString(),
             user.Name ?? user.UserName ?? string.Empty,
             user.Email ?? string.Empty,
-            options.Value.InterimPermissions);
+            [.. permissions.GetPermissions(http.User).Order(StringComparer.Ordinal)]));
+    }
 
     private static Ok<AccessTokenResponse> Issue(HttpContext http, AuthCookies cookies, TokenResult result)
     {

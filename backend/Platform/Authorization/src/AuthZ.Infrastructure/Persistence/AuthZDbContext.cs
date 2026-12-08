@@ -1,0 +1,34 @@
+using AuthZ.Domain.Roles;
+using BB.Messaging.Inbox;
+using BB.Messaging.Outbox;
+using Microsoft.EntityFrameworkCore;
+using Catalog = AuthZ.Domain.PermissionCatalog.PermissionCatalog;
+using UserAccessAggregate = AuthZ.Domain.UserAccess.UserAccess;
+
+namespace AuthZ.Infrastructure.Persistence;
+
+/// <summary>
+/// EF Core DbContext of the Authorization service. Every table lives in the AUTHZ schema: the permission catalog
+/// (PERMISSION_SERVICES, PERMISSIONS), roles (ROLES, ROLE_PERMISSIONS), users and their roles (USERS, USER_ROLES), and
+/// the Kafka inbox and outbox.
+/// </summary>
+public sealed class AuthZDbContext(DbContextOptions<AuthZDbContext> options) : DbContext(options)
+{
+    public const string Schema = "AUTHZ";
+
+    public DbSet<Catalog> Catalogs => Set<Catalog>();
+
+    public DbSet<Role> Roles => Set<Role>();
+
+    public DbSet<UserAccessAggregate> Users => Set<UserAccessAggregate>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.HasDefaultSchema(Schema);
+        modelBuilder.ApplyConfigurationsFromAssembly(typeof(AuthZDbContext).Assembly);
+
+        // OUTBOX_MESSAGES: snapshots waiting to be sent to Kafka; INBOX_MESSAGES: manifests and user events already handled.
+        modelBuilder.ApplyConfiguration(new OutboxMessageConfiguration());
+        modelBuilder.ApplyConfiguration(new InboxMessageConfiguration());
+    }
+}

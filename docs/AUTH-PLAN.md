@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Agreed plan. Phases 0, 1 and 2 done (2026-12-08); phase 3 next |
+| Status | Agreed plan. Phases 0 to 3 done (2026-12-08); phase 4 (admin console) next |
 | Date | 2026-12-08 |
 | Scope | New `Platform/Identity` service, the existing `Platform/Authorization` scaffold, `Web.Bff`, `BB.Security`, frontend login and admin screens |
 
@@ -249,8 +249,11 @@ Steps 6 to 9 are the **only part that changes** when SSO arrives. The frontend c
    (userId, permissions, version) to the **compacted** topic `authz.effective-permissions.v1`, key = userId.
 2. `SnapshotConsumer` in every service (and in `Web.Bff`) reads the topic from the beginning at startup and keeps
    `PermissionCache` up to date. The service reports **ready** only after it has caught up.
-3. Enforcement: `.RequirePermission(SalesPermissions.CustomersView)` on minimal-API endpoints (endpoint filter plus
-   authorization policy). Unknown user, missing permission or cold cache → `403`.
+3. Enforcement: `.RequirePermission(SalesPermissions.CustomersView)` on minimal-API endpoints (an authorization
+   requirement checked against the cache; several codes mean "any of them"). Unknown user, missing permission or cold
+   cache → `403`. Reads accept `View` **or** `Manage` (who may change a resource may also read it), so a role with only
+   `Inventory.Warehouses.Manage` works on its own. A service refuses to start when an endpoint has neither a permission
+   nor `AllowAnonymous()` (`VerifyEveryEndpointRequiresAPermission`).
 
 ### Bootstrapping
 
@@ -286,11 +289,12 @@ Steps 6 to 9 are the **only part that changes** when SSO arrives. The frontend c
 
 | Table | Main columns |
 |---|---|
-| `PERMISSIONS` | Code, Service, DisplayNameAr, DisplayNameEn, Description, IsDeprecated, LastSeenVersion |
-| `ROLES` | Id, Name, Description, IsSystem |
+| `PERMISSION_SERVICES` | Service, ManifestVersion, ManifestPublishedAtUtc, LastManifestReceivedAtUtc (one row per service: the catalog aggregate) |
+| `PERMISSIONS` | Service, Code, DisplayNameEn, DisplayNameAr, DescriptionEn, DescriptionAr, IsDeprecated, DeprecatedAtUtc, LastSeenVersion |
+| `ROLES` | Id, Name, NormalizedName (unique), Description, IsSystem, CreatedAtUtc, UpdatedAtUtc |
 | `ROLE_PERMISSIONS` | RoleId, PermissionCode |
 | `USER_ROLES` | UserId, RoleId, AssignedBy, AssignedAtUtc |
-| `USERS` | copy fed by `identity.users.v1` (id, name, email, status) for user pickers |
+| `USERS` | copy fed by `identity.users.v1` (id, user name, email, display name, external, active) for user pickers, plus PermissionsVersion (snapshot version, concurrency token) |
 | `INBOX_MESSAGES`, `OUTBOX_MESSAGES` | from `BB.Messaging` |
 
 ---
@@ -304,8 +308,8 @@ Steps 6 to 9 are the **only part that changes** when SSO arrives. The frontend c
 | `authz.effective-permissions.v1` (**compacted**) | Authorization | `EffectivePermissionsSnapshot` | userId | every service, `Web.Bff` |
 | `identity.security-events.v1` | Identity | `SignInSucceeded`, `SignInFailed`, `UserLockedOut`, `PasswordChanged`, `SessionRevoked` | userId | Audit |
 
-- Topics are created in `backend/docker-compose.kafka.yml` (auto-creation is off). The compacted topic needs
-  `cleanup.policy=compact`.
+- Topics are created in `backend/docker-compose.kafka.yml` (auto-creation is off). Both `authz.*` topics are
+  compacted (`cleanup.policy=compact`): the latest manifest of every service and the latest snapshot of every user stay.
 - Same reliability rules as the warehouse example: outbox on the producer side, inbox on the consumer side.
 - The acting user travels as a new `user-id` header in `MessageHeaders`, so the Audit service can record the actor of
   changes made through events.
@@ -586,9 +590,9 @@ Every phase is delivered the same way:
     `sid`, ...), clock skew 30 s.
   - **Rate limits** (per IP, fixed window, `429` problem + `Retry-After`, section `RateLimiting`): password posts
     (`/identity/account/*`) 10/min, `/bff/auth/login` + `/token` 30/min, `/bff/auth/refresh` 30/min.
-  - **`/bff/auth/me` permissions:** until phase 3, every signed-in user gets `BffAuth:InterimPermissions` (the four
-    Sales/Inventory permissions), matching what the services allow today (a valid token). An empty list shows the
-    "no access yet" page. Phase 3 replaces this with the real permissions.
+  - **`/bff/auth/me` permissions:** until phase 3, every signed-in user got `BffAuth:InterimPermissions` (the four
+    Sales/Inventory permissions), matching what the services allowed then (a valid token). An empty list shows the
+    "no access yet" page. Phase 3 replaced this with the real permissions (the setting is gone).
   - **Frontend:** `/login` (user name, password, lockout and rate-limit messages, forced password change with the
     server's policy errors), "no access yet" page (signed in, no permissions), silent refresh in `httpClient`
     (single-flight; before a request leaves with a token that expires within 30 s, and once on the first `401`, then one
@@ -607,7 +611,7 @@ Every phase is delivered the same way:
     forced password change, foreign `returnUrl` ignored, "no access yet"). Backend: no new test project (none exists for
     Web.Bff or BB.Security in the scaffold); the BFF behaviour was checked against the running services.
 
-### Phase 3: Authorization service and enforcement
+### Phase 3: Authorization service and enforcement (done 2026-12-08)
 
 - **Delivered:**
   - `AuthZ.Api` implemented on **5063**, schema `AUTHZ`, migrations: permission catalog, roles, user roles, effective
@@ -620,6 +624,69 @@ Every phase is delivered the same way:
 - **Demo (through Swagger, screens come in phase 4):** the catalog lists Sales and Inventory permissions; a user with
   only `Sales.Customers.View` can list customers, gets `403` on create, and gets `403` on warehouses; after adding a role
   with `Inventory.Warehouses.Manage` the warehouses calls work within about a second, with no new sign-in.
+
+- **Report (implementation notes):**
+  - **AuthZ.Api (5063, schema `AUTHZ`, migration `InitialAuthZ`).** Aggregates: `PermissionCatalog` (one per service;
+    a manifest adds, renames and deprecates; a manifest older than the one applied is ignored, an invalid one changes
+    nothing and is logged), `Role` (name unique ignoring case; codes `Module.Resource.Action`; a code added to a role
+    must be active in the catalog, a deprecated code it already holds may stay), `UserAccess` (copy of the Identity user
+    plus role assignments). `EffectivePermissionsCalculator`: union of the user's roles, empty for a deactivated user.
+    Every change (role edited or deleted, role assigned or removed, user deactivated or reactivated) publishes a
+    snapshot per affected user through the outbox; `USERS.PERMISSIONS_VERSION` numbers them (the cache ignores an older
+    version arriving late) and is the concurrency token. Consumers: `identity.users.v1` and
+    `authz.permission-manifests.v1`, both through the inbox.
+  - **Admin API (shaped for phase 4):** `GET /catalog?includeDeprecated=` (`Authorization.Catalog.View` or
+    `Authorization.Roles.Manage`, the role editor needs it); `GET /roles`, `/roles/{id}`, `/roles/{id}/users`
+    (`Authorization.Roles.View`); `POST /roles`, `PUT /roles/{id}`, `DELETE /roles/{id}` (`Authorization.Roles.Manage`);
+    `GET /users?search=&withoutRoles=&page=&pageSize=`, `GET /users/{id}` (roles plus effective permissions with the
+    roles granting them; `Authorization.Roles.View` or `Authorization.UserRoles.Manage`); `POST /users/{id}/roles
+    {roleId}`, `DELETE /users/{id}/roles/{roleId}` (`Authorization.UserRoles.Manage`). Errors are problem details: `400`
+    with `errors.permissions`, `409` for a duplicate name, a system role, or the last administrator.
+  - **Bootstrapping:** at start AuthZ creates or syncs the system role "Platform Administrator" (fixed id, the seven
+    admin permissions of §7, read-only: no edit, no delete) and the roles of `AuthZ:Seed:Roles`. When Identity
+    registers a **local** user whose name is `AuthZ:Seed:AdministratorUserName` (`admin`), that user gets the system
+    role and the seed roles. The last active holder of the system role cannot lose it (`409`).
+    **Business access for the demo:** `appsettings.Development.json` seeds the ordinary role "Sales and Inventory
+    (local demo)" with the four Sales/Inventory codes listed one by one (no wildcard) and gives it to `admin`. It is a
+    normal role: admins can edit or delete it, and other environments start without it.
+  - **`Platform.Authorization.Client`:** `AddPlatformAuthorization(configuration, declare)` registers the
+    `PermissionsRegistry` (checked at start: own module prefix, three parts, Arabic and English names, no duplicates),
+    `ManifestPublisher` (at every start, key = service, version = hash of the content, retries until Kafka answers),
+    `SnapshotConsumer` (assigns every partition from the beginning and commits nothing, so each instance holds every
+    user; ready once every partition reached its end), `PermissionCache`, the authorization handler (fail closed) and
+    the `/health/ready` check. `.RequirePermission(...)` adds the requirement plus `401`/`403` to the OpenAPI document.
+  - **Services:** Sales and Inventory declare their codes (`SalesPermissions.Declare`, `InventoryPermissions.Declare`);
+    every endpoint has one; reads accept View or Manage; Sales' warehouse copy needs `Sales.Customers.View` (it feeds
+    the customer form). Identity's `/users` API keeps its token policy and adds `Identity.Users.View` (reads; or
+    Manage), `Identity.Users.Manage` (changes) and `Identity.Sessions.Manage` (sessions). Identity's OIDC and account
+    endpoints stay public, so the startup check is not used there.
+  - **Web.Bff:** reads the snapshot topic itself (declares nothing); `/bff/auth/me` returns the user's sorted codes from
+    that cache (`503` until it has caught up) with `Cache-Control: no-store`; `BffAuth:InterimPermissions` removed. New
+    routes `/api/authz/*` (plus `openapi/`, `swagger/`) and the "Authorization" entry in `/swagger`.
+  - **Frontend:** actions were already behind `<Can>`. Route and sidebar permissions now accept a list meaning "any of"
+    (`AnyOfPermissions`), so the Customers and Warehouses pages open with View or Manage, like the API.
+  - **Kafka wipe:** services resend their manifest at start; AuthZ reads its own snapshot topic with the same client
+    and, once caught up, republishes every snapshot that is missing or differs from the database
+    (`SnapshotReconciler`). Not covered: Identity does not resend `identity.users.v1`, so with a wiped topic **and** a
+    new AUTHZ schema, users already in Identity stay unknown to Authorization until Identity republishes (a follow-up,
+    like Inventory's `republish`).
+  - **Demo run (2026-12-08, the five services from `dotnet run`, scripted through Web.Bff on 5016 with the browser's
+    code + PKCE flow):** the catalog listed Authorization (4), Identity (3), Inventory (2) and Sales (2) with Arabic
+    names; `admin` signed in and `/bff/auth/me` returned 11 codes; admin created user `phase3.*` (Identity) and role
+    "Customers viewer" (`Sales.Customers.View`) and assigned it; the user changed the temporary password and signed in:
+    `/bff/auth/me` → `["Sales.Customers.View"]`, `GET /api/sales/customers` → `200`, `POST /api/sales/customers` →
+    `403`, `GET /api/inventory/warehouses` → `403`. Admin created role "Warehouse manager" (`Inventory.Warehouses.Manage`
+    only) and assigned it: with the **same access token** `GET /api/inventory/warehouses` → `200` after **279 ms**;
+    removing the role → `403` after 503 ms. Also: `PUT`/`DELETE` of the system role → `409`, a role with
+    `Sales.Orders.Delete` → `400 errors.permissions`, the user on `/api/authz/roles` and `/api/identity/users` → `403`,
+    AuthZ without a token → `401`. Every service reported `/health/ready` → `200` after catching up.
+  - **Tests:** `AuthZ.Domain.Tests` (48: permission codes, manifests apply/deprecate/stale/invalid, roles, system role,
+    user access, calculator), `AuthZ.Application.Tests` (32, in-memory fakes: role use cases and snapshots, assignment
+    versions, last administrator, bootstrap, deactivation → empty snapshot, manifests, reconcile),
+    `AuthZ.ArchitectureTests` (new: layers, contracts-only cross-service references, a client library without AuthZ
+    internals), `Platform.Authorization.Client.Tests` (27: registry, cache versions and readiness, fail-closed handler,
+    any-of requirements, the startup check). Identity's architecture test now allows other services' `*.Contracts`.
+    Frontend: `RequirePermission` any-of tests.
 
 ### Phase 4: Admin console (the management dashboard)
 

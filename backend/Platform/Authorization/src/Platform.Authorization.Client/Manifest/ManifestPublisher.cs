@@ -1,6 +1,64 @@
+using System.Text;
+using System.Text.Json;
+using AuthZ.Contracts;
+using AuthZ.Contracts.Events;
+using BB.Messaging;
+using Confluent.Kafka;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
 namespace Platform.Authorization.Client.Manifest;
 
-// TODO: Publishes the permissions manifest on startup.
-public sealed class ManifestPublisher
+/// <summary>
+/// Publishes the service's <see cref="PermissionsManifest"/> to <c>authz.permission-manifests.v1</c> (key = service name)
+/// once at startup, retrying until Kafka takes it. Sent directly rather than through an outbox: the manifest is rebuilt
+/// at every start and publishing it twice is harmless.
+/// </summary>
+internal sealed class ManifestPublisher(
+    PermissionsRegistry registry,
+    KafkaProducer producer,
+    TimeProvider timeProvider,
+    ILogger<ManifestPublisher> logger) : BackgroundService
 {
+    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(10);
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var manifest = registry.BuildManifest(timeProvider.GetUtcNow().UtcDateTime);
+        var message = new Message<string, string>
+        {
+            Key = manifest.Service,
+            Value = JsonSerializer.Serialize(manifest, MessageHeaders.JsonOptions),
+            Headers = new Headers
+            {
+                { MessageHeaders.MessageId, Encoding.UTF8.GetBytes(Guid.NewGuid().ToString()) },
+                { MessageHeaders.EventType, Encoding.UTF8.GetBytes(nameof(PermissionsManifest)) },
+            },
+        };
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                var result = await producer.Producer.ProduceAsync(Topics.PermissionManifests, message, stoppingToken);
+                logger.LogInformation("Published the permissions manifest of {Service} ({Count} permissions, version {Version}) [partition {Partition} @ offset {Offset}]",
+                    manifest.Service, manifest.Permissions.Count, manifest.Version, result.Partition.Value, result.Offset.Value);
+                return;
+            }
+            catch (ProduceException<string, string> ex)
+            {
+                logger.LogWarning("Could not publish the permissions manifest of {Service}: {Reason}; retrying in {Delay}",
+                    manifest.Service, ex.Error.Reason, RetryDelay);
+            }
+
+            try
+            {
+                await Task.Delay(RetryDelay, timeProvider, stoppingToken);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+        }
+    }
 }

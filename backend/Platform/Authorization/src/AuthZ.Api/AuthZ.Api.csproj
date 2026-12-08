@@ -5,8 +5,17 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\AuthZ.Application\AuthZ.Application.csproj" />
     <ProjectReference Include="..\AuthZ.Infrastructure\AuthZ.Infrastructure.csproj" />
+    <ProjectReference Include="..\Platform.Authorization.Client\Platform.Authorization.Client.csproj" />
     <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Web\BB.Web.csproj" />
     <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Security\BB.Security.csproj" />
     <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Observability\BB.Observability.csproj" />

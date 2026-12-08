@@ -1,5 +1,5 @@
 import type { RouteObject } from 'react-router';
-import type { Permission } from '@shared/auth/permissions';
+import type { AnyOfPermissions } from '@shared/auth/permissions';
 
 /**
  * Contract between app/ and a business module. Each modules/<m>/index.ts exports one of these;
@@ -12,13 +12,14 @@ export interface NavItem {
   /** Absolute path, e.g. `/sales/orders`. */
   path: string;
   icon?: string;
-  /** Hidden from the sidebar when the user lacks it. */
-  permission?: Permission;
+  /** Hidden from the sidebar when the user has none of these. */
+  permission?: AnyOfPermissions;
 }
 
 /** Route metadata read by app/router to wrap routes in <RequirePermission>. */
 export interface ModuleRouteHandle {
-  permission?: Permission;
+  /** Forbidden page when the user has none of these. */
+  permission?: AnyOfPermissions;
 }
 
 export type ModuleRoute = RouteObject & { handle?: ModuleRouteHandle; children?: ModuleRoute[] };

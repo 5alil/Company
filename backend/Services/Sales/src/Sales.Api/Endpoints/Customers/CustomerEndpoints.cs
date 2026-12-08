@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using BB.Web;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Platform.Authorization.Client.Enforcement;
+using Sales.Api.Permissions;
 using Sales.Api.Requests;
 using Sales.Application.Features.Customers;
 using Sales.Application.Features.Customers.Commands.CreateCustomer;
@@ -14,7 +16,7 @@ namespace Sales.Api.Endpoints.Customers;
 /// <summary>HTTP surface of the Customers feature. Thin: binds input, calls the use-case handler, maps the result.</summary>
 public static class CustomerEndpoints
 {
-    // TODO: require SalesPermissions.CustomersView / CustomersManage once authentication is wired (Platform.Authorization.Client).
+    // Reads need Sales.Customers.View (or Manage: who may change may also read), changes Sales.Customers.Manage (docs/AUTH-PLAN.md §7).
     public static IEndpointRouteBuilder MapCustomerEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/customers").WithTags("Customers");
@@ -22,12 +24,14 @@ public static class CustomerEndpoints
         group.MapGet("/", ListCustomers)
             .WithName("ListCustomers")
             .WithSummary("List customers")
-            .WithDescription("One page of customers ordered by name. `search` matches name or email (case-insensitive) or phone.");
+            .WithDescription("One page of customers ordered by name. `search` matches name or email (case-insensitive) or phone.")
+            .RequirePermission(SalesPermissions.CustomersView, SalesPermissions.CustomersManage);
 
         group.MapGet("/{id:guid}", GetCustomerById)
             .WithName("GetCustomerById")
             .WithSummary("Get a customer")
-            .ProducesProblem(StatusCodes.Status404NotFound);
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .RequirePermission(SalesPermissions.CustomersView, SalesPermissions.CustomersManage);
 
         group.MapPost("/", CreateCustomer)
             .WithName("CreateCustomer")
@@ -36,7 +40,8 @@ public static class CustomerEndpoints
                 + "`defaultWarehouseId` is optional and must be an active warehouse from GET /warehouses. "
                 + "400: invalid fields (`errors` is keyed by field). 409: the email is already used.")
             .ProducesValidationProblem(StatusCodes.Status400BadRequest)
-            .ProducesValidationProblem(StatusCodes.Status409Conflict);
+            .ProducesValidationProblem(StatusCodes.Status409Conflict)
+            .RequirePermission(SalesPermissions.CustomersManage);
 
         group.MapPut("/{id:guid}", UpdateCustomer)
             .WithName("UpdateCustomer")
@@ -44,12 +49,14 @@ public static class CustomerEndpoints
             .WithDescription("Replaces name, email and phone. Same rules as create.")
             .ProducesValidationProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status404NotFound)
-            .ProducesValidationProblem(StatusCodes.Status409Conflict);
+            .ProducesValidationProblem(StatusCodes.Status409Conflict)
+            .RequirePermission(SalesPermissions.CustomersManage);
 
         group.MapDelete("/{id:guid}", DeleteCustomer)
             .WithName("DeleteCustomer")
             .WithSummary("Delete a customer")
-            .ProducesProblem(StatusCodes.Status404NotFound);
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .RequirePermission(SalesPermissions.CustomersManage);
 
         return app;
     }

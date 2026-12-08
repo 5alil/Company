@@ -1,5 +1,61 @@
+using System.Text.Json.Serialization;
+using AuthZ.Api.Endpoints.Catalog;
+using AuthZ.Api.Endpoints.Roles;
+using AuthZ.Api.Endpoints.UserAccess;
+using AuthZ.Api.Permissions;
+using AuthZ.Api.Seeding;
+using AuthZ.Api.Snapshots;
+using AuthZ.Application;
+using AuthZ.Application.Abstractions;
+using AuthZ.Application.Seeding;
+using AuthZ.Infrastructure;
+using AuthZ.Infrastructure.Persistence;
+using BB.Security;
+using BB.Web;
+using Platform.Authorization.Client;
+using Platform.Authorization.Client.Enforcement;
+
+const string ApiTitle = "Authorization";
+
 var builder = WebApplication.CreateBuilder(args);
 
+// Strict numbers: the OpenAPI document then types ints as `integer` (not `integer | string`) for the generated TS client.
+builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.NumberHandling = JsonNumberHandling.Strict);
+builder.Services.AddProblemDetails();
+builder.Services.AddServiceApiDocs(ApiTitle,
+    "Authorization service: the permission catalog (from the services' manifests), roles, and users' roles. Every change "
+    + "publishes the affected users' effective permissions to Kafka, so services apply it within about a second. "
+    + "Errors are RFC 7807 problem details.");
+builder.Services.AddAuthZApplication(builder.Configuration.GetSection("AuthZ:Seed").Get<AuthorizationSeed>() ?? new AuthorizationSeed());
+builder.Services.AddAuthZInfrastructure(builder.Configuration);
+// A valid access token from Identity (BB.Security), then a permission per endpoint, checked like in every other service:
+// Authorization reads its own snapshots from Kafka (it does not ask its database on each request).
+builder.Services.AddPlatformAuthentication(builder.Configuration);
+builder.Services.AddPlatformAuthorization(builder.Configuration, AuthorizationPermissions.Declare);
+builder.Services.AddSingleton<IPublishedSnapshots, PublishedSnapshots>();
+builder.Services.AddHostedService<SnapshotReconciler>();
+
 var app = builder.Build();
+
+app.UseGatewayForwardedHeaders();
+app.UseExceptionHandler();
+app.UseStatusCodePages();
+
+if (app.Environment.IsDevelopment())
+{
+    // Dev convenience: bring the AUTHZ schema up to date on start. Other environments run migrations in the pipeline.
+    await app.Services.MigrateAuthZDatabaseAsync();
+}
+
+await app.Services.SeedAuthZAsync();
+
+app.MapServiceApiDocs(ApiTitle);
+app.UsePlatformAuthentication();
+app.MapGet("/health", () => TypedResults.Ok(new { status = "ok", service = "authorization" })).ExcludeFromDescription().AllowAnonymous();
+app.MapPlatformReadiness();
+app.MapCatalogEndpoints();
+app.MapRoleEndpoints();
+app.MapUserAccessEndpoints();
+app.VerifyEveryEndpointRequiresAPermission();
 
 app.Run();

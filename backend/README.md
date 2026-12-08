@@ -78,13 +78,55 @@ dotnet run --project Platform/Identity/src/Identity.Api --launch-profile http   
   (disabled → refused) and enforces the 7-day session limit.
 - Signing/encryption keys: development certificates in Development; `Identity:Keys:*` (PKCS#12 files) elsewhere.
 
+### Platform service: Authorization (permissions, roles, user roles)
+
+`Platform/Authorization`, phase 3 of [docs/AUTH-PLAN.md](../docs/AUTH-PLAN.md). Same layering:
+`AuthZ.Domain` (`PermissionCatalog` per service with deprecation, `Roles` with the read-only system role, `UserAccess`
+= copy of the Identity user + role assignments, `Services/EffectivePermissionsCalculator`),
+`AuthZ.Application` (`Features/PermissionCatalog`, `Features/Roles`, `Features/UserAccess`, the snapshot publisher,
+handlers for Identity's user events and the services' manifests, `Seeding/SystemRoles.cs`),
+`AuthZ.Infrastructure` (Oracle `AUTHZ` schema, outbox, inbox consumers of `identity.users.v1` and
+`authz.permission-manifests.v1`), `AuthZ.Api` (`Endpoints/Catalog`, `Endpoints/Roles`, `Endpoints/UserAccess`, seeding,
+`Snapshots/SnapshotReconciler.cs`). Own API on :5063, routed by Web.Bff as `/api/authz/*`. Publishes
+`authz.effective-permissions.v1` (compacted, key = user id) through the outbox.
+
+```
+docker exec company-oracle createAppUser AUTHZ AuthzDev123 FREEPDB1   # once
+dotnet run --project Platform/Authorization/src/AuthZ.Api            # migrations + Platform Administrator role
+```
+
+- Bootstrapping: `AuthZ:Seed:AdministratorUserName` (`admin`) gets the system role "Platform Administrator" when
+  Identity registers that local user; `AuthZ:Seed:Roles` lists extra ordinary roles for them (Development: the
+  four Sales/Inventory permissions, spelled out).
+- Start Identity's events flowing first: AuthZ learns users only from `identity.users.v1`.
+
+### Enforcing permissions in a service (`Platform.Authorization.Client`)
+
+```csharp
+// Program.cs, after AddPlatformAuthentication(...)
+builder.Services.AddPlatformAuthorization(builder.Configuration, SalesPermissions.Declare);
+...
+app.MapPlatformReadiness();                     // /health/ready: 200 once every user's permissions were read
+app.MapCustomerEndpoints();
+app.VerifyEveryEndpointRequiresAPermission();   // startup fails if an endpoint has no permission and is not AllowAnonymous
+
+// an endpoint (several codes = any of them)
+group.MapGet("/", ListCustomers).RequirePermission(SalesPermissions.CustomersView, SalesPermissions.CustomersManage);
+```
+
+- `XxxPermissions.Declare(PermissionsRegistry)` lists the codes (`<Service>.<Resource>.<Action>`) with English and
+  Arabic names; the manifest is published to `authz.permission-manifests.v1` at every start.
+- The snapshot topic is read whole by every instance (no committed consumer group), so the cache is complete on each
+  instance. Fail closed: unknown user, missing permission or cache still loading → `403`.
+- Needs the `Kafka` section (`BootstrapServers`, `ClientId`). Web.Bff uses it without declarations, for `/bff/auth/me`.
+
 ### API documentation (Swagger UI, Development only)
 
 | URL | What |
 |---|---|
 | http://localhost:5016/swagger | All services on one page (gateway), pick one in "Select a definition" |
-| http://localhost:5016/api/sales/swagger, http://localhost:5016/api/inventory/swagger, http://localhost:5016/api/identity/swagger | One service, through the gateway |
-| http://localhost:5087/swagger, http://localhost:5071/swagger, http://localhost:5061/swagger | One service, direct |
+| http://localhost:5016/api/sales/swagger, http://localhost:5016/api/inventory/swagger, http://localhost:5016/api/identity/swagger, http://localhost:5016/api/authz/swagger | One service, through the gateway |
+| http://localhost:5087/swagger, http://localhost:5071/swagger, http://localhost:5061/swagger, http://localhost:5063/swagger | One service, direct |
 | `<service>/openapi/v1.json` | The OpenAPI document (also what orval reads) |
 
 - Set up once in `BB.Web/ApiDocumentationExtensions.cs` (`AddServiceApiDocs`, `UseGatewayForwardedHeaders`, `MapServiceApiDocs`); a new service calls these three in `Program.cs`.
@@ -106,7 +148,8 @@ dotnet run --project Platform/Identity/src/Identity.Api --launch-profile http   
 
 - Issuer: `Identity:Issuer` (`http://localhost:5061/`) is also `Authentication:Authority` of Web.Bff, Sales and Inventory.
   Browsers reach Identity only through the gateway paths above; details and reasons in AUTH-PLAN §10 and the phase 2 report.
-- A new endpoint is protected by default. Mark a public one with `.AllowAnonymous()` (as `/health`).
+- A new endpoint needs a token by default, and a permission (`.RequirePermission(...)`, see above) or the service does
+  not start. Mark a public one with `.AllowAnonymous()` (as `/health`).
 - Several Web.Bff instances would need a shared Data Protection key ring (cookie encryption) and sticky sessions or a
   shared store for the single-flight refresh.
 

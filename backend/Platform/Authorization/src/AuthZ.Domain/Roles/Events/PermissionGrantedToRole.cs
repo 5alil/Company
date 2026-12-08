@@ -1,4 +1,6 @@
+using BB.Domain;
+
 namespace AuthZ.Domain.Roles.Events;
 
-// TODO: Domain event: a permission was granted to a role.
-public sealed record PermissionGrantedToRole;
+/// <summary>Domain event: a permission was added to a role (every user with the role gets it).</summary>
+public sealed record PermissionGrantedToRole(RoleId RoleId, string PermissionCode) : IDomainEvent;

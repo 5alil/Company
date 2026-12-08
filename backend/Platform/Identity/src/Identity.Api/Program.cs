@@ -4,11 +4,13 @@ using Identity.Api.Endpoints.Account;
 using Identity.Api.Endpoints.Connect;
 using Identity.Api.Endpoints.Users;
 using Identity.Api.OpenIdConnect;
+using Identity.Api.Authorization;
 using Identity.Api.Seeding;
 using Identity.Application;
 using Identity.Domain.Users.Policies;
 using Identity.Infrastructure;
 using Identity.Infrastructure.Persistence;
+using Platform.Authorization.Client;
 
 const string ApiTitle = "Identity";
 
@@ -30,6 +32,8 @@ builder.Services.AddIdentityApplication(
 builder.Services.AddIdentityInfrastructure(builder.Configuration);
 builder.Services.AddSessionCookie(identityOptions.RequireHttps);
 builder.Services.AddIdentityOpenIdConnectServer(identityOptions, builder.Environment);
+// The /users API needs permissions: declared here (manifest to Authorization), checked from the Kafka snapshot cache.
+builder.Services.AddPlatformAuthorization(builder.Configuration, IdentityPermissions.Declare);
 
 var app = builder.Build();
 
@@ -49,6 +53,7 @@ await app.Services.SeedIdentityAsync(identityOptions);
 
 app.MapServiceApiDocs(ApiTitle);
 app.MapGet("/health", () => TypedResults.Ok(new { status = "ok", service = "identity" })).ExcludeFromDescription();
+app.MapPlatformReadiness();
 app.MapAccountEndpoints();
 app.MapConnectEndpoints();
 app.MapUserEndpoints();

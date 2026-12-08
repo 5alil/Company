@@ -7,7 +7,7 @@ export const salesRoutes: ModuleRoute[] = [
   { index: true, element: <Navigate to="customers" replace /> },
   {
     path: 'customers',
-    handle: { permission: salesPermissions.customers.view },
+    handle: { permission: [salesPermissions.customers.view, salesPermissions.customers.manage] },
     lazy: () => import('./features/customers').then((m) => ({ Component: m.CustomersPage })),
   },
   // plop:routes

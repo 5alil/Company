@@ -10,6 +10,13 @@ import { createContext, use, type ReactNode } from 'react';
 
 export type Permission = string;
 
+/**
+ * Who may open a page or see a sidebar entry: one permission, or several of which ANY is enough (e.g. View or Manage:
+ * who may change customers may also list them, as the API allows). Not to be confused with `<Can>`, where several
+ * permissions are ALL required.
+ */
+export type AnyOfPermissions = Permission | readonly Permission[];
+
 export interface PermissionsValue {
   permissions: ReadonlySet<Permission>;
 }
@@ -28,6 +35,8 @@ export function usePermissions() {
     has: (permission: Permission) => permissions.has(permission),
     hasAll: (required: readonly Permission[]) => required.every((p) => permissions.has(p)),
     hasAny: (required: readonly Permission[]) => required.some((p) => permissions.has(p)),
+    allows: (rule: AnyOfPermissions) =>
+      typeof rule === 'string' ? permissions.has(rule) : rule.some((p) => permissions.has(p)),
   };
 }
 

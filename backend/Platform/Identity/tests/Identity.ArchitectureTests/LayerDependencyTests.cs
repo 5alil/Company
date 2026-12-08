@@ -55,7 +55,9 @@ public class LayerDependencyTests
     [Theory]
     [MemberData(nameof(AllLayers))]
     public void No_layer_references_another_service(string layer) =>
-        Assert.DoesNotContain(References(Layer(layer)), name => OtherServices.Any(prefix => Starts(name, prefix)));
+        // Another service is reached only through its published contracts (or the Platform.*.Client libraries).
+        Assert.DoesNotContain(References(Layer(layer)), name =>
+            OtherServices.Any(prefix => Starts(name, prefix)) && !name.EndsWith(".Contracts", StringComparison.Ordinal));
 
     [Fact]
     public void Handlers_live_in_the_application_layer_only() =>

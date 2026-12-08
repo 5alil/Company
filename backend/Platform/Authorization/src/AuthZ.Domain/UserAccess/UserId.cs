@@ -1,6 +1,7 @@
 namespace AuthZ.Domain.UserAccess;
 
-// TODO: Identity of the user owning a UserAccess.
-public sealed class UserId
+/// <summary>Identity of a UserAccess: the internal user id issued by the Identity service (JWT <c>sub</c>).</summary>
+public readonly record struct UserId(Guid Value)
 {
+    public override string ToString() => Value.ToString();
 }

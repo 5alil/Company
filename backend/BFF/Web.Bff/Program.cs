@@ -1,4 +1,5 @@
 using BB.Security;
+using Platform.Authorization.Client;
 using Web.Bff.Auth;
 using Web.Bff.RateLimiting;
 
@@ -12,6 +13,8 @@ builder.Services.AddReverseProxy()
     .LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"));
 builder.Services.AddProblemDetails();
 builder.Services.AddBffAuth(builder.Configuration);
+// Its own copy of every user's permissions (Kafka snapshot topic) for /bff/auth/me. Declares none itself.
+builder.Services.AddPlatformAuthorization(builder.Configuration);
 builder.Services.AddAuthRateLimiting(builder.Configuration);
 
 var app = builder.Build();
@@ -28,6 +31,7 @@ if (app.Environment.IsDevelopment())
         options.SwaggerEndpoint("/api/sales/openapi/v1.json", "Sales");
         options.SwaggerEndpoint("/api/inventory/openapi/v1.json", "Inventory");
         options.SwaggerEndpoint("/api/identity/openapi/v1.json", "Identity");
+        options.SwaggerEndpoint("/api/authz/openapi/v1.json", "Authorization");
         options.RoutePrefix = "swagger";
         options.DocumentTitle = "Company APIs";
         options.DisplayRequestDuration();
@@ -38,6 +42,7 @@ app.UseRateLimiter();
 app.UsePlatformAuthentication();
 
 app.MapGet("/health", () => TypedResults.Ok(new { status = "ok", service = "web-bff" })).AllowAnonymous();
+app.MapPlatformReadiness();
 app.MapBffAuthEndpoints();
 app.MapReverseProxy();
 

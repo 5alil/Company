@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using BB.Web;
 using Identity.Api.OpenIdConnect;
+using Identity.Api.Authorization;
 using Identity.Api.Requests;
 using Identity.Api.Responses;
 using Identity.Application.Abstractions;
@@ -16,13 +17,15 @@ using Identity.Application.Features.Users.Queries.GetUserById;
 using Identity.Application.Features.Users.Queries.ListUserSessions;
 using Identity.Application.Features.Users.Queries.ListUsers;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Platform.Authorization.Client.Enforcement;
 
 namespace Identity.Api.Endpoints.Users;
 
 /// <summary>Users admin API (used by the admin console in phase 4). Thin: binds input, calls the handler, maps the result.</summary>
 public static class UserEndpoints
 {
-    // Phase 1: any valid access token from this server. TODO (phase 3): require identity.users.view / identity.users.manage.
+    // Access token from this server (AdminApiPolicy) plus a permission per endpoint (docs/AUTH-PLAN.md §7):
+    // reads need Identity.Users.View (or Manage), changes Identity.Users.Manage, sessions Identity.Sessions.Manage.
     public static IEndpointRouteBuilder MapUserEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/users")
@@ -34,12 +37,14 @@ public static class UserEndpoints
             .WithName("ListUsers")
             .WithSummary("List users")
             .WithDescription("One page of users ordered by user name. `search` matches user name, email or display name "
-                + "(case-insensitive); `status` is `Active` or `Disabled`.");
+                + "(case-insensitive); `status` is `Active` or `Disabled`.")
+            .RequirePermission(IdentityPermissions.UsersView, IdentityPermissions.UsersManage);
 
         group.MapGet("/{id:guid}", GetUserById)
             .WithName("GetUserById")
             .WithSummary("Get a user")
-            .ProducesProblem(StatusCodes.Status404NotFound);
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .RequirePermission(IdentityPermissions.UsersView, IdentityPermissions.UsersManage);
 
         group.MapPost("/", CreateUser)
             .WithName("CreateUser")
@@ -47,54 +52,63 @@ public static class UserEndpoints
             .WithDescription("The initial password is temporary: the user must change it at the first sign-in. "
                 + "400: invalid fields (`errors` is keyed by field). 409: user name or email already used.")
             .ProducesValidationProblem(StatusCodes.Status400BadRequest)
-            .ProducesValidationProblem(StatusCodes.Status409Conflict);
+            .ProducesValidationProblem(StatusCodes.Status409Conflict)
+            .RequirePermission(IdentityPermissions.UsersManage);
 
         group.MapPut("/{id:guid}", UpdateUser)
             .WithName("UpdateUser")
             .WithSummary("Update a user's email and display name")
             .ProducesValidationProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status404NotFound)
-            .ProducesValidationProblem(StatusCodes.Status409Conflict);
+            .ProducesValidationProblem(StatusCodes.Status409Conflict)
+            .RequirePermission(IdentityPermissions.UsersManage);
 
         group.MapPost("/{id:guid}/disable", DisableUser)
             .WithName("DisableUser")
             .WithSummary("Disable a user")
             .WithDescription("The user can no longer sign in, and every open session ends (refresh tokens stop working).")
-            .ProducesProblem(StatusCodes.Status404NotFound);
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .RequirePermission(IdentityPermissions.UsersManage);
 
         group.MapPost("/{id:guid}/enable", EnableUser)
             .WithName("EnableUser")
             .WithSummary("Enable a disabled user")
-            .ProducesProblem(StatusCodes.Status404NotFound);
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .RequirePermission(IdentityPermissions.UsersManage);
 
         group.MapPost("/{id:guid}/reset-password", ResetPassword)
             .WithName("ResetPassword")
             .WithSummary("Set a temporary password")
             .WithDescription("Unlocks the user, ends their sessions, and makes them choose a new password at the next sign-in.")
             .ProducesValidationProblem(StatusCodes.Status400BadRequest)
-            .ProducesProblem(StatusCodes.Status404NotFound);
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .RequirePermission(IdentityPermissions.UsersManage);
 
         group.MapPost("/{id:guid}/unlock", UnlockUser)
             .WithName("UnlockUser")
             .WithSummary("End a lockout early")
-            .ProducesProblem(StatusCodes.Status404NotFound);
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .RequirePermission(IdentityPermissions.UsersManage);
 
         group.MapGet("/{id:guid}/sessions", ListUserSessions)
             .WithName("ListUserSessions")
             .WithSummary("List a user's sessions")
             .WithDescription("Newest first, at most 50. A session is one sign-in; its id is the `sid` claim of its tokens.")
-            .ProducesProblem(StatusCodes.Status404NotFound);
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .RequirePermission(IdentityPermissions.SessionsManage);
 
         group.MapDelete("/{id:guid}/sessions/{sessionId}", RevokeUserSession)
             .WithName("RevokeUserSession")
             .WithSummary("End one session")
             .WithDescription("Its refresh token stops working at once; access tokens already issued expire within 15 minutes.")
-            .ProducesProblem(StatusCodes.Status404NotFound);
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .RequirePermission(IdentityPermissions.SessionsManage);
 
         group.MapDelete("/{id:guid}/sessions", RevokeUserSessions)
             .WithName("RevokeUserSessions")
             .WithSummary("End every session of a user")
-            .ProducesProblem(StatusCodes.Status404NotFound);
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .RequirePermission(IdentityPermissions.SessionsManage);
 
         return app;
     }

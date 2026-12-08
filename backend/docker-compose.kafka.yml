@@ -7,7 +7,9 @@
 # - Kafka UI (browse topics/messages): http://localhost:8080
 #
 # The broker keeps its data inside the container: `docker compose ... down` deletes topics and offsets.
-# The services resend nothing on their own after that; Inventory's "republish" endpoint resends every warehouse.
+# After that: Inventory's "republish" endpoint resends every warehouse; services resend their permission manifest at
+# every start; Authorization republishes the permission snapshots it no longer finds on the topic (on its start).
+# Identity's user events are not resent (Authorization then lacks users it never saw: see docs/AUTH-PLAN.md, phase 3).
 name: company-kafka
 
 services:
@@ -61,6 +63,14 @@ services:
         # revoked sessions). Key = user id, or "unknown:<user name>" for failed sign-ins of unknown users.
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
           --topic identity.security-events.v1 --partitions 3 --replication-factor 1
+        # Permission manifests: each service declares its permissions at startup (Platform.Authorization.Client).
+        # Key = service name; compacted, so the latest manifest of every service stays for Authorization to (re)read.
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
+          --topic authz.permission-manifests.v1 --partitions 3 --replication-factor 1 --config cleanup.policy=compact
+        # Effective permissions published by Authorization. Key = user id; compacted, so the topic always holds the
+        # latest set of every user and each service rebuilds its in-memory cache by reading it from the beginning.
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
+          --topic authz.effective-permissions.v1 --partitions 3 --replication-factor 1 --config cleanup.policy=compact
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --list
     restart: "no"
 

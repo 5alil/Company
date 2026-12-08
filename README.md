@@ -148,12 +148,12 @@ Company/
 
 | Service | Port (dev) | Gateway route | Database schema | Status |
 |---|---|---|---|---|
-| `Web.Bff` (gateway) | 5016 | — | — | Running: routes Sales, Inventory and Identity (`/api/*` needs a token), sign-in endpoints `/bff/auth/*`, combined Swagger page |
-| `Sales.Api` | 5087 | `/api/sales/*` | `SALES` | Working: Customers CRUD; **consumes** warehouse events from Kafka; every endpoint needs a token |
-| `Inventory.Api` | 5071 | `/api/inventory/*` | `INVENTORY` | Working: Warehouses CRUD; **publishes** warehouse events to Kafka; every endpoint needs a token |
-| `Identity.Api` | 5061 | `/api/identity/*`, `/identity/connect/authorize`, `/identity/account/*` | `IDENTITY` | Working ([docs/AUTH-PLAN.md](docs/AUTH-PLAN.md) phases 1-2): users, local sign-in, OpenID Connect server (code + PKCE, refresh, revoke); the SPA signs in through it; **publishes** user and security events |
+| `Web.Bff` (gateway) | 5016 | — | — | Running: routes Sales, Inventory, Identity and Authorization (`/api/*` needs a token), sign-in endpoints `/bff/auth/*` (`/me` returns the user's permissions from its own snapshot cache), combined Swagger page |
+| `Sales.Api` | 5087 | `/api/sales/*` | `SALES` | Working: Customers CRUD; **consumes** warehouse events from Kafka; every endpoint needs a token and a permission |
+| `Inventory.Api` | 5071 | `/api/inventory/*` | `INVENTORY` | Working: Warehouses CRUD; **publishes** warehouse events to Kafka; every endpoint needs a token and a permission |
+| `Identity.Api` | 5061 | `/api/identity/*`, `/identity/connect/authorize`, `/identity/account/*` | `IDENTITY` | Working ([docs/AUTH-PLAN.md](docs/AUTH-PLAN.md) phases 1-3): users, local sign-in, OpenID Connect server (code + PKCE, refresh, revoke); the SPA signs in through it; **publishes** user and security events; `/users` API needs `Identity.*` permissions |
 | `Payments.Api` | — | — | — | Scaffolded |
-| `AuthZ.Api` (Authorization) | — | — | — | Scaffolded |
+| `AuthZ.Api` (Authorization) | 5063 | `/api/authz/*` | `AUTHZ` | Working (auth plan phase 3): permission catalog from the services' manifests, roles, user roles; **consumes** user events and manifests, **publishes** every user's effective permissions |
 | `Audit.Api` | — | — | — | Scaffolded |
 | Files, MasterData, Notification, Scheduler, Workflow | — | — | — | Folders reserved |
 
@@ -166,6 +166,7 @@ Company/
 | 5087 | `Sales.Api` | `dotnet run` |
 | 5071 | `Inventory.Api` | `dotnet run` |
 | 5061 | `Identity.Api` | `dotnet run` |
+| 5063 | `AuthZ.Api` (Authorization) | `dotnet run` |
 | 1521 | Oracle Free 23 (`FREEPDB1`) | Docker container `company-oracle` |
 | **9092** | **Kafka broker**, for the services on the host (`Kafka:BootstrapServers = localhost:9092`) | Docker container `company-kafka` |
 | 19092 | Kafka broker, for containers on the compose network (`kafka:19092`, used by Kafka UI) | same container, not published |
@@ -296,7 +297,9 @@ sequenceDiagram
 | Topic | Producer | Events | Key | Consumer group |
 |---|---|---|---|---|
 | `inventory.warehouses.v1` (3 partitions) | `Inventory.Api` | `WarehouseCreated`, `WarehouseUpdated`, `WarehouseDeleted` | warehouse id | `sales-service` (`Sales.Api`) |
-| `identity.users.v1` (3 partitions) | `Identity.Api` | `UserRegistered`, `UserUpdated`, `UserDeactivated`, `UserReactivated` | user id | none yet (Authorization, phase 3) |
+| `identity.users.v1` (3 partitions) | `Identity.Api` | `UserRegistered`, `UserUpdated`, `UserDeactivated`, `UserReactivated` | user id | `authz-service` (`AuthZ.Api`) |
+| `authz.permission-manifests.v1` (3 partitions, **compacted**) | every service (`Platform.Authorization.Client`) | `PermissionsManifest` | service name | `authz-service` (`AuthZ.Api`) |
+| `authz.effective-permissions.v1` (3 partitions, **compacted**) | `AuthZ.Api` | `EffectivePermissionsSnapshot` | user id | every service and `Web.Bff`, each reading it whole from the beginning (no committed group) |
 | `identity.security-events.v1` (3 partitions) | `Identity.Api` | `SignInSucceeded`, `SignInFailed`, `UserLockedOut`, `PasswordChanged`, `SessionRevoked` | user id | none yet (Audit, phase 5) |
 
 How it stays reliable:
@@ -350,6 +353,7 @@ docker run -d --name company-oracle -p 1521:1521 \
 # once the container is healthy:
 docker exec company-oracle createAppUser INVENTORY InventoryDev123 FREEPDB1
 docker exec company-oracle createAppUser IDENTITY IdentityDev123 FREEPDB1
+docker exec company-oracle createAppUser AUTHZ AuthzDev123 FREEPDB1
 ```
 
 > These passwords are throwaway local values. They match the `appsettings.Development.json` files.
@@ -364,7 +368,8 @@ docker compose -f docker-compose.kafka.yml up -d
 ```
 
 This starts the broker on **localhost:9092**, creates the topics (`inventory.warehouses.v1`, `identity.users.v1`,
-`identity.security-events.v1`, 3 partitions each), and opens
+`identity.security-events.v1`, and the compacted `authz.permission-manifests.v1` and `authz.effective-permissions.v1`,
+3 partitions each), and opens
 **Kafka UI on http://localhost:8080**. `docker compose -f docker-compose.kafka.yml down` removes them, including
 the topic's messages (see the republish note below).
 
@@ -379,6 +384,7 @@ dotnet build Company.sln
 dotnet run --project Services/Sales/src/Sales.Api --launch-profile http          # :5087, applies migrations, starts the Kafka consumer
 dotnet run --project Services/Inventory/src/Inventory.Api --launch-profile http  # :5071, applies migrations, starts the outbox publisher
 dotnet run --project Platform/Identity/src/Identity.Api --launch-profile http    # :5061, applies migrations, seeds admin + web-bff client
+dotnet run --project Platform/Authorization/src/AuthZ.Api                        # :5063, applies migrations, seeds the Platform Administrator role
 dotnet run --project BFF/Web.Bff --launch-profile http                           # :5016 gateway + /bff/auth
 ```
 
@@ -386,7 +392,8 @@ Identity must be running to sign in; Sales, Inventory and Web.Bff read its signi
 (`Authentication:Authority`) when the first token arrives.
 
 Health checks: `http://localhost:5016/health`, `http://localhost:5087/health`, `http://localhost:5071/health`,
-`http://localhost:5061/health`.
+`http://localhost:5061/health`, `http://localhost:5063/health`. Each of them except Identity also has `/health/ready`:
+`200` once it has read every user's permissions from Kafka; before that its endpoints answer `403`.
 
 First time only (or after `docker compose … down`): send the existing warehouses to Sales with
 `POST http://localhost:5016/api/inventory/warehouses/republish` (Swagger → Inventory → "Republish every warehouse to Kafka").
@@ -434,8 +441,7 @@ SPA ──/api/* with Bearer──► Web.Bff (checks the token) ──► Sales
   token as theft and ends the session).
 - **Sign-out** (`POST /bff/auth/logout`) revokes the refresh token; Identity ends the whole session.
 - **Login page** (`/login`): lockout message, rate-limit message (`429`), forced password change on first sign-in.
-  A signed-in user without permissions sees "no access yet". Until the Authorization service (phase 3), every signed-in
-  user gets the Sales/Inventory permissions from `BffAuth:InterimPermissions`.
+  A signed-in user without permissions sees "no access yet" (see [Permissions](#permissions-auth-plan-phase-3)).
 - **Rate limits** in Web.Bff (per IP): password posts 10/min, starting a sign-in / code exchange 30/min, refresh 30/min.
 - To see a refresh without waiting 15 minutes, start Identity with a short token life: environment variable
   `Identity__Tokens__AccessTokenLifetime=00:02:00`.
@@ -449,8 +455,31 @@ SPA ──/api/* with Bearer──► Web.Bff (checks the token) ──► Sales
 - **Token:** signed JWT, 15 minutes, `aud=company-api`, claims `sub`, `name`, `email`, `preferred_username`, `sid`,
   `amr`, `idp`. Refresh tokens are opaque and one-time (8 hours idle, 7 days per session at most).
 - **Users admin API** (`/api/identity/users`: list, create, edit, disable/enable, reset password, unlock, sessions)
-  needs a bearer access token; per-permission checks come with the Authorization service (phase 3).
+  needs a bearer access token and `Identity.Users.View` / `Identity.Users.Manage` / `Identity.Sessions.Manage`.
 - Disabling a user, resetting their password, or ending a session makes their refresh token stop working at once.
+
+### Permissions (auth plan, phase 3)
+
+`AuthZ.Api` (:5063) decides what a user may do. Code checks **permissions** (`Module.Resource.Action`), never role
+names, and the token carries none.
+
+- Each service declares its permissions with Arabic and English names (`SalesPermissions.Declare`, ...) and publishes
+  them at start to `authz.permission-manifests.v1`; AuthZ keeps the **catalog** (`GET /api/authz/catalog`). A
+  permission a service stops declaring is marked deprecated, not deleted.
+- Admins group permissions into **roles** and give roles to users (no permission is given to a user directly).
+- AuthZ publishes each user's effective permissions to the compacted topic `authz.effective-permissions.v1`. Every
+  service and `Web.Bff` keep them in memory (`Platform.Authorization.Client`), so a change applies within about a
+  second, without a new sign-in. Unknown user, missing permission or a cache still loading → `403`.
+- Every endpoint has `.RequirePermission(...)`; a service with an endpoint that has none refuses to start. Reads accept
+  `View` or `Manage`.
+- The seeded `admin` gets the read-only system role **Platform Administrator** (Identity and Authorization admin
+  permissions). In Development it also gets the editable role "Sales and Inventory (local demo)", which lists the four
+  Sales/Inventory permissions (`AuthZ:Seed` in `appsettings.Development.json`).
+- The SPA hides what the user may not do (`<Can>`, route and sidebar permissions); the API enforces.
+
+Admin API (Swagger → Authorization): `/catalog`, `/roles` (CRUD, `/roles/{id}/users`), `/users` (search, a user's roles
+and effective permissions with their source role), `POST /users/{id}/roles`, `DELETE /users/{id}/roles/{roleId}`. The
+admin screens come in phase 4.
 
 ---
 
@@ -464,7 +493,8 @@ Swagger UI is available in the Development environment only.
 | http://localhost:5016/api/sales/swagger | Sales, through the gateway |
 | http://localhost:5016/api/inventory/swagger | Inventory, through the gateway |
 | http://localhost:5016/api/identity/swagger | Identity, through the gateway |
-| http://localhost:5087/swagger, http://localhost:5071/swagger, http://localhost:5061/swagger | Each service directly |
+| http://localhost:5016/api/authz/swagger | Authorization, through the gateway |
+| http://localhost:5087/swagger, http://localhost:5071/swagger, http://localhost:5061/swagger, http://localhost:5063/swagger | Each service directly |
 | `<service>/openapi/v1.json` | Raw OpenAPI document (used by orval) |
 
 "Try it out" on the gateway pages sends real requests through `Web.Bff`. The documents are public, but the API calls
@@ -540,10 +570,11 @@ npm run build                # production build to dist/
   - Kafka messaging Inventory → Sales (warehouse events) with outbox/inbox, visible in the customer form's drop-down.
   - Sign-in with our own Identity service: login page, code + PKCE through `Web.Bff`, silent refresh, sign-out; every
     API call needs a valid token (auth plan phases 1-2).
+  - Authorization: permission catalog, roles, user roles; every endpoint requires a permission, changes apply within
+    about a second (auth plan phase 3).
 - **Not wired yet:**
-  - **Authorization:** the services define permissions such as `Sales.Customers.View` / `Sales.Customers.Manage`, but
-    do not enforce them yet (phase 3); any signed-in user may call every endpoint.
-  - **Other services:** Payments, Authorization, Audit and the remaining platform services are scaffolds.
+  - **Admin console** (users, roles, user roles screens): auth plan phase 4. Until then, use Swagger.
+  - **Other services:** Payments, Audit and the remaining platform services are scaffolds.
   - **Docker images and containers:**
     - The gateway's base config targets `http://sales-api:8080` / `http://inventory-api:8080`.
     - `appsettings.Development.json` points it at `localhost`.

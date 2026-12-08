@@ -1,11 +1,11 @@
 import type { ReactNode } from 'react';
 import { Outlet } from 'react-router';
-import { usePermissions, type Permission } from '@shared/auth/permissions';
+import { usePermissions, type AnyOfPermissions } from '@shared/auth/permissions';
 import { ForbiddenPage } from '../../errors/ForbiddenPage';
 
-/** Shows Forbidden when the user lacks the permission. Added by the router from a route's `handle.permission`. */
-export function RequirePermission({ permission, children }: { permission: Permission; children?: ReactNode }) {
-  const { has } = usePermissions();
-  if (!has(permission)) return <ForbiddenPage />;
+/** Shows Forbidden when the user has none of the permissions. Added by the router from a route's `handle.permission`. */
+export function RequirePermission({ permission, children }: { permission: AnyOfPermissions; children?: ReactNode }) {
+  const { allows } = usePermissions();
+  if (!allows(permission)) return <ForbiddenPage />;
   return children ?? <Outlet />;
 }

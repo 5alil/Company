@@ -7,7 +7,7 @@ export const inventoryRoutes: ModuleRoute[] = [
   { index: true, element: <Navigate to="warehouses" replace /> },
   {
     path: 'warehouses',
-    handle: { permission: inventoryPermissions.warehouses.view },
+    handle: { permission: [inventoryPermissions.warehouses.view, inventoryPermissions.warehouses.manage] },
     lazy: () => import('./features/warehouses').then((m) => ({ Component: m.WarehousesPage })),
   },
   // plop:routes
