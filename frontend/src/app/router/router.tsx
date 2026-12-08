@@ -2,6 +2,7 @@ import { createBrowserRouter, type RouteObject } from 'react-router';
 import type { ModuleRoute } from '@shared/types/module';
 import { AuthCallbackPage } from '../auth/AuthCallbackPage';
 import { LoggedOutPage } from '../auth/LoggedOutPage';
+import { LoginPage } from '../auth/LoginPage';
 import { AppErrorBoundary } from '../errors/AppErrorBoundary';
 import { NotFoundPage } from '../errors/NotFoundPage';
 import { AppShell } from '../layout/AppShell';
@@ -26,6 +27,7 @@ export const routes: RouteObject[] = [
   {
     errorElement: <AppErrorBoundary />,
     children: [
+      { path: 'login', element: <LoginPage /> },
       { path: 'auth/callback', element: <AuthCallbackPage /> },
       { path: 'auth/logged-out', element: <LoggedOutPage /> },
       {

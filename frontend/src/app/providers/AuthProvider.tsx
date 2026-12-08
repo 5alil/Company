@@ -1,23 +1,48 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { authApi, authKeys } from '@app/auth/authApi';
+import { authApi, authKeys, type CallbackParams } from '@app/auth/authApi';
 import { AuthContext, type AuthContextValue, type AuthStatus } from '@app/auth/useAuth';
-import { onUnauthorized } from '@shared/api/httpClient';
+import { onUnauthorized, refreshSession, setSessionRefresher } from '@shared/api/httpClient';
 import { isApiError } from '@shared/api/problemDetails';
 import { PermissionsProvider } from '@shared/auth/permissions';
 import { tokenStorage } from '@shared/auth/tokenStorage';
 
 const NO_PERMISSIONS: string[] = [];
+const AUTH_PAGES = ['/login', '/auth/callback', '/auth/logged-out'];
+
+/**
+ * How httpClient renews the access token: POST /bff/auth/refresh with the HttpOnly refresh cookie. False when the
+ * session is over (401); other failures reject, and httpClient treats them the same way.
+ */
+async function refreshStoredSession(): Promise<boolean> {
+  try {
+    await tokenStorage.save(await authApi.refresh());
+    return true;
+  } catch (error) {
+    await tokenStorage.clear();
+    if (isApiError(error) && error.isUnauthorized) return false;
+    throw error;
+  }
+}
 
 /** Current user + authenticated state. Also feeds the permissions context used by <Can>. */
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
-  // null = still reading the token from encrypted storage.
+  // null = still finding out (stored token, else a silent refresh from the cookie).
   const [hasToken, setHasToken] = useState<boolean | null>(null);
+
+  useEffect(() => setSessionRefresher(refreshStoredSession), []);
 
   useEffect(() => {
     let active = true;
-    void tokenStorage.get().then((token) => active && setHasToken(Boolean(token)));
+    void (async () => {
+      // A reload after the access token expired continues the session from the refresh cookie. Not on the sign-in
+      // pages: there is no session to continue, and on /auth/callback the code exchange sets the cookie itself.
+      const onAuthPage = AUTH_PAGES.includes(window.location.pathname);
+      const restored = Boolean(await tokenStorage.get()) || (!onAuthPage && (await refreshSession()));
+      // completeLogin may have finished meanwhile (on /auth/callback): it wins.
+      if (active) setHasToken((current) => current ?? restored);
+    })();
     return () => {
       active = false;
     };
@@ -50,8 +75,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const completeLogin = useCallback(
-    async (code: string) => {
-      await tokenStorage.save(await authApi.exchangeCode(code));
+    async (params: CallbackParams) => {
+      await tokenStorage.save(await authApi.exchangeCode(params));
       await queryClient.invalidateQueries({ queryKey: authKeys.me });
       setHasToken(true);
     },

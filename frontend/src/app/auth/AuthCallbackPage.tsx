@@ -6,26 +6,28 @@ import { Button, Spinner } from '@shared/ui';
 import { StatusPage } from '../errors/StatusPage';
 import { useAuth } from './useAuth';
 
-/** Route /auth/callback: receives the SSO redirect (?code=&state=) and completes login. */
+/** Route /auth/callback: receives Identity's redirect (?code=&state=&iss=) and completes login through Web.Bff. */
 export function AuthCallbackPage() {
   const { t } = useTranslation();
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const { completeLogin, login } = useAuth();
   const code = params.get('code');
-  const returnTo = safeRedirectPath(params.get('state'));
+  const state = params.get('state');
+  const iss = params.get('iss');
+  const returnTo = safeRedirectPath(state);
   const [failed, setFailed] = useState(!code);
   const started = useRef(false);
 
   useEffect(() => {
-    // StrictMode runs effects twice in dev; an SSO code can be used only once.
+    // StrictMode runs effects twice in dev; an authorization code can be used only once.
     if (started.current || !code) return;
     started.current = true;
 
-    completeLogin(code)
+    completeLogin({ code, state, iss })
       .then(() => navigate(returnTo, { replace: true }))
       .catch(() => setFailed(true));
-  }, [code, completeLogin, navigate, returnTo]);
+  }, [code, state, iss, completeLogin, navigate, returnTo]);
 
   if (failed) {
     return (

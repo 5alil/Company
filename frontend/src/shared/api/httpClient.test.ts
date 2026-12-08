@@ -1,7 +1,57 @@
 import { http, HttpResponse } from 'msw';
 import { server } from '@test/setup';
-import { CORRELATION_HEADER, httpRequest } from './httpClient';
+import { CORRELATION_HEADER, httpRequest, onUnauthorized, setSessionRefresher } from './httpClient';
 import { ApiError } from './problemDetails';
+
+// tokenStorage in memory instead of IndexedDB + localStorage (not available in jsdom).
+interface StoredToken {
+  accessToken: string;
+  expiresAt: number;
+}
+let stored: StoredToken | null = null;
+vi.mock('@shared/auth/tokenStorage', () => ({
+  tokenStorage: {
+    get: vi.fn(() => Promise.resolve(stored && stored.expiresAt - 30_000 > Date.now() ? stored : null)),
+    save: vi.fn((token: StoredToken) => {
+      stored = token;
+      return Promise.resolve();
+    }),
+    clear: vi.fn(() => {
+      stored = null;
+      return Promise.resolve();
+    }),
+  },
+}));
+
+const valid = (accessToken: string): StoredToken => ({ accessToken, expiresAt: Date.now() + 15 * 60_000 });
+
+/** A refresher like app/auth's: counts calls, then saves `next` (or ends the session when null). */
+function installRefresher(next: string | null) {
+  const calls = { count: 0 };
+  const unregister = setSessionRefresher(async () => {
+    calls.count += 1;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    if (!next) return false;
+    stored = valid(next);
+    return true;
+  });
+  return { calls, unregister };
+}
+
+/** Answers 200 only with `Bearer good`. */
+function protectedPing() {
+  const seen: Array<string | null> = [];
+  server.use(
+    http.get('/api/ping', ({ request }) => {
+      const authorization = request.headers.get('Authorization');
+      seen.push(authorization);
+      return authorization === 'Bearer good'
+        ? HttpResponse.json({ ok: true })
+        : HttpResponse.json({ title: 'Unauthorized', status: 401 }, { status: 401 });
+    }),
+  );
+  return seen;
+}
 
 describe('httpClient', () => {
   it('prefixes the API base URL and sends a correlation id', async () => {
@@ -31,5 +81,57 @@ describe('httpClient', () => {
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).status).toBe(400);
     expect((error as ApiError).fieldErrors).toEqual({ customerName: 'Required' });
+  });
+
+  describe('silent refresh', () => {
+    let refresher: ReturnType<typeof installRefresher> | null = null;
+
+    afterEach(() => {
+      refresher?.unregister();
+      refresher = null;
+      stored = null;
+    });
+
+    it('refreshes once on the first 401 and retries the request with the new token', async () => {
+      stored = valid('revoked');
+      refresher = installRefresher('good');
+      const seen = protectedPing();
+
+      await expect(httpRequest('/ping')).resolves.toEqual({ ok: true });
+      expect(seen).toEqual(['Bearer revoked', 'Bearer good']);
+      expect(refresher.calls.count).toBe(1);
+    });
+
+    it('refreshes before sending when the stored token is about to expire', async () => {
+      stored = { accessToken: 'old', expiresAt: Date.now() + 10_000 };
+      refresher = installRefresher('good');
+      const seen = protectedPing();
+
+      await expect(httpRequest('/ping')).resolves.toEqual({ ok: true });
+      expect(seen).toEqual(['Bearer good']);
+    });
+
+    it('runs a single refresh for parallel requests', async () => {
+      refresher = installRefresher('good');
+      protectedPing();
+
+      await Promise.all([httpRequest('/ping'), httpRequest('/ping'), httpRequest('/ping')]);
+      expect(refresher.calls.count).toBe(1);
+    });
+
+    it('signs out (one retry only) when the session cannot be refreshed', async () => {
+      stored = valid('revoked');
+      refresher = installRefresher(null);
+      const seen = protectedPing();
+      const signedOut = vi.fn();
+      const unsubscribe = onUnauthorized(signedOut);
+
+      const error = await httpRequest('/ping').catch((e: unknown) => e);
+      unsubscribe();
+      expect((error as ApiError).status).toBe(401);
+      expect(seen).toEqual(['Bearer revoked']);
+      expect(signedOut).toHaveBeenCalledTimes(1);
+      expect(stored).toBeNull();
+    });
   });
 });

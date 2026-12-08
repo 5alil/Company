@@ -8,6 +8,7 @@ const schema = z.object({
   VITE_APP_NAME: z.string().min(1).default('Company'),
   VITE_API_BASE_URL: z.string().min(1).default('/api'),
   VITE_AUTH_BASE_URL: z.string().min(1).default('/bff/auth'),
+  VITE_IDENTITY_BASE_URL: z.string().min(1).default('/identity'),
   VITE_DEFAULT_LOCALE: z.enum(['ar', 'en']).default('ar'),
   VITE_API_MOCKING: z
     .enum(['true', 'false'])
@@ -25,6 +26,8 @@ export const env = Object.freeze({
   appName: parsed.data.VITE_APP_NAME,
   apiBaseUrl: parsed.data.VITE_API_BASE_URL.replace(/\/$/, ''),
   authBaseUrl: parsed.data.VITE_AUTH_BASE_URL.replace(/\/$/, ''),
+  /** Identity's sign-in pages (`/account/*`) through the gateway, same origin as the SPA. */
+  identityBaseUrl: parsed.data.VITE_IDENTITY_BASE_URL.replace(/\/$/, ''),
   defaultLocale: parsed.data.VITE_DEFAULT_LOCALE,
   apiMocking: parsed.data.VITE_API_MOCKING,
   isDev: import.meta.env.DEV,

@@ -2,12 +2,16 @@ import { useEffect, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Outlet, useLocation } from 'react-router';
 import { Button, Spinner } from '@shared/ui';
+import { NoAccessPage } from '../../auth/NoAccessPage';
 import { useAuth } from '../../auth/useAuth';
 import { StatusPage } from '../../errors/StatusPage';
 
-/** Renders its children (or <Outlet/>) only for a signed-in user; otherwise sends them to SSO. */
+/**
+ * Renders its children (or <Outlet/>) only for a signed-in user with at least one permission; otherwise starts a sign-in,
+ * or shows "no access yet".
+ */
 export function RequireAuth({ children }: { children?: ReactNode }) {
-  const { status, login, retry } = useAuth();
+  const { status, user, login, retry } = useAuth();
   const location = useLocation();
   const { t } = useTranslation();
 
@@ -15,7 +19,7 @@ export function RequireAuth({ children }: { children?: ReactNode }) {
     if (status === 'anonymous') login(`${location.pathname}${location.search}`);
   }, [status, login, location.pathname, location.search]);
 
-  if (status === 'authenticated') return children ?? <Outlet />;
+  if (status === 'authenticated') return user?.permissions.length ? (children ?? <Outlet />) : <NoAccessPage />;
 
   if (status === 'error') {
     return (

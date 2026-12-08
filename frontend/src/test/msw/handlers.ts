@@ -1,8 +1,9 @@
-﻿import { http, HttpResponse } from 'msw';
+import { http, HttpResponse } from 'msw';
 import { env } from '@shared/config/env';
 
 /**
- * API mocks shared by tests (msw/node) and dev mode (msw/browser, VITE_API_MOCKING=true).
+ * API mocks shared by tests (msw/node) and dev mode (msw/browser, VITE_API_MOCKING=true; off by default since
+ * Web.Bff serves /bff/auth).
  * Per-module handlers go in msw/<module>/handlers.ts and are spread in here.
  *
  * Auth endpoints mirror the contract documented in app/auth/authApi.ts.
@@ -18,6 +19,7 @@ export const devUser = {
 
 export const authHandlers = [
   http.post(`${auth}/token`, () => HttpResponse.json({ accessToken: 'dev-access-token', expiresIn: 3600 })),
+  http.post(`${auth}/refresh`, () => HttpResponse.json({ accessToken: 'dev-access-token', expiresIn: 3600 })),
   http.get(`${auth}/me`, ({ request }) =>
     request.headers.get('Authorization')
       ? HttpResponse.json(devUser)

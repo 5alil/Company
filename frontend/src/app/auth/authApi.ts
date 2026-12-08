@@ -1,15 +1,21 @@
 import { httpRequestAbsolute } from '@shared/api/httpClient';
 import type { StoredToken } from '@shared/auth/tokenStorage';
 import { env } from '@shared/config/env';
+import { browserNavigation } from './browserNavigation';
 
 /**
- * Calls to the Web.Bff (YARP) auth endpoints.
+ * Calls to the Web.Bff auth endpoints and to Identity's sign-in form endpoints (both through the gateway, same origin).
+ * Flow: docs/AUTH-PLAN.md §6.1.
  *
- * CONTRACT TO AGREE WITH BACKEND (Web.Bff has no auth routes yet):
- *   GET  {auth}/login?returnUrl=&state=   browser redirect to SSO, comes back to /auth/callback?code=&state=
- *   POST {auth}/token   { code }          → { accessToken, expiresIn }   (seconds)
+ *   GET  {auth}/login?returnUrl=&state=   browser redirect: Web.Bff starts code + PKCE, Identity shows /login when needed,
+ *                                         and the browser comes back to /auth/callback?code=&state=&iss=
+ *   POST {auth}/token   { code, state, iss } → { accessToken, expiresIn } (seconds) + HttpOnly refresh cookie
+ *   POST {auth}/refresh                   → { accessToken, expiresIn } from the refresh cookie (rotated); 401 = session over
  *   GET  {auth}/me                        → CurrentUser
- *   POST {auth}/logout                    ends the server session (204)
+ *   POST {auth}/logout                    revokes the refresh token, ends the session (204)
+ *
+ *   POST {identity}/account/login            { userName, password, returnUrl } → { status, returnUrl }
+ *   POST {identity}/account/change-password  { userName, currentPassword, newPassword, returnUrl } → { status, returnUrl }
  */
 
 export interface CurrentUser {
@@ -25,9 +31,26 @@ interface TokenResponse {
   expiresIn: number;
 }
 
+/** `Succeeded`: go to `returnUrl`. `PasswordChangeRequired`: the password must be changed before signing in. */
+export interface SignInResponse {
+  status: 'Succeeded' | 'PasswordChangeRequired';
+  returnUrl: string | null;
+}
+
+export interface CallbackParams {
+  code: string;
+  state: string | null;
+  iss: string | null;
+}
+
 export const authKeys = {
   me: ['auth', 'me'] as const,
 };
+
+const toStoredToken = (response: TokenResponse): StoredToken => ({
+  accessToken: response.accessToken,
+  expiresAt: Date.now() + response.expiresIn * 1000,
+});
 
 export const authApi = {
   /** Leaves the SPA. `returnTo` is the in-app path to land on after login; it travels as `state`. */
@@ -37,17 +60,27 @@ export const authApi = {
     const url = env.apiMocking
       ? `/auth/callback?code=dev-mock-code&state=${state}`
       : `${env.authBaseUrl}/login?returnUrl=${encodeURIComponent(callback)}&state=${state}`;
-    window.location.assign(url);
+    browserNavigation.assign(url);
   },
 
-  async exchangeCode(code: string): Promise<StoredToken> {
+  async exchangeCode({ code, state, iss }: CallbackParams): Promise<StoredToken> {
     const response = await httpRequestAbsolute<TokenResponse>(`${env.authBaseUrl}/token`, {
       method: 'POST',
-      body: JSON.stringify({ code }),
+      body: JSON.stringify({ code, state, iss }),
       anonymous: true,
       credentials: 'include',
     });
-    return { accessToken: response.accessToken, expiresAt: Date.now() + response.expiresIn * 1000 };
+    return toStoredToken(response);
+  },
+
+  /** New access token from the refresh cookie. Rejects with a 401 ApiError when the session is over. */
+  async refresh(): Promise<StoredToken> {
+    const response = await httpRequestAbsolute<TokenResponse>(`${env.authBaseUrl}/refresh`, {
+      method: 'POST',
+      anonymous: true,
+      credentials: 'include',
+    });
+    return toStoredToken(response);
   },
 
   me(signal?: AbortSignal): Promise<CurrentUser> {
@@ -55,6 +88,24 @@ export const authApi = {
   },
 
   async logout(): Promise<void> {
-    await httpRequestAbsolute<void>(`${env.authBaseUrl}/logout`, { method: 'POST', credentials: 'include' });
+    await httpRequestAbsolute<void>(`${env.authBaseUrl}/logout`, { method: 'POST', anonymous: true, credentials: 'include' });
+  },
+
+  signIn(body: { userName: string; password: string; returnUrl: string }): Promise<SignInResponse> {
+    return httpRequestAbsolute<SignInResponse>(`${env.identityBaseUrl}/account/login`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      anonymous: true,
+      credentials: 'include',
+    });
+  },
+
+  changePassword(body: { userName: string; currentPassword: string; newPassword: string; returnUrl: string }): Promise<SignInResponse> {
+    return httpRequestAbsolute<SignInResponse>(`${env.identityBaseUrl}/account/change-password`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      anonymous: true,
+      credentials: 'include',
+    });
   },
 };

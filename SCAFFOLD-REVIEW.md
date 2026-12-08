@@ -138,13 +138,19 @@ backend/
 ├── BFF/
 │   └── Web.Bff/
 │       ├── Auth/
-│       │   └── .gitkeep
+│       │   ├── AuthContracts.cs
+│       │   ├── AuthCookies.cs
+│       │   ├── AuthEndpoints.cs
+│       │   ├── BffAuthOptions.cs
+│       │   ├── BffAuthServiceCollectionExtensions.cs
+│       │   ├── IdentityTokenClient.cs
+│       │   └── RefreshCoordinator.cs
 │       ├── Caching/
 │       │   └── .gitkeep
 │       ├── Properties/
 │       │   └── launchSettings.json
 │       ├── RateLimiting/
-│       │   └── .gitkeep
+│       │   └── AuthRateLimiting.cs
 │       ├── Routes/
 │       │   └── .gitkeep
 │       ├── appsettings.Development.json
@@ -153,6 +159,8 @@ backend/
 │       └── Web.Bff.csproj
 ├── BuildingBlocks/
 │   ├── BB.Application/
+│   │   ├── Security/
+│   │   │   └── ICurrentUser.cs
 │   │   └── BB.Application.csproj
 │   ├── BB.Domain/
 │   │   ├── AggregateRoot.cs
@@ -174,7 +182,11 @@ backend/
 │   ├── BB.Observability/
 │   │   └── BB.Observability.csproj
 │   ├── BB.Security/
-│   │   └── BB.Security.csproj
+│   │   ├── BB.Security.csproj
+│   │   ├── HttpCurrentUser.cs
+│   │   ├── PlatformAuthenticationExtensions.cs
+│   │   ├── PlatformAuthenticationOptions.cs
+│   │   └── TokenClaimTypes.cs
 │   └── BB.Web/
 │       └── BB.Web.csproj
 ├── Platform/
@@ -498,7 +510,6 @@ backend/
 │       │   ├── Sales.Application/
 │       │   │   ├── Abstractions/
 │       │   │   │   ├── IClock.cs
-│       │   │   │   ├── ICurrentUser.cs
 │       │   │   │   └── IUnitOfWork.cs
 │       │   │   ├── Features/
 │       │   │   │   ├── Customers/
@@ -655,7 +666,7 @@ backend/
 | BB.Application | classlib | BB.Domain |
 | BB.Infrastructure | classlib | BB.Domain, BB.Application |
 | BB.Messaging | classlib | BB.Infrastructure |
-| BB.Security | classlib | — |
+| BB.Security | classlib | BB.Application, pkg: Microsoft.AspNetCore.Authentication.JwtBearer |
 | BB.Observability | classlib | — |
 | BB.Web | classlib | BB.Application |
 | Sales.Domain | classlib | BB.Domain |

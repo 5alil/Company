@@ -9,7 +9,7 @@ npm install
 npm run dev        # http://localhost:5173
 ```
 
-In development, `VITE_API_MOCKING=true` (`.env.development`) serves the auth endpoints from MSW, so you can sign in without the backend. Set it to `false` once Web.Bff routes `/api` and `/bff/auth`; the dev server proxies both to `BFF_URL` (default `http://localhost:5016`).
+The dev server proxies `/api`, `/bff` and `/identity` to Web.Bff (`BFF_URL`, default `http://localhost:5016`), and you sign in for real on `/login` (Identity + Web.Bff must run, see the root README). `VITE_API_MOCKING=true` in `.env.development` serves the `/bff/auth` endpoints from MSW instead, to work on the UI without the backend.
 
 | Script | What it does |
 |---|---|
@@ -33,5 +33,5 @@ In development, `VITE_API_MOCKING=true` (`.env.development`) serves the auth end
 
 ## Open items for the backend team
 
-- Web.Bff auth contract: see the comment at the top of `src/app/auth/authApi.ts` (`/bff/auth/login|token|me|logout`).
+- Web.Bff auth contract: see the comment at the top of `src/app/auth/authApi.ts` (`/bff/auth/login|token|refresh|me|logout`, Identity's `/account/login|change-password`). Silent refresh lives in `shared/api/httpClient.ts` (`setSessionRefresher`, `refreshSession`).
 - OpenAPI URL per service, routed through YARP. `orval.config.ts` has the expected entries commented out.

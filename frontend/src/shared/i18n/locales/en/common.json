@@ -38,7 +38,33 @@
     "callbackFailed": "Sign-in could not be completed.",
     "signInAgain": "Sign in again",
     "loggedOutTitle": "You are signed out",
-    "loggedOutBody": "Your session has ended. Sign in again to continue."
+    "loggedOutBody": "Your session has ended. Sign in again to continue.",
+    "login": {
+      "title": "Sign in",
+      "intro": "Sign in with your user name and password.",
+      "userName": "User name",
+      "password": "Password",
+      "submit": "Sign in",
+      "required": "Required",
+      "invalidCredentials": "Wrong user name or password.",
+      "lockedOut": "Too many wrong passwords. Your account is locked until {{until}}.",
+      "lockedOutNoTime": "Too many wrong passwords. Try again later.",
+      "tooManyAttempts": "Too many attempts. Wait a minute and try again.",
+      "failed": "Sign-in failed. Try again."
+    },
+    "changePassword": {
+      "title": "Change your password",
+      "intro": "You must set a new password before you continue.",
+      "newPassword": "New password",
+      "confirmPassword": "Confirm new password",
+      "policyHint": "At least 10 characters, with an upper-case letter, a lower-case letter and a digit.",
+      "mismatch": "The passwords do not match.",
+      "submit": "Change password and sign in",
+      "back": "Back to sign in"
+    },
+    "noAccessTitle": "No access yet",
+    "noAccessBody": "You are signed in, but no permissions have been granted to you yet. Contact your administrator.",
+    "signOut": "Sign out"
   },
   "errors": {
     "notFoundTitle": "Page not found",

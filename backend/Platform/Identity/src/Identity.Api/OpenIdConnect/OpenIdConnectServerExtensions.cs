@@ -45,6 +45,9 @@ public static class OpenIdConnectServerExtensions
 
                 server.RegisterScopes(Scopes.Profile, Scopes.Email, Scopes.OfflineAccess, TokenClaims.ApiScope);
 
+                // Revoking a refresh token (sign-out) ends its whole session.
+                server.AddEventHandler(EndSessionOnRevocation.Descriptor);
+
                 AddKeys(server, options.Keys, environment);
 
                 var aspNetCore = server.UseAspNetCore()

@@ -70,6 +70,10 @@ Key ideas:
 - **Single entry point.**
   - The browser talks only to `Web.Bff`, a YARP gateway.
   - The gateway routes `/api/<service>/*` to the right service and strips the prefix.
+  - It also serves the sign-in endpoints `/bff/auth/*` and routes Identity's sign-in pages (`/identity/connect/authorize`,
+    `/identity/account/*`). See [Sign-in](#sign-in-auth-plan-phases-1-and-2).
+- **Every API call carries our own token.**
+  - `/api/*` needs a valid access token, checked by the gateway and again by each service (`BB.Security`); no token → `401`.
   - It also adds the `X-Gateway` and `X-Upstream-Service` response headers, so you can see the hop in the browser's Network tab.
 - **Domain-Driven Design inside each service.**
   - Each service has Domain, Application, Infrastructure, Api and Contracts layers, with strict reference rules.
@@ -109,18 +113,20 @@ Company/
 │   │   ├── BB.Domain            Entity, AggregateRoot, ValueObject, Result, Error, domain events
 │   │   ├── BB.Web               Result → ProblemDetails, OpenAPI + Swagger setup
 │   │   ├── BB.Messaging         Kafka: producer, outbox (table + publisher), inbox consumer base
-│   │   ├── BB.Application       ports shared by use cases (IOutbox)
-│   │   └── BB.Infrastructure, BB.Security, BB.Observability
+│   │   ├── BB.Application       ports shared by use cases (IOutbox, ICurrentUser)
+│   │   ├── BB.Security          JWT validation against Identity (AddPlatformAuthentication), ICurrentUser implementation
+│   │   └── BB.Infrastructure, BB.Observability
 │   │                            (empty projects reserved for shared code)
 │   ├── Services/                business services
 │   │   ├── Sales/               src/ (Domain, Application, Infrastructure, Api, Contracts), tests/, docs/, deploy/
 │   │   ├── Inventory/
 │   │   └── Payments/
 │   ├── Platform/                cross-cutting platform services
+│   │   ├── Identity/            Identity.*: users, sign-in, our own OpenID Connect tokens
 │   │   ├── Authorization/       AuthZ.* + Platform.Authorization.Client
 │   │   ├── Audit/               Audit.* + Platform.Audit.Client
 │   │   └── Files, MasterData, Notification, Scheduler, Workflow   (placeholders)
-│   ├── BFF/Web.Bff/             API gateway (YARP)
+│   ├── BFF/Web.Bff/             API gateway (YARP) + sign-in endpoints /bff/auth (Auth/, RateLimiting/)
 │   ├── Tests/                   solution-wide architecture tests
 │   ├── *.slnf                   one solution filter per service
 │   ├── docker-compose.kafka.yml Kafka broker + topic creation + Kafka UI
@@ -142,10 +148,10 @@ Company/
 
 | Service | Port (dev) | Gateway route | Database schema | Status |
 |---|---|---|---|---|
-| `Web.Bff` (gateway) | 5016 | — | — | Running: routes Sales, Inventory and Identity, combined Swagger page |
-| `Sales.Api` | 5087 | `/api/sales/*` | `SALES` | Working: Customers CRUD; **consumes** warehouse events from Kafka |
-| `Inventory.Api` | 5071 | `/api/inventory/*` | `INVENTORY` | Working: Warehouses CRUD; **publishes** warehouse events to Kafka |
-| `Identity.Api` | 5061 | `/api/identity/*` | `IDENTITY` | Phase 1 of [docs/AUTH-PLAN.md](docs/AUTH-PLAN.md): users, local sign-in, OpenID Connect server (code + PKCE, refresh, revoke); **publishes** user and security events. Not used by the SPA yet (phase 2) |
+| `Web.Bff` (gateway) | 5016 | — | — | Running: routes Sales, Inventory and Identity (`/api/*` needs a token), sign-in endpoints `/bff/auth/*`, combined Swagger page |
+| `Sales.Api` | 5087 | `/api/sales/*` | `SALES` | Working: Customers CRUD; **consumes** warehouse events from Kafka; every endpoint needs a token |
+| `Inventory.Api` | 5071 | `/api/inventory/*` | `INVENTORY` | Working: Warehouses CRUD; **publishes** warehouse events to Kafka; every endpoint needs a token |
+| `Identity.Api` | 5061 | `/api/identity/*`, `/identity/connect/authorize`, `/identity/account/*` | `IDENTITY` | Working ([docs/AUTH-PLAN.md](docs/AUTH-PLAN.md) phases 1-2): users, local sign-in, OpenID Connect server (code + PKCE, refresh, revoke); the SPA signs in through it; **publishes** user and security events |
 | `Payments.Api` | — | — | — | Scaffolded |
 | `AuthZ.Api` (Authorization) | — | — | — | Scaffolded |
 | `Audit.Api` | — | — | — | Scaffolded |
@@ -241,14 +247,16 @@ Example: saving a new customer.
    - The mutation calls the generated `createCustomer()`, which uses `httpClient.httpRequest`. The client adds:
      - the `/api` prefix
      - `X-Correlation-Id`
-     - the bearer token
+     - the bearer token (refreshed first through `/bff/auth/refresh` when it is about to expire)
      - JSON headers
    - In development, the Vite dev server proxies `/api/*` to `Web.Bff` on `:5016`.
 2. **Gateway:** `Web.Bff` matches `/api/sales/{**}`. It then:
+   - rejects the call with `401` without a valid access token
    - strips `/api/sales`
    - adds the `X-Forwarded-*` headers, including `X-Forwarded-Prefix`
    - forwards the request to `Sales.Api` on `:5087`
 3. **Service:**
+   - `BB.Security` validates the token again (signature through Identity's JWKS, issuer, audience `company-api`).
    - `CustomerEndpoints.CreateCustomer` maps the request to a `CreateCustomerCommand`.
    - `CreateCustomerCommandHandler` runs `Customer.Create(...)`, which applies the domain rules.
    - The handler checks that the email is unique and adds the customer through the repository.
@@ -371,8 +379,11 @@ dotnet build Company.sln
 dotnet run --project Services/Sales/src/Sales.Api --launch-profile http          # :5087, applies migrations, starts the Kafka consumer
 dotnet run --project Services/Inventory/src/Inventory.Api --launch-profile http  # :5071, applies migrations, starts the outbox publisher
 dotnet run --project Platform/Identity/src/Identity.Api --launch-profile http    # :5061, applies migrations, seeds admin + web-bff client
-dotnet run --project BFF/Web.Bff --launch-profile http                           # :5016 gateway
+dotnet run --project BFF/Web.Bff --launch-profile http                           # :5016 gateway + /bff/auth
 ```
+
+Identity must be running to sign in; Sales, Inventory and Web.Bff read its signing keys from it
+(`Authentication:Authority`) when the first token arrives.
 
 Health checks: `http://localhost:5016/health`, `http://localhost:5087/health`, `http://localhost:5071/health`,
 `http://localhost:5061/health`.
@@ -388,7 +399,8 @@ npm install
 npm run dev        # http://localhost:5173
 ```
 
-Open:
+Open http://localhost:5173: you land on the login page. Sign in as `admin` (first password: see
+[Sign-in](#sign-in-auth-plan-phases-1-and-2)), then:
 
 - http://localhost:5173/sales/customers
 - http://localhost:5173/inventory/warehouses
@@ -397,12 +409,36 @@ Open:
 Try the Kafka example: add a warehouse in **Inventory → Warehouses**, then open **Sales → Customers → New customer**:
 the new warehouse is in the **Default warehouse** drop-down.
 
-The SPA does not sign in for real yet: `Identity.Api` exists (below), and wiring it to `Web.Bff` and a login page is phase 2 of the auth plan. In development, `VITE_API_MOCKING=true` (`.env.development`) makes MSW mock **only** the `/bff/auth` endpoints with a dev user. All `/api` calls go through the real gateway and services.
+The Vite dev server proxies `/api`, `/bff` and `/identity` to `Web.Bff`, so the SPA, the sign-in endpoints and
+Identity's sign-in pages share one origin. `VITE_API_MOCKING` is `false`; set it to `true` in `.env.development` only to
+work on the UI without the backend (MSW then mocks the `/bff/auth` endpoints with a dev user).
 
-### Identity service (auth plan, phase 1)
+### Sign-in (auth plan, phases 1 and 2)
 
 `Identity.Api` (:5061) keeps the users and issues **our own tokens** with OpenID Connect (OpenIddict on Oracle).
+`Web.Bff` is its confidential client and gives the SPA the sign-in contract `/bff/auth/*`.
 Design and phases: [docs/AUTH-PLAN.md](docs/AUTH-PLAN.md).
+
+```
+SPA ──GET /bff/auth/login──► Web.Bff ──302──► /identity/connect/authorize (Identity, through the gateway)
+    ◄──302 /login?returnUrl── Identity          (no sign-in yet)
+SPA /login ──POST /identity/account/login──► Identity ──► back to authorize ──302 /auth/callback?code&state&iss
+SPA /auth/callback ──POST /bff/auth/token──► Web.Bff ──code + PKCE verifier + client secret──► Identity /connect/token
+    ◄── { accessToken, expiresIn } + HttpOnly refresh cookie
+SPA ──/api/* with Bearer──► Web.Bff (checks the token) ──► Sales / Inventory (check it again)
+```
+
+- **Access token:** 15 minutes, in the SPA. **Refresh token:** in an HttpOnly, `SameSite=Strict` cookie on `/bff/auth`
+  (never readable by script); `POST /bff/auth/refresh` rotates it. The SPA refreshes by itself shortly before the token
+  expires and once on a `401`; Web.Bff lets only one refresh per session reach Identity (Identity treats a reused refresh
+  token as theft and ends the session).
+- **Sign-out** (`POST /bff/auth/logout`) revokes the refresh token; Identity ends the whole session.
+- **Login page** (`/login`): lockout message, rate-limit message (`429`), forced password change on first sign-in.
+  A signed-in user without permissions sees "no access yet". Until the Authorization service (phase 3), every signed-in
+  user gets the Sales/Inventory permissions from `BffAuth:InterimPermissions`.
+- **Rate limits** in Web.Bff (per IP): password posts 10/min, starting a sign-in / code exchange 30/min, refresh 30/min.
+- To see a refresh without waiting 15 minutes, start Identity with a short token life: environment variable
+  `Identity__Tokens__AccessTokenLifetime=00:02:00`.
 
 - **First administrator:** on the first start in Development, `admin` / `ChangeMe-Admin1` is created (local throwaway
   value from `appsettings.Development.json`). The first sign-in answers `PasswordChangeRequired`; set a new password with
@@ -412,8 +448,8 @@ Design and phases: [docs/AUTH-PLAN.md](docs/AUTH-PLAN.md).
   Discovery: http://localhost:5061/.well-known/openid-configuration.
 - **Token:** signed JWT, 15 minutes, `aud=company-api`, claims `sub`, `name`, `email`, `preferred_username`, `sid`,
   `amr`, `idp`. Refresh tokens are opaque and one-time (8 hours idle, 7 days per session at most).
-- **Users admin API** (`/users`: list, create, edit, disable/enable, reset password, unlock, sessions) needs a bearer
-  access token from this server; per-permission checks come with the Authorization service (phase 3).
+- **Users admin API** (`/api/identity/users`: list, create, edit, disable/enable, reset password, unlock, sessions)
+  needs a bearer access token; per-permission checks come with the Authorization service (phase 3).
 - Disabling a user, resetting their password, or ending a session makes their refresh token stop working at once.
 
 ---
@@ -427,11 +463,12 @@ Swagger UI is available in the Development environment only.
 | http://localhost:5016/swagger | All services on one page through the gateway. Pick one in "Select a definition". |
 | http://localhost:5016/api/sales/swagger | Sales, through the gateway |
 | http://localhost:5016/api/inventory/swagger | Inventory, through the gateway |
-| http://localhost:5016/api/identity/swagger | Identity, through the gateway (the `/users` calls need a bearer token, see below) |
+| http://localhost:5016/api/identity/swagger | Identity, through the gateway |
 | http://localhost:5087/swagger, http://localhost:5071/swagger, http://localhost:5061/swagger | Each service directly |
 | `<service>/openapi/v1.json` | Raw OpenAPI document (used by orval) |
 
-"Try it out" on the gateway pages sends real requests through `Web.Bff`.
+"Try it out" on the gateway pages sends real requests through `Web.Bff`. The documents are public, but the API calls
+need a bearer access token; without one they answer `401`.
 
 ---
 
@@ -501,10 +538,11 @@ npm run build                # production build to dist/
   - Sales → Customers and Inventory → Warehouses, from React through the gateway, the services and Oracle.
   - Swagger for both services.
   - Kafka messaging Inventory → Sales (warehouse events) with outbox/inbox, visible in the customer form's drop-down.
+  - Sign-in with our own Identity service: login page, code + PKCE through `Web.Bff`, silent refresh, sign-out; every
+    API call needs a valid token (auth plan phases 1-2).
 - **Not wired yet:**
-  - **Authentication / authorization:**
-    - The services define permissions such as `Sales.Customers.View` / `Sales.Customers.Manage`, but do not enforce them yet.
-    - `Web.Bff` has no `/bff/auth` endpoints yet. The frontend mocks them in development.
+  - **Authorization:** the services define permissions such as `Sales.Customers.View` / `Sales.Customers.Manage`, but
+    do not enforce them yet (phase 3); any signed-in user may call every endpoint.
   - **Other services:** Payments, Authorization, Audit and the remaining platform services are scaffolds.
   - **Docker images and containers:**
     - The gateway's base config targets `http://sales-api:8080` / `http://inventory-api:8080`.

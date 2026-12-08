@@ -72,6 +72,8 @@ docker exec company-oracle createAppUser IDENTITY IdentityDev123 FREEPDB1   # on
 dotnet run --project Platform/Identity/src/Identity.Api --launch-profile http   # migrations + seeded admin and web-bff client
 ```
 
+- Web.Bff, Sales and Inventory need it running to validate tokens (signing keys from its JWKS).
+
 - OpenIddict settings, and why: AUTH-PLAN §13 (spike report). The token endpoint re-reads the user on every refresh
   (disabled → refused) and enforces the 7-day session limit.
 - Signing/encryption keys: development certificates in Development; `Identity:Keys:*` (PKCS#12 files) elsewhere.
@@ -89,7 +91,24 @@ dotnet run --project Platform/Identity/src/Identity.Api --launch-profile http   
 - The gateway sends `X-Forwarded-Prefix: /api/<service>`, so the document's server URL and "Try it out" go through Web.Bff.
 - Describe endpoints with `WithSummary`/`WithDescription`/`Produces*` and `[Description]` on request records (see `CustomerEndpoints.cs`).
 
-- Auth is not wired yet: the frontend mocks only `/bff/auth` with MSW, and the API does not enforce `SalesPermissions` (TODO in `CustomerEndpoints`).
+- The API calls need a bearer access token (see Sign-in below); the documents and Swagger UI are public.
+
+### Sign-in: Web.Bff + BB.Security (auth plan phase 2)
+
+| Piece | Where |
+|---|---|
+| Token validation in every service and the gateway (JwtBearer, Authority = Identity issuer, audience `company-api`, fallback policy = authenticated) | `BuildingBlocks/BB.Security` (`AddPlatformAuthentication`, `UsePlatformAuthentication`); settings section `Authentication` |
+| Current user port / implementation | `BB.Application/Security/ICurrentUser.cs` / `BB.Security/HttpCurrentUser.cs` |
+| `/bff/auth/login`, `/token`, `/refresh`, `/me`, `/logout` (client `web-bff`, code + PKCE, refresh cookie, single-flight refresh) | `BFF/Web.Bff/Auth/`; settings section `BffAuth` |
+| Rate limits (sign-in, sign-in flow, refresh) | `BFF/Web.Bff/RateLimiting/AuthRateLimiting.cs`; settings section `RateLimiting` |
+| Gateway routes: `/api/*` need a token; `/api/<svc>/openapi`, `/api/<svc>/swagger`, `/identity/connect/authorize`, `/identity/account/*` are public | `BFF/Web.Bff/appsettings.json` → `ReverseProxy` |
+| Sign-out ends the whole session in Identity | `Identity.Api/OpenIdConnect/EndSessionOnRevocation.cs` |
+
+- Issuer: `Identity:Issuer` (`http://localhost:5061/`) is also `Authentication:Authority` of Web.Bff, Sales and Inventory.
+  Browsers reach Identity only through the gateway paths above; details and reasons in AUTH-PLAN §10 and the phase 2 report.
+- A new endpoint is protected by default. Mark a public one with `.AllowAnonymous()` (as `/health`).
+- Several Web.Bff instances would need a shared Data Protection key ring (cookie encryption) and sticky sessions or a
+  shared store for the single-flight refresh.
 
 ## Kafka example: Inventory → Sales (warehouse events)
 

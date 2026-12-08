@@ -1,0 +1,31 @@
+@use '@shared/styles' as *;
+
+.page {
+  display: grid;
+  place-items: center;
+  min-block-size: 100vh;
+  padding: var(--space-4);
+  background: var(--color-bg);
+}
+
+.card {
+  inline-size: 100%;
+  max-inline-size: 26rem;
+  padding: var(--space-6);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+}
+
+.form {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.title {
+  font-size: var(--text-xl);
+}
+
+.intro {
+  color: var(--color-text-muted);
+}

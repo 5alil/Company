@@ -1,11 +1,23 @@
+using BB.Security;
+using Web.Bff.Auth;
+using Web.Bff.RateLimiting;
+
 var builder = WebApplication.CreateBuilder(args);
 
 // API gateway for the React app: every service is exposed under /api/<service>/... and forwarded with YARP.
 // Routes and service addresses live in the "ReverseProxy" section of appsettings.
+// /api/* needs a valid access token here (fast reject) and again in each service (BB.Security).
+// /identity/connect/authorize and /identity/account/* reach Identity for the browser's sign-in (same origin as the SPA).
 builder.Services.AddReverseProxy()
     .LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"));
+builder.Services.AddProblemDetails();
+builder.Services.AddBffAuth(builder.Configuration);
+builder.Services.AddAuthRateLimiting(builder.Configuration);
 
 var app = builder.Build();
+
+app.UseExceptionHandler();
+app.UseStatusCodePages();
 
 if (app.Environment.IsDevelopment())
 {
@@ -22,7 +34,11 @@ if (app.Environment.IsDevelopment())
     });
 }
 
-app.MapGet("/health", () => TypedResults.Ok(new { status = "ok", service = "web-bff" }));
+app.UseRateLimiter();
+app.UsePlatformAuthentication();
+
+app.MapGet("/health", () => TypedResults.Ok(new { status = "ok", service = "web-bff" })).AllowAnonymous();
+app.MapBffAuthEndpoints();
 app.MapReverseProxy();
 
 app.Run();

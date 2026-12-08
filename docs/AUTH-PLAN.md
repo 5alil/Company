@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Agreed plan. Phases 0 and 1 done (2026-12-08); phase 2 next |
+| Status | Agreed plan. Phases 0, 1 and 2 done (2026-12-08); phase 3 next |
 | Date | 2026-12-08 |
 | Scope | New `Platform/Identity` service, the existing `Platform/Authorization` scaffold, `Web.Bff`, `BB.Security`, frontend login and admin screens |
 
@@ -317,10 +317,16 @@ Steps 6 to 9 are the **only part that changes** when SSO arrives. The frontend c
 | Route | Handled by |
 |---|---|
 | `/bff/auth/login`, `/token`, `/refresh`, `/me`, `/logout` | `Web.Bff` itself |
-| `/identity/connect/*`, `/identity/account/*` | proxied to Identity (authorize, login form post, end-session) |
+| `/identity/connect/authorize`, `/identity/account/*` | proxied to Identity (authorize, login form post); only the browser's endpoints, the back channel goes to Identity directly. End-session joins in phase 6 |
 | `/api/identity/*` | Identity admin API (users, sessions) |
 | `/api/authz/*` | Authorization admin API (catalog, roles, user roles) |
 | `/api/sales/*`, `/api/inventory/*` | unchanged, now require a valid token |
+
+**Issuer (settled in phase 2):** `Identity:Issuer` is the back-channel address of Identity (`http://localhost:5061/` in
+development, the service's internal address elsewhere). Web.Bff and the services use it as their JWT Authority (discovery,
+JWKS, token, revoke). Browsers never call it: they reach only the two interactive paths above through the gateway, on the
+SPA's origin (in development Vite proxies `/api`, `/bff` and `/identity` to Web.Bff, keeping the `Host` for `/identity`).
+The `iss` of the authorization response is therefore the back-channel issuer, and Web.Bff checks exactly that.
 
 Dev ports (decision D10): `Identity.Api` **5061**, `AuthZ.Api` **5063** (existing: Web.Bff 5016, Sales 5087, Inventory 5071).
 Both new services get Swagger through the gateway, like Sales and Inventory.
@@ -542,7 +548,7 @@ Every phase is delivered the same way:
     `identity.users.v1` and `identity.security-events.v1`.
   - **Tests:** domain (19), application with in-memory ports (18), architecture / layer rules (10).
 
-### Phase 2: Real sign-in (BFF, BB.Security, login page)
+### Phase 2: Real sign-in (BFF, BB.Security, login page) (done 2026-12-08)
 
 - **Delivered:**
   - `Web.Bff`: `/bff/auth/login`, `/token`, `/refresh`, `/me`, `/logout`; refresh cookie; `/api/*` requires a token; login rate limiting.
@@ -551,6 +557,55 @@ Every phase is delivered the same way:
   - Frontend: login page, forced password change, "no access yet" page, silent refresh, auth mock (MSW) turned off.
 - **Demo:** open the React app → login page → sign in as admin → Customers and Warehouses work → wait for the
   access token to expire, the session continues (refresh) → sign out → an API call without a token gets `401`.
+
+- **Report (implementation notes):**
+  - **Browser path (§10):** `/bff/auth/login` → `/identity/connect/authorize` (gateway) → SPA `/login` → `POST
+    /identity/account/login` (gateway) → authorize again → `/auth/callback?code&state&iss` → `POST /bff/auth/token`.
+    All on the SPA's origin, so no CORS and first-party cookies only. Identity sees the public host and path through the
+    forwarded headers (`X-Forwarded-Host`, `X-Forwarded-Prefix: /identity`), so its redirect back after login and the
+    sign-in cookie path (`/identity`) are right. Issuer: see §10.
+  - **Web.Bff (`BFF/Web.Bff/Auth`):** PKCE verifier (256 bits, S256) and `state` in a 10-minute `company.signin` cookie;
+    the callback must bring the same `state` and `iss` = our issuer (RFC 9207), and the cookie is used once. The SPA's
+    `state` (the page to come back to) is passed through unchanged; PKCE bound to the browser's cookie is the CSRF
+    protection of the callback (RFC 9700 §4.7.1). The refresh token sits in `company.refresh`. Both cookies: HttpOnly,
+    `SameSite=Strict`, path `/bff/auth`, encrypted with ASP.NET Core Data Protection, `Secure` outside development
+    (`BffAuth:SecureCookies`). Token responses carry `Cache-Control: no-store`.
+  - **Single-flight refresh (`RefreshCoordinator`):** requests presenting the same refresh token share one call to
+    Identity, and the result is reused for 15 s (`BffAuth:RefreshSharingWindow`), which covers two tabs refreshing at
+    once. Verified: 5 parallel `/bff/auth/refresh` with one cookie → five `200` with the same access token, and the
+    session stays alive. Sign-out drops the whole cached refresh chain of the session, so an older cookie cannot pick up
+    tokens after sign-out. Per instance: several Web.Bff instances need sticky sessions or a shared store, and a shared
+    Data Protection key ring.
+  - **Sign-out** revokes the refresh token; Identity then revokes the **whole session** (`EndSessionOnRevocation`, an
+    OpenIddict revocation handler) and logs it. Access tokens already issued stay valid offline until they expire
+    (≤ 15 minutes), as planned.
+  - **`/api/*`** routes require a token at the gateway (`AuthorizationPolicy: default`); their `openapi/` and `swagger/`
+    sub-routes stay public for the Swagger page and orval. `BB.Security` sets a **fallback policy** (authenticated user),
+    so every service endpoint needs a token unless it says `AllowAnonymous()` (only `/health` and the OpenAPI
+    document). JwtBearer: Authority = issuer, audience `company-api`, `typ` `at+jwt` only, claim names kept (`sub`,
+    `sid`, ...), clock skew 30 s.
+  - **Rate limits** (per IP, fixed window, `429` problem + `Retry-After`, section `RateLimiting`): password posts
+    (`/identity/account/*`) 10/min, `/bff/auth/login` + `/token` 30/min, `/bff/auth/refresh` 30/min.
+  - **`/bff/auth/me` permissions:** until phase 3, every signed-in user gets `BffAuth:InterimPermissions` (the four
+    Sales/Inventory permissions), matching what the services allow today (a valid token). An empty list shows the
+    "no access yet" page. Phase 3 replaces this with the real permissions.
+  - **Frontend:** `/login` (user name, password, lockout and rate-limit messages, forced password change with the
+    server's policy errors), "no access yet" page (signed in, no permissions), silent refresh in `httpClient`
+    (single-flight; before a request leaves with a token that expires within 30 s, and once on the first `401`, then one
+    retry), the session restored from the refresh cookie after a reload, and the `/bff/auth` MSW mock off by default
+    (`VITE_API_MOCKING=false`). The access token stays in the encrypted `localStorage` entry; memory-only storage (§11)
+    is still open.
+  - **Demo run (2026-12-08, browser pane, Identity started with `Identity__Tokens__AccessTokenLifetime=00:02:00`):**
+    `/sales/customers` signed out → login page → `admin` signs in → back on Customers (3 rows from Oracle), Warehouses
+    (3 rows); after ~100 s the next screen did `POST /bff/auth/refresh → 200` then `GET /api/sales/customers → 200`;
+    sign-out → logged-out page, Identity logged "Session … ended by sign-out", then `/api/sales/customers`,
+    `/api/inventory/warehouses`, `/bff/auth/refresh` and `/bff/auth/me` → `401`. A new user with a temporary password
+    got the change-password form, saw the server's policy error for a weak password, and signed in after a valid one.
+    With curl: a replayed authorization code → `400`; `/api/identity/users` without a token → `401`.
+  - **Tests:** frontend `httpClient.test.ts` (refresh on first 401 + one retry, refresh before expiry, single refresh
+    for parallel requests, sign-out when refresh fails) and `app/auth/auth.test.tsx` (login, wrong password, lockout,
+    forced password change, foreign `returnUrl` ignored, "no access yet"). Backend: no new test project (none exists for
+    Web.Bff or BB.Security in the scaffold); the BFF behaviour was checked against the running services.
 
 ### Phase 3: Authorization service and enforcement
 

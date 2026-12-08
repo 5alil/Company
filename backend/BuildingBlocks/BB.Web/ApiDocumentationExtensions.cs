@@ -47,7 +47,8 @@ public static class ApiDocumentationExtensions
 
     public static WebApplication MapServiceApiDocs(this WebApplication app, string title)
     {
-        app.MapOpenApi();
+        // Public, like /health: the gateway's Swagger page and the frontend generator read it without a token.
+        app.MapOpenApi().AllowAnonymous();
 
         if (app.Environment.IsDevelopment())
         {

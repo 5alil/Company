@@ -6,6 +6,11 @@ import { NetworkError, toApiError } from './problemDetails';
  * The single HTTP client. Every backend call goes through here (generated clients use it as
  * their orval mutator). Adds base URL, Authorization, correlation id, and turns failures into
  * typed errors. The only reader of tokenStorage outside app/auth.
+ *
+ * Silent refresh: when the access token is missing or about to expire, or the first answer is 401,
+ * the session refresher registered by app/auth (POST /bff/auth/refresh) runs once and the request
+ * is sent (again) with the new token. Only one refresh runs at a time: Web.Bff and Identity treat
+ * a second use of the same refresh token as theft and end the session.
  */
 
 export const CORRELATION_HEADER = 'X-Correlation-Id';
@@ -19,6 +24,31 @@ export function onUnauthorized(listener: UnauthorizedListener): () => void {
   return () => unauthorizedListeners.delete(listener);
 }
 
+/** Gets a new access token and saves it in tokenStorage. Resolves false when the session is over. */
+export type SessionRefresher = () => Promise<boolean>;
+
+let sessionRefresher: SessionRefresher | null = null;
+let refreshInFlight: Promise<boolean> | null = null;
+
+/** app/auth registers how to refresh the session (it owns the /bff/auth contract). Returns an unregister function. */
+export function setSessionRefresher(refresher: SessionRefresher): () => void {
+  sessionRefresher = refresher;
+  return () => {
+    if (sessionRefresher === refresher) sessionRefresher = null;
+  };
+}
+
+/** Single-flight: callers that arrive while a refresh runs share its result. */
+export function refreshSession(): Promise<boolean> {
+  if (!sessionRefresher) return Promise.resolve(false);
+  refreshInFlight ??= sessionRefresher()
+    .catch(() => false)
+    .finally(() => {
+      refreshInFlight = null;
+    });
+  return refreshInFlight;
+}
+
 function newCorrelationId() {
   return crypto.randomUUID();
 }
@@ -28,7 +58,13 @@ export interface HttpRequestOptions extends RequestInit {
   anonymous?: boolean;
 }
 
-async function send(url: string, options: HttpRequestOptions = {}): Promise<Response> {
+async function accessToken(): Promise<string | null> {
+  // tokenStorage.get() returns null for a token that expires within 30 s: refresh before it does.
+  const token = (await tokenStorage.get()) ?? ((await refreshSession()) ? await tokenStorage.get() : null);
+  return token?.accessToken ?? null;
+}
+
+async function send(url: string, options: HttpRequestOptions = {}, isRetry = false): Promise<Response> {
   const { anonymous, ...init } = options;
   const headers = new Headers(init.headers);
   const correlationId = headers.get(CORRELATION_HEADER) ?? newCorrelationId();
@@ -38,10 +74,8 @@ async function send(url: string, options: HttpRequestOptions = {}): Promise<Resp
     headers.set('Content-Type', 'application/json');
   }
 
-  if (!anonymous) {
-    const token = await tokenStorage.get();
-    if (token) headers.set('Authorization', `Bearer ${token.accessToken}`);
-  }
+  const token = anonymous ? null : await accessToken();
+  if (token) headers.set('Authorization', `Bearer ${token}`);
 
   let response: Response;
   try {
@@ -52,6 +86,15 @@ async function send(url: string, options: HttpRequestOptions = {}): Promise<Resp
   }
 
   if (response.status === 401 && !anonymous) {
+    // First 401: the token may have been revoked or expired on the way. Refresh once and retry once.
+    if (!isRetry) {
+      await tokenStorage.clear();
+      if (await refreshSession()) {
+        const retryHeaders = new Headers(init.headers);
+        retryHeaders.set(CORRELATION_HEADER, correlationId);
+        return send(url, { ...options, headers: retryHeaders }, true);
+      }
+    }
     await tokenStorage.clear();
     unauthorizedListeners.forEach((listener) => listener());
   }

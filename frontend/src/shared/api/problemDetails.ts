@@ -7,6 +7,10 @@ export interface ProblemDetails {
   instance?: string;
   traceId?: string;
   errors?: Record<string, string[]>;
+  /** Error codes (`Account.LockedOut`, ...), as BB.Web and Identity add them. */
+  codes?: string[];
+  /** Other extension members (e.g. `lockedUntilUtc`). */
+  [extension: string]: unknown;
 }
 
 export class ApiError extends Error {
