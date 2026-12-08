@@ -1,7 +1,10 @@
 using BB.Messaging;
+using BB.Messaging.Outbox;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Platform.Audit.Client;
+using Platform.Audit.Client.Capture;
 using Sales.Application.Abstractions;
 using Sales.Application.Features.Customers.Queries;
 using Sales.Application.Features.Warehouses.Queries;
@@ -15,7 +18,10 @@ using Sales.Infrastructure.Time;
 
 namespace Sales.Infrastructure;
 
-/// <summary>Registers the Sales infrastructure services (Oracle persistence, repositories, clock, Kafka consumers).</summary>
+/// <summary>
+/// Registers the Sales infrastructure services (Oracle persistence, repositories, clock, Kafka consumers, and the outbox
+/// that carries audit entries).
+/// </summary>
 public static class DependencyInjection
 {
     public const string ConnectionStringName = "SalesDb";
@@ -25,12 +31,15 @@ public static class DependencyInjection
         var connectionString = configuration.GetConnectionString(ConnectionStringName)
             ?? throw new InvalidOperationException($"Connection string '{ConnectionStringName}' is not configured.");
 
-        services.AddDbContext<SalesDbContext>(options =>
-            options.UseOracle(connectionString, oracle =>
+        services.AddDbContext<SalesDbContext>((sp, options) => options
+            .UseOracle(connectionString, oracle =>
             {
                 oracle.MigrationsHistoryTable("__EFMigrationsHistory", SalesDbContext.Schema);
                 oracle.UseOracleSQLCompatibility(OracleSQLCompatibility.DatabaseVersion23);
-            }));
+            })
+            // Audit entries of changed customers go into the outbox of the same save (before the outbox interceptor looks
+            // for new rows); a commit that adds outbox rows wakes the Kafka publisher immediately.
+            .AddInterceptors(sp.GetRequiredService<AuditSaveChangesInterceptor>(), sp.GetRequiredService<OutboxSaveChangesInterceptor>()));
 
         services.AddScoped<ICustomerRepository, CustomerRepository>();
         services.AddScoped<ICustomerReadStore, CustomerReadStore>();
@@ -42,6 +51,10 @@ public static class DependencyInjection
         // Inventory's warehouse events (topic inventory.warehouses.v1) → SALES.WAREHOUSES.
         services.AddKafkaMessaging(configuration);
         services.AddKafkaConsumer<InventoryWarehouseEventsConsumer>();
+
+        // Changes of customers → audit.entries.v1, through Sales' own outbox (docs/AUDIT-PLAN.md §5).
+        services.AddKafkaOutbox<SalesDbContext>();
+        services.AddPlatformAudit(configuration, serviceName: "Sales");
         return services;
     }
 }

@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using BB.Security;
 using BB.Web;
 using Identity.Api.Endpoints.Account;
 using Identity.Api.Endpoints.Connect;
@@ -30,6 +31,8 @@ builder.Services.AddIdentityApplication(
     identitySection.GetSection("PasswordPolicy").Get<PasswordPolicy>() ?? new PasswordPolicy(),
     identitySection.GetSection("LockoutPolicy").Get<LockoutPolicy>() ?? new LockoutPolicy());
 builder.Services.AddIdentityInfrastructure(builder.Configuration);
+// The signed-in admin of a /users request (from the access token validated by this server), e.g. as the audit actor.
+builder.Services.AddCurrentUser();
 builder.Services.AddSessionCookie(identityOptions.RequireHttps);
 builder.Services.AddIdentityOpenIdConnectServer(identityOptions, builder.Environment);
 // The /users API needs permissions: declared here (manifest to Authorization), checked from the Kafka snapshot cache.

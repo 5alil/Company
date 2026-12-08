@@ -1,5 +1,7 @@
 using BB.Messaging;
 using BB.Messaging.Outbox;
+using Platform.Audit.Client;
+using Platform.Audit.Client.Capture;
 using Identity.Application.Abstractions;
 using Identity.Application.Features.Users.Queries;
 using Identity.Domain.Users;
@@ -34,8 +36,9 @@ public static class DependencyInjection
                 oracle.MigrationsHistoryTable("__EFMigrationsHistory", IdentityDbContext.Schema);
                 oracle.UseOracleSQLCompatibility(OracleSQLCompatibility.DatabaseVersion23);
             })
-            // A commit that adds outbox rows wakes the Kafka publisher immediately.
-            .AddInterceptors(sp.GetRequiredService<OutboxSaveChangesInterceptor>()));
+            // Audit entries of changed users go into the outbox of the same save (before the outbox interceptor looks for
+            // new rows); a commit that adds outbox rows wakes the Kafka publisher immediately.
+            .AddInterceptors(sp.GetRequiredService<AuditSaveChangesInterceptor>(), sp.GetRequiredService<OutboxSaveChangesInterceptor>()));
 
         services.AddOpenIddict()
             .AddCore(options => options.UseEntityFrameworkCore().UseDbContext<IdentityDbContext>());
@@ -50,6 +53,9 @@ public static class DependencyInjection
         // User and security events: written to OUTBOX_MESSAGES by the handlers, sent to Kafka by a background publisher.
         services.AddKafkaMessaging(configuration);
         services.AddKafkaOutbox<IdentityDbContext>();
+
+        // Changes of users (profile, status, external logins) → audit.entries.v1, through the outbox (docs/AUDIT-PLAN.md §5).
+        services.AddPlatformAudit(configuration, serviceName: "Identity");
         return services;
     }
 }

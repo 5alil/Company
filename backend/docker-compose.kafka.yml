@@ -63,6 +63,10 @@ services:
         # revoked sessions). Key = user id, or "unknown:<user name>" for failed sign-ins of unknown users.
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
           --topic identity.security-events.v1 --partitions 3 --replication-factor 1
+        # Data changes recorded by every service (Platform.Audit.Client, through each service's outbox) for the audit
+        # trail. Key = "{Service}/{EntityType}/{EntityId}", so one record's changes stay in order. Not compacted.
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
+          --topic audit.entries.v1 --partitions 3 --replication-factor 1
         # Permission manifests: each service declares its permissions at startup (Platform.Authorization.Client).
         # Key = service name; compacted, so the latest manifest of every service stays for Authorization to (re)read.
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \

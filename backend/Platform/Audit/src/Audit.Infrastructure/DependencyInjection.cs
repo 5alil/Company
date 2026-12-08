@@ -18,7 +18,7 @@ namespace Audit.Infrastructure;
 
 /// <summary>
 /// Registers the Audit infrastructure: Oracle persistence (AUDITLOG schema), repositories and read stores, clock, and the
-/// consumers of Identity's security events and user events (inbox).
+/// consumers (inbox) of the services' data changes, Identity's security events and Identity's user events.
 /// </summary>
 public static class DependencyInjection
 {
@@ -43,8 +43,9 @@ public static class DependencyInjection
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<IClock, SystemClock>();
 
-        // Identity's security events → AUDIT_RECORDS; Identity's users → USERS copy.
+        // Every service's data changes and Identity's security events → AUDIT_RECORDS; Identity's users → USERS copy.
         services.AddKafkaMessaging(configuration);
+        services.AddKafkaConsumer<AuditEntriesConsumer>();
         services.AddKafkaConsumer<IdentitySecurityEventsConsumer>();
         services.AddKafkaConsumer<IdentityUserEventsConsumer>();
         return services;

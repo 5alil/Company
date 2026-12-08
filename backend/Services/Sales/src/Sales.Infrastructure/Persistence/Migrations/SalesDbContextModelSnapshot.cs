@@ -52,6 +52,72 @@ namespace Sales.Infrastructure.Persistence.Migrations
                     b.ToTable("INBOX_MESSAGES", "SALES");
                 });
 
+            modelBuilder.Entity("BB.Messaging.Outbox.OutboxMessage", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("NUMBER(19)")
+                        .HasColumnName("ID");
+
+                    OraclePropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("NUMBER(10)")
+                        .HasColumnName("ATTEMPTS");
+
+                    b.Property<string>("EventType")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("NVARCHAR2(200)")
+                        .HasColumnName("EVENT_TYPE");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(2000)
+                        .HasColumnType("NVARCHAR2(2000)")
+                        .HasColumnName("LAST_ERROR");
+
+                    b.Property<Guid>("MessageId")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("MESSAGE_ID");
+
+                    b.Property<string>("MessageKey")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("NVARCHAR2(200)")
+                        .HasColumnName("MESSAGE_KEY");
+
+                    b.Property<DateTime>("OccurredAtUtc")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("OCCURRED_AT_UTC");
+
+                    b.Property<string>("Payload")
+                        .IsRequired()
+                        .HasColumnType("NCLOB")
+                        .HasColumnName("PAYLOAD");
+
+                    b.Property<DateTime?>("ProcessedAtUtc")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("PROCESSED_AT_UTC");
+
+                    b.Property<string>("Topic")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("NVARCHAR2(200)")
+                        .HasColumnName("TOPIC");
+
+                    b.HasKey("Id")
+                        .HasName("PK_OUTBOX_MESSAGES");
+
+                    b.HasIndex("MessageId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_OUTBOX_MESSAGES_MESSAGE_ID");
+
+                    b.HasIndex("ProcessedAtUtc", "Id")
+                        .HasDatabaseName("IX_OUTBOX_MESSAGES_PENDING");
+
+                    b.ToTable("OUTBOX_MESSAGES", "SALES");
+                });
+
             modelBuilder.Entity("Sales.Domain.Customers.Customer", b =>
                 {
                     b.Property<Guid>("Id")
@@ -80,7 +146,8 @@ namespace Sales.Infrastructure.Persistence.Migrations
 
                     b.Property<DateTime?>("UpdatedAtUtc")
                         .HasColumnType("TIMESTAMP(7)")
-                        .HasColumnName("UPDATED_AT_UTC");
+                        .HasColumnName("UPDATED_AT_UTC")
+                        .HasAnnotation("Platform:Audit:NotAudited", true);
 
                     b.ComplexProperty(typeof(Dictionary<string, object>), "Email", "Sales.Domain.Customers.Customer.Email#Email", b1 =>
                         {
@@ -99,6 +166,10 @@ namespace Sales.Infrastructure.Persistence.Migrations
                     b.HasIndex("DefaultWarehouseId");
 
                     b.ToTable("CUSTOMERS", "SALES");
+
+                    b
+                        .HasAnnotation("Platform:Audit:Auditable", true)
+                        .HasAnnotation("Platform:Audit:Label", "Name");
                 });
 
             modelBuilder.Entity("Sales.Domain.Warehouses.Warehouse", b =>

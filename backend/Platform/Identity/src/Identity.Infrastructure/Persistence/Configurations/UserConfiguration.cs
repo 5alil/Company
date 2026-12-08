@@ -2,12 +2,15 @@ using Identity.Domain.Users;
 using Identity.Domain.Users.Enums;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Platform.Audit.Client.Configuration;
 
 namespace Identity.Infrastructure.Persistence.Configurations;
 
 /// <summary>
 /// Maps the User aggregate (upper-case names: Oracle's unquoted convention):
 /// IDENTITY.USERS, its optional password in LOCAL_CREDENTIALS (one row per local user), and EXTERNAL_LOGINS (SSO).
+/// Audited (docs/AUDIT-PLAN.md §4): profile, status and external logins. Never the credential (password hash, failed
+/// attempts, lockout: those are security events) nor the last sign-in time (also a security event).
 /// </summary>
 internal sealed class UserConfiguration : IEntityTypeConfiguration<User>
 {
@@ -16,6 +19,7 @@ internal sealed class UserConfiguration : IEntityTypeConfiguration<User>
     public void Configure(EntityTypeBuilder<User> builder)
     {
         builder.ToTable("USERS");
+        builder.IsAuditable(label: u => u.UserName);
 
         builder.HasKey(u => u.Id).HasName("PK_USERS");
         builder.Property(u => u.Id)
@@ -35,14 +39,16 @@ internal sealed class UserConfiguration : IEntityTypeConfiguration<User>
 
         // Oracle TIMESTAMP has no time zone: values are stored as UTC and marked as UTC when read back.
         builder.Property(u => u.CreatedAtUtc).HasColumnName("CREATED_AT_UTC").HasConversion(v => v, v => AsUtc(v));
-        builder.Property(u => u.UpdatedAtUtc).HasColumnName("UPDATED_AT_UTC").HasConversion(v => v, v => AsUtc(v));
-        builder.Property(u => u.LastSignInAtUtc).HasColumnName("LAST_SIGN_IN_AT_UTC").HasConversion(v => v, v => AsUtc(v));
+        // Not audited: the audit record has its own time, and a sign-in is a security event.
+        builder.Property(u => u.UpdatedAtUtc).HasColumnName("UPDATED_AT_UTC").HasConversion(v => v, v => AsUtc(v)).IsNotAudited();
+        builder.Property(u => u.LastSignInAtUtc).HasColumnName("LAST_SIGN_IN_AT_UTC").HasConversion(v => v, v => AsUtc(v)).IsNotAudited();
 
         builder.Ignore(u => u.IsActive);
 
         builder.OwnsOne(u => u.Credential, credential =>
         {
             credential.ToTable("LOCAL_CREDENTIALS");
+            credential.IsNotAudited();
             credential.Property<UserId>("UserId").HasColumnName("USER_ID").HasConversion(id => id.Value, value => new UserId(value));
             credential.WithOwner().HasForeignKey("UserId").HasConstraintName("FK_LOCAL_CREDENTIALS_USER");
             credential.HasKey("UserId").HasName("PK_LOCAL_CREDENTIALS");

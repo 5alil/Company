@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace BB.Security;
 
@@ -50,8 +51,17 @@ public static class PlatformAuthenticationExtensions
                 .RequireAuthenticatedUser()
                 .Build());
 
+        return services.AddCurrentUser();
+    }
+
+    /// <summary>
+    /// Only <see cref="ICurrentUser"/> (the user of the request's <c>HttpContext.User</c>), for a service that validates
+    /// tokens its own way: Identity, which is the token issuer. <see cref="AddPlatformAuthentication"/> includes it.
+    /// </summary>
+    public static IServiceCollection AddCurrentUser(this IServiceCollection services)
+    {
         services.AddHttpContextAccessor();
-        services.AddScoped<ICurrentUser, HttpCurrentUser>();
+        services.TryAddScoped<ICurrentUser, HttpCurrentUser>();
         return services;
     }
 

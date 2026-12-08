@@ -2,6 +2,7 @@ using AuthZ.Domain.Roles;
 using AuthZ.Domain.UserAccess;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Platform.Audit.Client.Configuration;
 using UserAccessAggregate = AuthZ.Domain.UserAccess.UserAccess;
 
 namespace AuthZ.Infrastructure.Persistence.Configurations;
@@ -10,25 +11,29 @@ namespace AuthZ.Infrastructure.Persistence.Configurations;
 /// Maps UserAccess to USERS (the copy of Identity's users, plus the snapshot version) and its role assignments to
 /// USER_ROLES. PERMISSIONS_VERSION is a concurrency token: two changes to one user's access at the same time cannot both
 /// publish the same snapshot version.
+/// Audited for its roles only (docs/AUDIT-PLAN.md §4): the profile is a copy of Identity's user (audited there) and the
+/// snapshot version is technical, so neither is recorded.
 /// </summary>
 internal sealed class UserAccessConfiguration : IEntityTypeConfiguration<UserAccessAggregate>
 {
     public void Configure(EntityTypeBuilder<UserAccessAggregate> builder)
     {
         builder.ToTable("USERS");
+        builder.IsAuditable(label: u => u.UserName);
 
         builder.HasKey(u => u.Id).HasName("PK_USERS");
         builder.Property(u => u.Id).HasColumnName("ID").HasConversion(id => id.Value, value => new UserId(value)).ValueGeneratedNever();
 
-        builder.Property(u => u.UserName).HasColumnName("USER_NAME").HasMaxLength(UserAccessErrors.UserNameMaxLength).IsRequired();
+        builder.Property(u => u.UserName).HasColumnName("USER_NAME").HasMaxLength(UserAccessErrors.UserNameMaxLength).IsRequired().IsNotAudited();
         builder.HasIndex(u => u.UserName).HasDatabaseName("IX_USERS_USER_NAME");
-        builder.Property(u => u.Email).HasColumnName("EMAIL").HasMaxLength(UserAccessErrors.EmailMaxLength).IsRequired();
-        builder.Property(u => u.DisplayName).HasColumnName("DISPLAY_NAME").HasMaxLength(UserAccessErrors.DisplayNameMaxLength).IsRequired();
-        builder.Property(u => u.IsExternal).HasColumnName("IS_EXTERNAL");
-        builder.Property(u => u.IsActive).HasColumnName("IS_ACTIVE");
-        builder.Property(u => u.RegisteredAtUtc).HasColumnName("REGISTERED_AT_UTC").HasConversion(v => v, v => Utc.As(v));
-        builder.Property(u => u.LastEventAtUtc).HasColumnName("LAST_EVENT_AT_UTC").HasConversion(v => v, v => Utc.As(v));
-        builder.Property(u => u.PermissionsVersion).HasColumnName("PERMISSIONS_VERSION").IsConcurrencyToken();
+        builder.Property(u => u.Email).HasColumnName("EMAIL").HasMaxLength(UserAccessErrors.EmailMaxLength).IsRequired().IsNotAudited();
+        builder.Property(u => u.DisplayName).HasColumnName("DISPLAY_NAME").HasMaxLength(UserAccessErrors.DisplayNameMaxLength).IsRequired()
+            .IsNotAudited();
+        builder.Property(u => u.IsExternal).HasColumnName("IS_EXTERNAL").IsNotAudited();
+        builder.Property(u => u.IsActive).HasColumnName("IS_ACTIVE").IsNotAudited();
+        builder.Property(u => u.RegisteredAtUtc).HasColumnName("REGISTERED_AT_UTC").HasConversion(v => v, v => Utc.As(v)).IsNotAudited();
+        builder.Property(u => u.LastEventAtUtc).HasColumnName("LAST_EVENT_AT_UTC").HasConversion(v => v, v => Utc.As(v)).IsNotAudited();
+        builder.Property(u => u.PermissionsVersion).HasColumnName("PERMISSIONS_VERSION").IsConcurrencyToken().IsNotAudited();
         builder.Ignore(u => u.RoleIds);
 
         builder.OwnsMany(u => u.Roles, role =>

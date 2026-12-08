@@ -41,7 +41,7 @@ service, for one user, or for the history of one record.
 |---|---|---|
 | A1 | Service | Build on the existing scaffold `Platform/Audit`: `Audit.Api`, own Oracle schema **`AUDITLOG`** (`AUDIT` is a reserved word in Oracle, so no user can have that name), dev port **5097** (already in its `launchSettings.json`). |
 | A2 | Two kinds of record | **Data changes** (create / update / delete of business entities in any service) and **security events** (sign-in, failed sign-in, lockout, password change, session ended). Both in one store, told apart by `Category`. |
-| A3 | How changes are captured | **Automatically**, by an EF Core interceptor in `Platform.Audit.Client`. An entity is audited only if it is marked `[Auditable]` (opt-in). A property marked `[NotAudited]` is never recorded. No hand-written audit calls in use cases. |
+| A3 | How changes are captured | **Automatically**, by an EF Core interceptor in `Platform.Audit.Client`. An entity is audited only if it is marked auditable (opt-in), in the service's EF Core configuration (`IsAuditable(label: …)`, Infrastructure layer, so the Domain does not depend on audit). A property or owned type marked `IsNotAudited()` is never recorded. The attributes `[Auditable]` / `[NotAudited]` do the same and stay available. No hand-written audit calls in use cases. |
 | A4 | Transport | The interceptor writes the audit entry into the **service's own outbox, in the same transaction** as the change. A change that rolls back leaves no audit record; a committed change always reaches Audit (outbox → Kafka → inbox). |
 | A5 | Who did it | The actor is read from `ICurrentUser` when the change is saved. Its display name is **copied into the record** (the name at that moment). Work with no user (Kafka consumers, background jobs) is recorded as a **system** actor with the component name. |
 | A6 | Append-only | Audit records are never changed. The API has no update or delete; only the retention job deletes (A8). |
@@ -124,7 +124,7 @@ Every record answers: **who, when, which service, which record, what happened, w
 
 | Service | `[Auditable]` | Not audited |
 |---|---|---|
-| Sales | `Customer`, `Order` (with its lines) | warehouse copies (they are copies of Inventory data) |
+| Sales | `Customer` (`Order` with its lines once orders are stored; today Sales stores only customers) | warehouse copies (they are copies of Inventory data) |
 | Inventory | `Warehouse` | |
 | Authorization | `Role` (with its permissions), `UserAccess` (with its roles) | user copy, permission catalog (written by manifests, not by people), snapshots |
 | Identity | `User` (profile, status) | `LocalCredential` (`[NotAudited]`: password hash, failed-attempt counter, lockout; these show up as security events instead), sessions, OpenIddict tables |
@@ -135,14 +135,15 @@ The outbox and inbox tables are never audited.
 
 ## 5. Capture in the services: Platform.Audit.Client
 
-**Use in a service** (one line in Program/Infrastructure, one attribute per entity):
+**Use in a service** (registration once, one line per audited entity in its EF Core configuration):
 
 ```csharp
 services.AddPlatformAudit(configuration, serviceName: "Sales");     // registers the interceptor and writer
 options.AddInterceptors(sp.GetRequiredService<AuditSaveChangesInterceptor>());   // on the DbContext
 
-[Auditable(Label = nameof(Name))]          // Label: property shown as the record's name in the audit log
-public sealed partial class Customer : AggregateRoot<CustomerId> { ... }
+// CustomerConfiguration (Sales.Infrastructure)
+builder.IsAuditable(label: c => c.Name);              // label: shown as the record's name in the audit log
+builder.Property(c => c.UpdatedAtUtc).IsNotAudited();  // the audit record has its own time
 ```
 
 **How it works**

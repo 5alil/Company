@@ -1,18 +1,20 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
+using Platform.Audit.Client.Configuration;
 using Sales.Domain.Customers;
 using Sales.Domain.Shared.ValueObjects;
 using Sales.Domain.Warehouses;
 
 namespace Sales.Infrastructure.Persistence.Configurations;
 
-/// <summary>Maps the Customer aggregate to SALES.CUSTOMERS (upper-case names: Oracle's unquoted convention).</summary>
+/// <summary>Maps the Customer aggregate to SALES.CUSTOMERS (upper-case names: Oracle's unquoted convention). Audited.</summary>
 internal sealed class CustomerConfiguration : IEntityTypeConfiguration<Customer>
 {
     public void Configure(EntityTypeBuilder<Customer> builder)
     {
         builder.ToTable("CUSTOMERS");
+        builder.IsAuditable(label: c => c.Name);
 
         builder.HasKey(c => c.Id).HasName("PK_CUSTOMERS");
         builder.Property(c => c.Id)
@@ -36,7 +38,8 @@ internal sealed class CustomerConfiguration : IEntityTypeConfiguration<Customer>
         builder.Property(c => c.CreatedAtUtc).HasColumnName("CREATED_AT_UTC")
             .HasConversion(v => v, v => DateTime.SpecifyKind(v, DateTimeKind.Utc));
         builder.Property(c => c.UpdatedAtUtc).HasColumnName("UPDATED_AT_UTC")
-            .HasConversion(v => v, v => v.HasValue ? DateTime.SpecifyKind(v.Value, DateTimeKind.Utc) : v);
+            .HasConversion(v => v, v => v.HasValue ? DateTime.SpecifyKind(v.Value, DateTimeKind.Utc) : v)
+            .IsNotAudited(); // the audit record has its own time
 
         builder.Ignore(c => c.DomainEvents);
     }
