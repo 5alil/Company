@@ -1,6 +1,4 @@
 namespace Audit.Application.Features.AuditRecords.Queries.GetEntityHistory;
 
-// TODO: Query: get the change history of one entity.
-public sealed class GetEntityHistoryQuery
-{
-}
+/// <summary>Get the history of one record (<paramref name="Service"/> / <paramref name="EntityType"/> / <paramref name="EntityId"/>), oldest first.</summary>
+public sealed record GetEntityHistoryQuery(AuditAccess Access, string Service, string EntityType, string EntityId);

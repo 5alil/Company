@@ -100,6 +100,27 @@ dotnet run --project Platform/Authorization/src/AuthZ.Api            # migration
   four Sales/Inventory permissions, spelled out).
 - Start Identity's events flowing first: AuthZ learns users only from `identity.users.v1`.
 
+### Platform service: Audit (who did what, when)
+
+`Platform/Audit`, phase A of [docs/AUDIT-PLAN.md](../docs/AUDIT-PLAN.md). Same layering: `Audit.Domain`
+(`AuditRecords`: append-only `AuditRecord` with entity, actor, changes and details; `AuditUsers`: copy of Identity's
+users), `Audit.Application` (`Features/AuditRecords` search with keyset paging, record, entity history, facets;
+`Features/AuditUsers` user picker; handlers of Identity's security and user events), `Audit.Infrastructure` (Oracle
+`AUDITLOG` schema, inbox consumers of `identity.security-events.v1` and `identity.users.v1`), `Audit.Api`
+(`Endpoints/AuditRecords`, `Endpoints/AuditUsers`, `Permissions/AuditPermissions.cs`). Own API on :5097, routed by
+Web.Bff as `/api/audit/*`. Read only: no endpoint changes or deletes a record.
+
+```
+docker exec company-oracle createAppUser AUDITLOG AuditDev123 FREEPDB1   # once (AUDIT is reserved in Oracle)
+dotnet run --project Platform/Audit/src/Audit.Api            # migrations, then consumes Identity's events
+```
+
+- Permissions: `Audit.Records.View` (data changes) and `Audit.SecurityEvents.View` (security events). Each endpoint
+  needs one of them; results are filtered to the categories the caller holds. The system role "Platform
+  Administrator" has both (restart Authorization once to sync an existing database).
+- A new consumer group starts from the oldest message still in the topics, so security events published before the
+  first start are stored too.
+
 ### Enforcing permissions in a service (`Platform.Authorization.Client`)
 
 ```csharp
@@ -125,8 +146,8 @@ group.MapGet("/", ListCustomers).RequirePermission(SalesPermissions.CustomersVie
 | URL | What |
 |---|---|
 | http://localhost:5016/swagger | All services on one page (gateway), pick one in "Select a definition" |
-| http://localhost:5016/api/sales/swagger, http://localhost:5016/api/inventory/swagger, http://localhost:5016/api/identity/swagger, http://localhost:5016/api/authz/swagger | One service, through the gateway |
-| http://localhost:5087/swagger, http://localhost:5071/swagger, http://localhost:5061/swagger, http://localhost:5063/swagger | One service, direct |
+| http://localhost:5016/api/sales/swagger, http://localhost:5016/api/inventory/swagger, http://localhost:5016/api/identity/swagger, http://localhost:5016/api/authz/swagger, http://localhost:5016/api/audit/swagger | One service, through the gateway |
+| http://localhost:5087/swagger, http://localhost:5071/swagger, http://localhost:5061/swagger, http://localhost:5063/swagger, http://localhost:5097/swagger | One service, direct |
 | `<service>/openapi/v1.json` | The OpenAPI document (also what orval reads) |
 
 - Set up once in `BB.Web/ApiDocumentationExtensions.cs` (`AddServiceApiDocs`, `UseGatewayForwardedHeaders`, `MapServiceApiDocs`); a new service calls these three in `Program.cs`.

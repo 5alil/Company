@@ -1,6 +1,9 @@
 namespace Audit.Domain.AuditRecords;
 
-// TODO: Identity of an AuditRecord.
-public sealed class AuditRecordId
+/// <summary>Identity of an <see cref="AuditRecord"/>.</summary>
+public readonly record struct AuditRecordId(Guid Value)
 {
+    public static AuditRecordId New() => new(Guid.NewGuid());
+
+    public override string ToString() => Value.ToString();
 }
