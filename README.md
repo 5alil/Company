@@ -139,6 +139,7 @@ Company/
 │   ├── generators/              plop generators for modules and features
 │   └── orval.config.ts          OpenAPI → TypeScript client generation
 ├── docs/architecture.svg       architecture diagram used in this README
+├── docs/auth-architecture.svg  authentication & authorization diagram
 └── SCAFFOLD-REVIEW.md           full backend tree and project references
 ```
 
@@ -423,6 +424,10 @@ Identity's sign-in pages share one origin. `VITE_API_MOCKING` is `false`; set it
 work on the UI without the backend (MSW then mocks the `/bff/auth` endpoints with a dev user).
 
 ### Sign-in (auth plan, phases 1 and 2)
+
+![Authentication and authorization architecture](docs/auth-architecture.svg)
+
+Diagram source: [`docs/auth-architecture.svg`](docs/auth-architecture.svg) (plain SVG).
 
 `Identity.Api` (:5061) keeps the users and issues **our own tokens** with OpenID Connect (OpenIddict on Oracle).
 `Web.Bff` is its confidential client and gives the SPA the sign-in contract `/bff/auth/*`.

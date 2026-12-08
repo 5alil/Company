@@ -95,6 +95,10 @@ Swapping password login for SSO changes only the Identity service.
 
 ## 4. Architecture
 
+![Authentication and authorization architecture: browser and Web.Bff on the left; Identity.Api issues the token; AuthZ, Sales and Inventory check it and a permission; Kafka below carries users, permission manifests and effective permissions; corporate SSO and Audit dashed as planned](auth-architecture.svg)
+
+The diagram above is the architecture **as built in phases 1–4** ([`auth-architecture.svg`](auth-architecture.svg), plain SVG). The flowchart below is the original design view.
+
 ```mermaid
 flowchart LR
     SPA[React SPA] -->|/bff/auth/*, /api/*| BFF[Web.Bff]
