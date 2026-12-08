@@ -4,8 +4,78 @@
     {
       "name": "frontend",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["--prefix", "frontend", "run", "dev"],
+      "runtimeArgs": [
+        "--prefix",
+        "frontend",
+        "run",
+        "dev"
+      ],
       "port": 5173
+    },
+    {
+      "name": "kafka-test-inventory-api",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": [
+        "run",
+        "--project",
+        "backend/Services/Inventory/src/Inventory.Api",
+        "-c",
+        "Release",
+        "--no-build",
+        "--launch-profile",
+        "http",
+        "--",
+        "--urls",
+        "http://localhost:5171"
+      ],
+      "port": 5171
+    },
+    {
+      "name": "kafka-test-sales-api",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": [
+        "run",
+        "--project",
+        "backend/Services/Sales/src/Sales.Api",
+        "-c",
+        "Release",
+        "--no-build",
+        "--launch-profile",
+        "http",
+        "--",
+        "--urls",
+        "http://localhost:5187"
+      ],
+      "port": 5187
+    },
+    {
+      "name": "kafka-test-web-bff",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": [
+        "run",
+        "--project",
+        "backend/BFF/Web.Bff",
+        "-c",
+        "Release",
+        "--no-build",
+        "--launch-profile",
+        "http",
+        "--",
+        "--urls",
+        "http://localhost:5116",
+        "--ReverseProxy:Clusters:sales:Destinations:primary:Address=http://localhost:5187/",
+        "--ReverseProxy:Clusters:inventory:Destinations:primary:Address=http://localhost:5171/"
+      ],
+      "port": 5116
+    },
+    {
+      "name": "kafka-test-frontend",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": [
+        "/c",
+        "set BFF_URL=http://localhost:5116&& npm --prefix frontend run dev -- --host 127.0.0.1 --port 5175 --strictPort --bypass-lock"
+      ],
+      "port": 5175
     }
   ]
 }

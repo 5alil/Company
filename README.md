@@ -39,47 +39,20 @@ A third example shows **asynchronous messaging between services with Kafka**:
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    subgraph Browser
-        UI["React app<br/>(Vite, :5173)"]
-    end
+![Architecture: browser and Web.Bff gateway on the left; Kafka on top; Sales.Api and Inventory.Api side by side in the middle; each service's Oracle schema below it](docs/architecture.svg)
 
-    subgraph Gateway
-        BFF["Web.Bff<br/>YARP reverse proxy<br/>:5016"]
-    end
+Read it top to bottom:
 
-    subgraph Services
-        SALES["Sales.Api<br/>:5087"]
-        INV["Inventory.Api<br/>:5071"]
-        MORE["Payments, Authorization,<br/>Audit ... (scaffolded)"]
-    end
+- **Top: Kafka** (Docker, KRaft): broker on `:9092`, topic `inventory.warehouses.v1`, Kafka UI on `:8080`.
+- **Middle: the services**, side by side. `Inventory.Api` **publishes** warehouse events to the topic (outbox);
+  `Sales.Api` **consumes** them (consumer group `sales-service`, inbox).
+- **Bottom: Oracle** (`:1521`), one schema per service, directly under the service that owns it.
+- **Left: the entry point.** The browser calls `/api/*`; `Web.Bff` (`:5016`) routes `/api/sales/*` and `/api/inventory/*`
+  to the services.
 
-    subgraph Kafka["Kafka (Docker, KRaft)"]
-        BROKER{{"Kafka broker<br/>:9092"}}
-        TOPIC[["topic<br/>inventory.warehouses.v1<br/>(3 partitions)"]]
-        KUI["Kafka UI<br/>:8080"]
-    end
-
-    subgraph Oracle["Oracle Free 23 (Docker, :1521)"]
-        S[("SALES schema<br/>CUSTOMERS, WAREHOUSES (copy),<br/>INBOX_MESSAGES")]
-        I[("INVENTORY schema<br/>WAREHOUSES,<br/>OUTBOX_MESSAGES")]
-    end
-
-    UI -- "/api/*" --> BFF
-    BFF -- "/api/sales/*" --> SALES
-    BFF -- "/api/inventory/*" --> INV
-    BFF -. future routes .-> MORE
-    SALES --> S
-    INV --> I
-    INV == "publish WarehouseCreated /<br/>Updated / Deleted (outbox)" ==> TOPIC
-    TOPIC == "consume (group sales-service)" ==> SALES
-    BROKER --- TOPIC
-    KUI -. browse topics, messages, lag .-> BROKER
-```
-
-Synchronous calls (solid arrows) go browser → gateway → service → its own schema. Services never call each other:
-they integrate **asynchronously through Kafka** (thick arrows). See [Messaging between services (Kafka)](#messaging-between-services-kafka).
+Gray arrows are synchronous HTTP calls (browser → gateway → service → its own schema). Services never call each other:
+they integrate **asynchronously through Kafka** (thick orange arrows). See [Messaging between services (Kafka)](#messaging-between-services-kafka).
+The diagram source is [`docs/architecture.svg`](docs/architecture.svg) (plain SVG: edit it in any text editor).
 
 Key ideas:
 
@@ -159,6 +132,7 @@ Company/
 │   ├── src/shared/              api client, ui kit, i18n, auth, hooks, styles
 │   ├── generators/              plop generators for modules and features
 │   └── orval.config.ts          OpenAPI → TypeScript client generation
+├── docs/architecture.svg       architecture diagram used in this README
 └── SCAFFOLD-REVIEW.md           full backend tree and project references
 ```
 
