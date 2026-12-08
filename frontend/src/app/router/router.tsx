@@ -1,4 +1,5 @@
 import { createBrowserRouter, type RouteObject } from 'react-router';
+import { routePattern, setClientErrorRoute } from '@shared/errors/clientErrors';
 import type { ModuleRoute } from '@shared/types/module';
 import { AuthCallbackPage } from '../auth/AuthCallbackPage';
 import { LoggedOutPage } from '../auth/LoggedOutPage';
@@ -23,6 +24,11 @@ function withPermissionGuards(routes: readonly ModuleRoute[]): RouteObject[] {
   });
 }
 
+/** `/__dev/crash`: a page that always fails, for the browser error demo (docs/LOGGING-PLAN.md §13 phase L5). Outside the signed-in shell, so it also shows the signed-out case. */
+const devRoutes: RouteObject[] = [
+  { path: '__dev/crash', lazy: () => import('../errors/DevCrashPage').then((m) => ({ Component: m.DevCrashPage })) },
+];
+
 export const routes: RouteObject[] = [
   {
     errorElement: <AppErrorBoundary />,
@@ -30,6 +36,8 @@ export const routes: RouteObject[] = [
       { path: 'login', element: <LoginPage /> },
       { path: 'auth/callback', element: <AuthCallbackPage /> },
       { path: 'auth/logged-out', element: <LoggedOutPage /> },
+      // Development only: read statically so Vite drops the route and its chunk from production builds.
+      ...(import.meta.env.DEV ? devRoutes : []),
       {
         element: (
           <RequireAuth>
@@ -51,4 +59,9 @@ export const routes: RouteObject[] = [
   },
 ];
 
-export const createAppRouter = () => createBrowserRouter(routes);
+export function createAppRouter() {
+  const router = createBrowserRouter(routes);
+  // Browser error reports carry the route pattern of the page (/sales/customers/:id), not only its path.
+  setClientErrorRoute(() => routePattern(router.state.matches.map((match) => match.route.path)));
+  return router;
+}

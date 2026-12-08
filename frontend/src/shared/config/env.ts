@@ -9,6 +9,7 @@ const schema = z.object({
   VITE_API_BASE_URL: z.string().min(1).default('/api'),
   VITE_AUTH_BASE_URL: z.string().min(1).default('/bff/auth'),
   VITE_IDENTITY_BASE_URL: z.string().min(1).default('/identity'),
+  VITE_CLIENT_ERRORS_URL: z.string().min(1).default('/bff/client-errors'),
   VITE_DEFAULT_LOCALE: z.enum(['ar', 'en']).default('ar'),
   VITE_API_MOCKING: z
     .enum(['true', 'false'])
@@ -28,6 +29,10 @@ export const env = Object.freeze({
   authBaseUrl: parsed.data.VITE_AUTH_BASE_URL.replace(/\/$/, ''),
   /** Identity's sign-in pages (`/account/*`) through the gateway, same origin as the SPA. */
   identityBaseUrl: parsed.data.VITE_IDENTITY_BASE_URL.replace(/\/$/, ''),
+  /** Web.Bff's endpoint for JavaScript errors of signed-in users (docs/LOGGING-PLAN.md §10 "Browser errors"). */
+  clientErrorsUrl: parsed.data.VITE_CLIENT_ERRORS_URL,
+  /** This build: package version + git short hash (`0.0.0+7438c48`), set by vite.config.ts. */
+  appVersion: __APP_VERSION__,
   defaultLocale: parsed.data.VITE_DEFAULT_LOCALE,
   apiMocking: parsed.data.VITE_API_MOCKING,
   isDev: import.meta.env.DEV,

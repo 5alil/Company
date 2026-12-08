@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **In progress** (2026-12-08). Phases L0–L4 built (see the "As built" notes in §5, §6, §7, §8, §9, §10 and §13); phase **L5, browser errors**, planned (§10 "Browser errors", §13); the rest is §14 |
+| Status | **Done** (2026-12-08). Phases L0–L5 built (see the "As built" notes in §5, §6, §7, §8, §9, §10 and §13); what was left out or found along the way is §14 |
 | Date | 2026-12-08 |
 | Scope | `BB.Observability` (empty today), trace propagation in `BB.Messaging`, adoption in every service (business and platform) and in `Web.Bff`, Elasticsearch + Kibana in Docker, and the error reference in the frontend |
 | Related | [AUDIT-PLAN.md](AUDIT-PLAN.md): business audit trail (who changed what). This plan is the technical side (what went wrong, and where) |
@@ -815,6 +815,13 @@ hash).
 5. If the action changed data, the dashboard's Audit section searched by **correlation id = that trace id** shows what
    was changed and by whom.
 
+**A browser id (since L5):** the reference can also come from the browser (a page that crashed while rendering, §10
+"Browser errors"). **Error by id** finds it the same way: `service.name` is then `web-frontend`, the document has the
+route, `url.path`, `labels.error_kind`, `labels.app_version` and the minified stack, and its `trace.id` is only the
+report request. To see what the user did just before, open **Request story** with **`labels.last_trace_id`** (the last
+API call before the error). The saved search **Browser errors** lists all of them. No document for a reference shown on
+the error page means the user was not signed in, or the report was dropped (limits in §10, B6).
+
 The same steps are in `backend/README.md`, section "Runbook: find an error by its reference" (phase L4), with the exact
 saved-search names (**Error by id**, **Request story**, placeholder `"<paste>"`), the fields to read, and the Audit link
 `/audit/log?correlationId=<trace id>` ("Everything done in one request"; data changes only, it needs
@@ -971,7 +978,7 @@ L3 (Payments not running) and throwaway `Web.Bff` instances on port 5116. Shippi
 
 ### Phase L5: Browser errors
 
-**Planned** (decided 2026-12-08, §10 "Browser errors").
+**Done** (decided and built 2026-12-08, §10 "Browser errors"; "As built (phase L5)" below).
 
 - **Deliverables:**
   - `Web.Bff`: `POST /bff/client-errors` (B1, B6), rate-limit policy `client-errors`, request validation and size
@@ -998,11 +1005,58 @@ L3 (Payments not running) and throwaway `Web.Bff` instances on port 5116. Shippi
   3. Sign out and open `/__dev/crash`: the error page shows no reference and nothing is sent.
   4. 31 reports in a minute from one user: the 31st is refused with `429`.
 
+### As built (phase L5)
+
+Built 2026-12-08 as planned in §10 "Browser errors" (B1–B7); differences and findings:
+
+- **`Web.Bff`** (`ClientErrors/ClientErrorEndpoints.cs`): `POST /bff/client-errors`, `RequireAuthorization`, policy
+  `client-errors`, no antiforgery (bearer token, no cookie). The `Content-Length` is checked first, and the body is read
+  with a hard 16 KB cap even without one (`413` either way); invalid JSON is `400` like a bad id or kind. Cuts: message
+  1,000, stack 8,000, type 200, path 2,000, route 500, version 100, user agent 512 characters. `path` loses anything
+  after `?` or `#` and must start with `/`; a `lastTraceId` that is not 32 lowercase hex (or is all zeros) is dropped;
+  `user.id` comes only from the token. The user agent is the request's `User-Agent` header, not a body field.
+- **Rate limit:** `RateLimiting:ClientErrors` (30 per minute, fixed window) partitioned by the token's `sub`. For that
+  `UseRateLimiter()` now runs **after** `UsePlatformAuthentication()` in `Web.Bff` (the sign-in policies are per IP and
+  are not affected).
+- **`BB.Observability`:** `AddBrowserErrorLog()` (after `AddPlatformObservability`) registers `IBrowserErrorLog`, a
+  second Serilog logger built by the same `PlatformLoggerFactory` with `service.name: web-frontend` and version
+  `unknown` by default; each report sets `service.version` to its `appVersion`. Browser time goes to `event.created`
+  through an internal property, because the ECS converter otherwise writes the log time there.
+- **Bug found in the demo and fixed:** `Elastic.CommonSchema` hands **every document the same cached `Service`
+  object**, and the Elasticsearch sink serializes documents later, in batches. Setting the service from the log event
+  changed that shared object, so a process with two services' loggers stored documents with the other one's name and
+  version: the first demo report (**7PT1-MWXC**) was stored as `web-bff 1.0.0+b720684…`, and test-host `web-bff` lines
+  at 20:45 as `web-frontend` (both left in the development data). `EcsFormatting` now gives each document a `Service`
+  of its own; regression test in `BrowserErrorLogTests`. Single-service processes were not affected.
+- **Frontend:** `shared/errors/clientErrors.ts` (id, classification, de-duplication by error object and by message +
+  first stack frame, 10 per page load, body cut to 16 KB) sends through the new `httpClient.sendWithSession()` (token
+  and new `traceparent`, `keepalive`, no retry, no refresh, never rejects); `httpClient` keeps `lastTraceId()`. The
+  session flag comes from `AuthProvider`, the route pattern from the data router's matches. Chunk-load failures are
+  recognised before the other-origin check (their message holds a URL). `/__dev/crash` is added only when
+  `import.meta.env.DEV`; the production bundle has no trace of it and no `sourceMappingURL`, with the `.map` files next
+  to it. Version: `package.json` version + `git rev-parse --short HEAD` (`0.0.0+b720684` in the demo). New i18n keys:
+  `actions.reload`, `errors.chunkLoadBody` (ar, en).
+- **Tests:** `Web.Bff.Tests` +15 (`ClientErrorTests`: 401, 202 with one `web-frontend` document and the ECS places,
+  400 cases, 413 with and without `Content-Length`, cuts, 429 per user, `url.path`, user from the token, bad
+  `lastTraceId`), `BB.Observability.Tests` +4 (data stream, service and version, needs `AddPlatformObservability`, the
+  shared-`Service` regression). Backend: 0 warnings, **404 tests** green (built into a separate artifacts folder while
+  the services ran). Frontend: lint, type check, **140 tests** (reporter, error boundary) and build green.
+  `Audit.IntegrationTests` failed once in a full parallel run and passed alone and in the next full run (not
+  investigated).
+- **Demo** (user signed in in the app's browser pane; `Web.Bff` restarted with the fix):
+  1. `/__dev/crash` showed **STSZ-WXXG**; the document has `service.name: web-frontend`, version `0.0.0+b720684`,
+     `labels.error_kind: render`, route and `url.path` `/__dev/crash`, the stack, `user.id` and
+     `labels.last_trace_id`. The **Browser errors** query and **Error by id** (`error.id: stsz-wxxg`) find it.
+  2. An uncaught error thrown from the page: **VWX0-9D4N** (`uncaught`), no UI.
+  3. Signed out (before the fix, same code path): no reference on the error page and no request to
+     `/bff/client-errors`.
+  4. 31 reports in a row from the signed-in page: 30 × `202` (30 documents), the 31st `429` with `Retry-After: 60`.
+
 ---
 
 ## 14. Still open
 
-The logging phases L0–L4 are done; what follows was left out on purpose, found while building, or could not be shown
+The logging phases L0–L5 are done; what follows was left out on purpose, found while building, or could not be shown
 on this machine.
 
 1. **Production Elasticsearch:** self-managed cluster or Elastic Cloud, its size, replicas, TLS and backups
@@ -1014,8 +1068,9 @@ on this machine.
    service (OIDC in Kibana needs a paid Elastic license) or the company's identity provider.
 3. **Alerts:** a Kibana rule on "more than N errors in 5 minutes" (index threshold rules are in Basic) and where it
    notifies (email, Teams, later the Notification service). Proposed after L4.
-4. **Browser errors** (L12): planned as **phase L5** (§10 "Browser errors", §13). Left out of L5 on purpose: errors
-   before sign-in or after the session ended (B1), and resolving minified production stacks automatically (B7).
+4. **Browser errors** (L12): built in **phase L5** (§10 "Browser errors", §13 "As built (phase L5)"). Left out on
+   purpose: errors before sign-in or after the session ended (B1), and resolving minified production stacks
+   automatically (B7); keeping each version's `.map` files with its build artifacts is for the deployment pipeline.
 5. **OpenTelemetry tracing and Elastic APM** (L11): spans with timings per call, database and Kafka; adds an OTel
    collector or APM server. Proposed after the logging phases.
 6. **Changing levels at runtime in production** without redeploying (`Logging:LogLevel` reloads from the file;
@@ -1048,7 +1103,7 @@ on this machine.
     environment and loads `appsettings.Development.json`, so while the local stack runs, its lines (for
     example `Proxy error … cluster slow, destination http://127.0.0.1:…` with an error id) land in
     `logs-company.*-development` next to real ones. Turning the sink off in test hosts would keep the **Errors** search
-    clean.
+    clean. Their `service.version` is the test host's (`17.14.1`).
 
 ---
 

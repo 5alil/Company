@@ -124,7 +124,15 @@ export default tseslint.config(
     rules: { 'no-restricted-imports': 'off', 'no-restricted-globals': 'off', 'no-restricted-properties': 'off' },
   },
   {
-    files: ['src/shared/config/env.ts', 'src/main.tsx', 'src/app/errors/AppErrorBoundary.tsx', 'src/shared/i18n/config.ts', 'src/vite-env.d.ts'],
+    // router.tsx: import.meta.env.DEV keeps the development-only routes out of production bundles.
+    files: [
+      'src/shared/config/env.ts',
+      'src/main.tsx',
+      'src/app/errors/AppErrorBoundary.tsx',
+      'src/app/router/router.tsx',
+      'src/shared/i18n/config.ts',
+      'src/vite-env.d.ts',
+    ],
     rules: { 'no-restricted-properties': 'off' },
   },
   {

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using BB.Observability.BrowserErrors;
 using BB.Observability.Errors;
 using BB.Observability.Logging;
 using BB.Observability.RequestLogging;
@@ -79,6 +80,8 @@ public static class ObservabilityExtensions
         builder.Services.AddSingleton(service);
         // Disposed by the container on shutdown, after the logger: its last count is written then.
         builder.Services.AddSingleton(diagnostics);
+        // For loggers made later with the same sinks (AddBrowserErrorLog).
+        builder.Services.AddSingleton(new PlatformLoggerSetup(options, configureLogger));
         builder.Services.AddHttpContextAccessor();
 
         // Serilog is the only provider. Registered by hand, not with Serilog's AddSerilog(), which also adds a
@@ -100,6 +103,38 @@ public static class ObservabilityExtensions
         });
         builder.Services.AddExceptionHandler<PlatformExceptionHandler>();
 
+        return builder;
+    }
+
+    /// <summary>
+    /// <see cref="IBrowserErrorLog"/> for Web.Bff's <c>/bff/client-errors</c> (docs/LOGGING-PLAN.md §10 "Browser errors"):
+    /// a second logger with the service's sinks and enrichers whose documents are <c>web-frontend</c>'s (data stream
+    /// <c>logs-company.web_frontend-&lt;environment&gt;</c>). Call after <see cref="AddPlatformObservability{TBuilder}(TBuilder, string)"/>.
+    /// </summary>
+    public static TBuilder AddBrowserErrorLog<TBuilder>(this TBuilder builder)
+        where TBuilder : IHostApplicationBuilder
+    {
+        if (!builder.Services.Any(descriptor => descriptor.ServiceType == typeof(PlatformLoggerSetup)))
+        {
+            throw new InvalidOperationException("Call AddPlatformObservability(…) before AddBrowserErrorLog().");
+        }
+
+        // Created by the container (on the first report), so the container disposes it on shutdown, which flushes it.
+        builder.Services.AddSingleton<IBrowserErrorLog>(provider =>
+        {
+            var setup = provider.GetRequiredService<PlatformLoggerSetup>();
+            var frontend = provider.GetRequiredService<ServiceInfo>() with
+            {
+                Name = BrowserErrorLog.ServiceName,
+                Version = BrowserErrorLog.UnknownVersion,
+            };
+            return new BrowserErrorLog(PlatformLoggerFactory.Create(
+                setup.Options,
+                frontend,
+                provider.GetRequiredService<IHttpContextAccessor>(),
+                provider.GetRequiredService<ElasticsearchSinkDiagnostics>(),
+                setup.Configure));
+        });
         return builder;
     }
 
@@ -130,6 +165,9 @@ public static class ObservabilityExtensions
         return activity is { IdFormat: ActivityIdFormat.W3C } ? activity.TraceId.ToHexString() : httpContext.TraceIdentifier;
     }
 }
+
+/// <summary>The validated options and the tests' extra sinks, kept to build further loggers with the same sinks.</summary>
+internal sealed record PlatformLoggerSetup(ObservabilityOptions Options, Action<SerilogLoggerConfiguration>? Configure);
 
 internal static partial class LifetimeLog
 {

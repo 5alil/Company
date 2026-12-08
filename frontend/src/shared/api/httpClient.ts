@@ -80,6 +80,14 @@ export const newTraceId = () => randomId(16);
 /** `00-<trace id>-<new span id>-01`: version 00, sampled. Each attempt of a call is a new span of the same trace. */
 export const traceParent = (traceId: string) => `00-${traceId}-${randomId(8)}-01`;
 
+let lastTrace: string | null = null;
+
+/**
+ * The trace id of the last API call started on this page, or null before the first one. A browser error report
+ * carries it (`lastTraceId`), so support can open the request story of what the user did just before the error.
+ */
+export const lastTraceId = () => lastTrace;
+
 export interface HttpRequestOptions extends RequestInit {
   /** Skip the Authorization header (public endpoints). */
   anonymous?: boolean;
@@ -93,6 +101,7 @@ async function accessToken(): Promise<string | null> {
 
 async function send(url: string, options: HttpRequestOptions = {}, traceId = newTraceId(), isRetry = false): Promise<Response> {
   const { anonymous, ...init } = options;
+  lastTrace = traceId;
   const headers = new Headers(init.headers);
   headers.set(TRACEPARENT_HEADER, traceParent(traceId));
   headers.set('Accept', 'application/json, application/problem+json');
@@ -128,6 +137,27 @@ async function send(url: string, options: HttpRequestOptions = {}, traceId = new
     throw await toApiError(response, traceId);
   }
   return response;
+}
+
+/**
+ * For reports about the app itself (browser errors, docs/LOGGING-PLAN.md §10): sent once, with the session's access
+ * token and a new `traceparent`, and only when there is a session. Never retried, never refreshed after a 401, and a
+ * 401 / 403 answer does not end the session or re-read the permissions. Resolves true when the server accepted it;
+ * never rejects, so a failed report cannot become an error of its own.
+ */
+export async function sendWithSession(url: string, init: RequestInit): Promise<boolean> {
+  try {
+    const token = await accessToken();
+    if (!token) return false;
+    const headers = new Headers(init.headers);
+    headers.set(TRACEPARENT_HEADER, traceParent(newTraceId()));
+    headers.set('Authorization', `Bearer ${token}`);
+    if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+    const response = await fetch(url, { ...init, headers });
+    return response.ok;
+  } catch {
+    return false;
+  }
 }
 
 async function readBody<T>(response: Response): Promise<T> {
