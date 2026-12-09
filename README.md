@@ -119,6 +119,28 @@ Gray arrows are synchronous HTTP calls (browser → gateway → service → its 
 they integrate **asynchronously through Kafka** (thick orange arrows). See [Messaging between services (Kafka)](#messaging-between-services-kafka).
 The diagram source is [`docs/architecture.svg`](docs/architecture.svg) (plain SVG: edit it in any text editor).
 
+### The whole platform
+
+The diagram above shows the first Kafka example. This one shows everything that is built today: sign-in, permissions,
+audit, realtime, caching and logs.
+
+![Full platform architecture: browser and operator tools on top; the edge with the Web.Bff gateway and the /hubs ingress rule; Sales, Inventory, Identity, AuthZ, Audit and Notification in one row; Kafka with every topic, its producers and consumers; Oracle, Valkey (Redis) and Elasticsearch with Kibana at the bottom](docs/architecture-full.svg)
+
+Read it top to bottom:
+
+- **Top: who uses the system.** The React app in the browser, and operators with Kibana, Kafka UI, RedisInsight and Swagger.
+- **Edge.** HTTP (`/api/*`, `/bff/*`, `/identity/*`) goes to `Web.Bff`; the WebSocket `/hubs/*` goes straight to
+  `Notification.Api` in production (in development `Web.Bff` proxies it). Every service runs as many pods, with no
+  sticky sessions.
+- **Middle: the services.** Two business services and four platform services. The colored chips on each box name what
+  it uses below: its own Oracle schema, a Redis role, Kafka, and logs to Elasticsearch.
+- **Kafka.** Every topic with who publishes it (`from`) and who consumes it (`to`). Services publish through their
+  outbox and consume through their inbox.
+- **Bottom: the shared infrastructure.** Oracle (one schema per service), Valkey with its two roles (`Redis:Cache` and
+  `Redis:Coordination`), Elasticsearch + Kibana for technical logs.
+
+The diagram source is [`docs/architecture-full.svg`](docs/architecture-full.svg) (plain SVG).
+
 Key ideas:
 
 - **One service per bounded context.**
@@ -214,6 +236,7 @@ Company/
 │   ├── generators/              plop generators for modules and features
 │   └── orval.config.ts          OpenAPI → TypeScript client generation
 ├── docs/architecture.svg       architecture diagram used in this README
+├── docs/architecture-full.svg  full platform diagram (all services, Kafka topics, Redis, Elasticsearch)
 ├── docs/auth-architecture.svg  authentication & authorization diagram
 ├── docs/*-PLAN.md               design and as-built notes: AUTH-PLAN, AUDIT-PLAN, LOGGING-PLAN
 └── SCAFFOLD-REVIEW.md           full backend tree and project references
