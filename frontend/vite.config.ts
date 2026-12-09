@@ -11,6 +11,7 @@ const chunkGroups: Array<[name: string, pattern: RegExp]> = [
   ['query', /[\\/]node_modules[\\/]@tanstack[\\/]/],
   ['i18n', /[\\/]node_modules[\\/](i18next|react-i18next)[\\/]/],
   ['forms', /[\\/]node_modules[\\/](zod|react-hook-form|@hookform)[\\/]/],
+  ['realtime', /[\\/]node_modules[\\/]@microsoft[\\/]signalr[\\/]/],
 ];
 
 /** `0.0.0+7438c48`: package version + git short hash, the `service.version` of browser error reports. */
@@ -49,6 +50,8 @@ export default defineConfig(({ mode }) => {
       proxy: {
         '/api': { target: bffUrl, changeOrigin: true },
         '/bff': { target: bffUrl, changeOrigin: true },
+        // Notification hub (WebSockets only) through Web.Bff's YARP route; production routes /hubs at the ingress.
+        '/hubs': { target: bffUrl, changeOrigin: true, ws: true },
         // Identity's sign-in pages (authorize, account) through the gateway. Host is kept (no changeOrigin) so
         // Identity sees this origin in X-Forwarded-Host and sends the browser back here, not to :5016.
         // A regex anchored on "/identity/" so app pages such as /identity-admin/users stay with the SPA.

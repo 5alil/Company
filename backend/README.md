@@ -346,6 +346,11 @@ dotnet run --project Platform/Notification/src/Notification.Api --launch-profile
   open `ws://localhost:5016/hubs/notification?access_token=<token>`, send `{"protocol":"json","version":1}` + `\x1e`,
   invoke `Subscribe` with `"inventory.warehouses"`, then edit a warehouse: a `changed` message arrives within about a second,
   also when the other pod consumed the Kafka message (the gateway in Development points at :5065 only).
+- The frontend connects by itself once signed in (`frontend/src/shared/realtime`, Vite proxies `/hubs` to the gateway
+  with WebSockets): open Inventory → Warehouses in two tabs and edit a warehouse in one, the other follows.
+- Two pods behind the dev gateway: add `-- --ReverseProxy:Clusters:notification:Destinations:b:Address=http://localhost:5066/`
+  to the Web.Bff command. YARP has no health checks there, so after one pod stops a reconnecting client may keep picking
+  the dead one (least requests) until it comes back; a Kubernetes Service drops the stopped pod's endpoint instead.
 - **Production ingress**: route `/hubs` straight to the Notification service (not through Web.Bff), with WebSocket
   upgrade enabled and a read / idle timeout of **at least 60 s** (the hub pings every 15 s, the client gives up after
   30 s). Do not log query strings on that route: they carry the access token. No sticky sessions are needed (WebSockets

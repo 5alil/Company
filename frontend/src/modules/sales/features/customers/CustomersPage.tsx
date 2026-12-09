@@ -46,7 +46,7 @@ export function CustomersPage() {
   const createMutation = useCreateCustomerMutation();
   const updateMutation = useUpdateCustomerMutation();
   const deleteMutation = useDeleteCustomerMutation();
-  // Loaded (and refreshed) whenever the form opens: a warehouse just added in Inventory shows up here via Kafka.
+  // Loaded when the form opens and refetched live (realtime `sales.warehouses`): a warehouse added in Inventory shows up.
   const warehousesQuery = useSalesWarehousesQuery(form.mode !== 'closed');
   const saveMutation = form.mode === 'edit' ? updateMutation : createMutation;
 

@@ -93,7 +93,11 @@ export interface HttpRequestOptions extends RequestInit {
   anonymous?: boolean;
 }
 
-async function accessToken(): Promise<string | null> {
+/**
+ * A valid access token, refreshed first (single-flight) when missing or about to expire; null when the session is
+ * over. Also the realtime connection's `accessTokenFactory`: there is no second refresh path.
+ */
+export async function accessToken(): Promise<string | null> {
   // tokenStorage.get() returns null for a token that expires within 30 s: refresh before it does.
   const token = (await tokenStorage.get()) ?? ((await refreshSession()) ? await tokenStorage.get() : null);
   return token?.accessToken ?? null;

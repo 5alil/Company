@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **In progress** (2026-12-09). C0 (this document), C1 (Redis + `BB.Redis`), C2 (`BB.Caching`, first cached reads) and C3 (Notification realtime backend) done; C4–C6 not started |
+| Status | **In progress** (2026-12-09). C0 (this document), C1 (Redis + `BB.Redis`), C2 (`BB.Caching`, first cached reads), C3 (Notification realtime backend) and C4 (frontend realtime client) done; C5–C6 not started |
 | Date | 2026-12-09 |
 | Branch | `feature/caching-realtime` (from `main` @ `3913588`) |
 | Scope | Redis in the architecture (`BB.Redis`), service-level caching (`BB.Caching`), realtime to clients through a new **Notification** platform service (SignalR + Redis backplane), the frontend realtime client, and moving `Web.Bff` / Identity per-pod state to Redis |
@@ -740,6 +740,75 @@ reference slices for layering. Commit per phase; do not push unless the user ask
 - **Demo:** two browsers (two users with the right permissions): adding a warehouse in Inventory appears in the other
   browser's customer-form drop-down without a refresh; a user without `Inventory.Warehouses.View` gets `forbidden` and
   no messages; stopping one Notification instance → the browser reconnects to the other and keeps receiving.
+
+#### As built (phase C4, 2026-12-09)
+
+- **Package**: `@microsoft/signalr` **10.0.11** (exact pin, same major as the server's 10.0.x), its own `realtime` chunk
+  in production builds.
+- **`frontend/src/shared/realtime/`** (business-agnostic shared code, eslint boundaries unchanged):
+  - `contract.ts`: the hub names (`Subscribe`, `Unsubscribe`, `changed`, `resync`) and types, same strings as
+    `NotificationHubContract`.
+  - `connection.ts`: `RealtimeConnection` (the part of `HubConnection` used, so tests pass a fake) and
+    `createHubConnection`: `withUrl(env.realtimeHubUrl, { transport: WebSockets, skipNegotiation: true,
+    accessTokenFactory })`, `withAutomaticReconnect(jitteredBackoff())`. The token factory is `accessToken()` from
+    `shared/api/httpClient.ts`, now exported (the existing single-flight refresh; no second path); it throws when there
+    is no session, so the attempt fails and is retried.
+  - `retryPolicy.ts`: `reconnectDelay(n)` = min(30 s, 1 s · 2ⁿ) + random · max(1 s, half of that): 1–2 s, 2–3 s, 4–6 s,
+    8–12 s, 16–24 s, then 30–45 s; never `null` (retries forever).
+  - `realtimeClient.ts`: `RealtimeClient`, framework-free. Topics ref-counted (first listener sends `Subscribe`, last
+    one leaving sends `Unsubscribe`; a sequence number per topic ignores out-of-date answers). On `onreconnected`
+    **and** on a restart after `onclose` (SignalR does not reconnect a connection the server closed without allowing
+    it, nor a failed first start: both retried here with the same delays) it subscribes every active topic, waits for
+    the answers, then calls `onResync`. `resync` calls `onResync`. `forbidden` / `unknown` / a failed call are stored
+    as the topic's status, reported to `onSubscribeResult` and never thrown.
+  - `useRealtimeTopic(topic, queryKeys, { fallbackStaleTime })` (+ `RealtimeContext`): subscribes while mounted,
+    `changed` → `invalidateQueries` for each key (via `useEffectEvent`, so a new keys array does not resubscribe).
+    Without a provider (feature tests) it is a no-op.
+- **`staleTime` policy** (`shared/api/queryClient.ts`: `DEFAULT_STALE_TIME` 30 s, `REALTIME_STALE_TIME` 5 min): the
+  hook returns a `staleTime` *function*: 5 min only for data loaded at or after the moment the server confirmed the
+  subscription on the current connection (`RealtimeClient.isCovered`), else the fallback. So a query left in the cache
+  while its screen was closed, or loaded while disconnected / forbidden, keeps the old behaviour. Small known window:
+  a response read on the server just before the subscription took effect but received after it counts as covered.
+- **`RealtimeProvider`** (`app/providers`, inside `AuthProvider`, which is inside `QueryProvider`): starts the client
+  when `isAuthenticated`, stops it otherwise (sign-out, session over); `onResync` = `queryClient.invalidateQueries()`
+  (marks everything stale, refetches the active queries); `forbidden` / `unknown` → `console.debug` in development only.
+- **Screens**: topic names in `modules/<m>/shared/api/realtimeTopics.ts`. `useWarehousesQuery` (Inventory list) uses
+  `inventory.warehouses` → `inventoryKeys.warehouses.all()`; `useSalesWarehousesQuery` (customer form drop-down) uses
+  `sales.warehouses` → `salesKeys.warehouses.all()` with fallback `staleTime` 0 (its previous value), subscribed while
+  the customers page is mounted, so an open drop-down updates.
+- **Vite**: `/hubs` proxy with `ws: true` to `BFF_URL` (5016). `env.realtimeHubUrl` (`VITE_REALTIME_HUB_URL`, default
+  `/hubs/notification`).
+- **Docs**: frontend README section "Realtime" (+ item 9 of the structure differences); backend README realtime section:
+  the frontend connects by itself, and how to put both Notification instances behind the dev gateway.
+- **Tests** (Vitest, fake connection in `src/test/realtime/fakeConnection.ts`): `realtimeClient.test.ts` **14**
+  (ref-counting, topics registered before connecting, dispatch per topic, a throwing listener, `resync`, resubscribe
+  then refetch after reconnect, forbidden / unknown / failed call quiet, coverage timing, failed start retried until
+  stop, restart after close, old connection ignored after stop, delays and never giving up);
+  `RealtimeProvider.test.tsx` **7** (no connection signed out, connect on sign-in / stop on sign-out, `changed`
+  refetches only its topic's queries, `resync` refetches all, reconnect resubscribes + refetches, shared subscription
+  and unsubscribe on last unmount, covered `staleTime` 5 min and forbidden topic quiet at 30 s). Frontend: **161 tests
+  in 20 files** green; `typecheck`, `lint` and `build` clean. Backend untouched except `backend/README.md` (build 0
+  warnings).
+- **Demo** (Identity, AuthZ, Inventory, Sales, Web.Bff, Notification A 5065 + B 5066, Kafka, Redis, Oracle; Vite 5173;
+  the signed-in Administrator in three tabs of the Browser pane):
+  - Tab 1: customers page with the new-customer form open; tab 2: Inventory warehouses. Created `WH-RT-01` in tab 3 →
+    it appeared in tab 2's list and in tab 1's open drop-down without a refresh (the drop-down via Sales' copy, i.e.
+    Kafka → Sales → `sales.warehouses`).
+  - Restarted Web.Bff (with both Notification instances in the `notification` cluster): every tab logged
+    `reconnecting`, the first attempt after 1.0–1.4 s (jitter), `reconnected`, then refetched its queries (one
+    `/bff/auth/me` 503 while the gateway was starting, retried by React Query).
+  - Stopped B hard (holding the tabs' connections): tab 1 reconnected to A in 1.6 s; A took over all partitions after
+    the Kafka session timeout (~45 s); an edit of `WH-RT-01` reached tab 1's drop-down. Tab 2 kept being routed to dead
+    B by the dev gateway (YARP, no health checks, least-requests prefers the destination without open WebSockets) and
+    backed off 1.0 → 2.4 → … → 8.1 → 16.9 → 36.6 s; when B was started again it reconnected and its refetch showed the
+    edit it had missed. Deleting `WH-RT-01` then removed it from both other tabs.
+- **Deviations / notes**: `useRealtimeTopic` returns the `staleTime` function (coverage-aware) instead of a fixed
+  5 min. The client restarts closed connections itself (not only SignalR's automatic reconnect). The `forbidden` demo
+  with a second user was not repeated in the browser (no second user's password; covered by the hub tests of C3 and the
+  client tests). With two destinations, the dev gateway needs YARP health checks to skip a dead Notification instance
+  (documented in `backend/README.md`; production relies on the Kubernetes Service / ingress). Seen while demoing,
+  not changed: Inventory has a warehouse `NEW--1` that Sales' copy lacks (an event missed earlier; a republish would fix
+  it).
 
 ### Phase C5: Web.Bff and Identity on shared state
 
