@@ -65,13 +65,11 @@ internal sealed class RealtimeChangesConsumer(
         var groupId = options.Value.ConsumerGroupId;
         var config = new ConsumerConfig
         {
-            BootstrapServers = kafkaOptions.Value.BootstrapServers,
-            ClientId = kafkaOptions.Value.ClientId,
             GroupId = groupId,
             AutoOffsetReset = AutoOffsetReset.Latest,
             EnableAutoCommit = true,
             EnableAutoOffsetStore = false,
-        };
+        }.WithPlatformSettings(kafkaOptions.Value);
 
         using var consumer = new ConsumerBuilder<string, string>(config)
             .SetErrorHandler((_, error) => logger.LogWarning("Kafka consumer ({Topic}): {Reason}", RealtimeTopics.Changes, error.Reason))

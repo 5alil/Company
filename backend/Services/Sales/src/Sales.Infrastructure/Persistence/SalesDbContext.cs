@@ -26,5 +26,6 @@ public sealed class SalesDbContext(DbContextOptions<SalesDbContext> options) : D
 
         // OUTBOX_MESSAGES: audit entries waiting to be sent to Kafka (BB.Messaging, Platform.Audit.Client).
         modelBuilder.ApplyConfiguration(new OutboxMessageConfiguration());
+        modelBuilder.ApplyConfiguration(new OutboxLockConfiguration());
     }
 }

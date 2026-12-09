@@ -20,7 +20,7 @@ public sealed class RedisDownTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         await _container.StartAsync();
-        var settings = new Dictionary<string, string?> { ["RateLimiting:SignInFlow:PermitLimit"] = "3" };
+        var settings = new Dictionary<string, string?> { ["RateLimiting:SignInFlowPerIp:PermitLimit"] = "3" };
         _a = await BffHost.StartAsync(_container.GetConnectionString(), "down", _identity, settings: settings);
         await _a.StartSignInAsync();
         _b = await BffHost.StartAsync(_container.GetConnectionString(), "down", _identity, settings: settings);

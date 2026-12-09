@@ -86,7 +86,7 @@ public static class CustomerEndpoints
     private static async Task<Results<Ok<CustomerDto>, ProblemHttpResult>> UpdateCustomer(
         [Description("Customer id.")] Guid id, CustomerRequest request, UpdateCustomerCommandHandler handler, CancellationToken cancellationToken)
     {
-        var result = await handler.Handle(new UpdateCustomerCommand(id, request.Name, request.Email, request.Phone, request.DefaultWarehouseId), cancellationToken);
+        var result = await handler.Handle(new UpdateCustomerCommand(id, request.Name, request.Email, request.Phone, request.DefaultWarehouseId, request.Version), cancellationToken);
         return result.IsSuccess ? TypedResults.Ok(result.Value) : result.ToProblem();
     }
 

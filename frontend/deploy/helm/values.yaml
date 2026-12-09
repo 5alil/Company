@@ -1,0 +1,45 @@
+# The SPA on the backend's shared chart (backend/deploy/helm/platform-service): nginx-unprivileged, no Kafka, no
+# schema. The ingress sends every path the other services do not claim here.
+#   helm upgrade --install frontend ../backend/deploy/helm/platform-service -f deploy/helm/values.yaml --set image.tag=<version>
+service: frontend
+image:
+  repository: registry.example.com/company/frontend
+runAsUser: 101
+kafka:
+  enabled: false
+resources:
+  requests:
+    cpu: 20m
+    memory: 32Mi
+  limits:
+    memory: 64Mi
+probes:
+  readiness:
+    path: /healthz
+    periodSeconds: 10
+    timeoutSeconds: 2
+    failureThreshold: 3
+  liveness:
+    path: /healthz
+    periodSeconds: 20
+    timeoutSeconds: 2
+    failureThreshold: 3
+  startup:
+    path: /healthz
+    periodSeconds: 2
+    failureThreshold: 15
+# nginx writes its temporary files here; the root filesystem is read-only.
+volumes:
+  - name: nginx-cache
+    emptyDir: {}
+volumeMounts:
+  - name: nginx-cache
+    mountPath: /var/cache/nginx
+ingress:
+  enabled: true
+  hosts:
+    - host: app.example.com
+      paths: [/]
+  tls:
+    - hosts: [app.example.com]
+      secretName: app-example-com-tls

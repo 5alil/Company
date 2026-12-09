@@ -150,4 +150,19 @@ public class UserTests
         Assert.True(user.LinkExternalLogin("corp-sso", "abc-123", Now).IsFailure);
         Assert.Single(user.ExternalLogins);
     }
+
+    [Fact]
+    public void A_profile_change_moves_the_version_on_but_sign_in_bookkeeping_does_not()
+    {
+        // Round-2 B-01: only changes a person makes count; a user signing in must not make an administrator's open form stale.
+        var user = NewUser();
+        Assert.Equal(1, user.Version);
+
+        user.RecordSuccessfulSignIn(Now);
+        user.RecordFailedSignIn(Now, Lockout);
+        Assert.Equal(1, user.Version);
+
+        Assert.True(user.UpdateProfile("jane@company.local", "Jane D.", Now).IsSuccess);
+        Assert.Equal(2, user.Version);
+    }
 }

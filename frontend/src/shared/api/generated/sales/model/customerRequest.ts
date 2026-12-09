@@ -21,4 +21,9 @@ export interface CustomerRequest {
      * @nullable
      */
   defaultWarehouseId?: string | null;
+  /**
+     * Update only: the `version` of the record as it was read. A different current version answers 409 (someone else saved in between).
+     * @nullable
+     */
+  version?: number | null;
 }

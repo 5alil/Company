@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 
 namespace BB.Messaging;
 
@@ -19,7 +20,8 @@ public static class DependencyInjection
             throw new InvalidOperationException($"'{KafkaOptions.SectionName}:{nameof(KafkaOptions.BootstrapServers)}' is not configured.");
         }
 
-        services.Configure<KafkaOptions>(section);
+        services.AddOptions<KafkaOptions>().Bind(section).ValidateOnStart();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<KafkaOptions>, KafkaOptionsValidator>());
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<KafkaProducer>();
         return services;

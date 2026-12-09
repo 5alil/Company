@@ -19,6 +19,13 @@ public sealed class UpdateWarehouseCommandHandler(IWarehouseRepository warehouse
             return WarehouseErrors.NotFound(id);
         }
 
+        // Optimistic concurrency (round-2 B-01): a form opened before someone else saved gets 409, not a silent overwrite.
+        var current = Concurrency.Check(warehouse, command.Version);
+        if (current.IsFailure)
+        {
+            return Result.Failure<WarehouseDto>([.. current.Errors]);
+        }
+
         var updated = warehouse.Update(command.Code, command.Name, command.Location, clock.UtcNow);
         if (updated.IsFailure)
         {

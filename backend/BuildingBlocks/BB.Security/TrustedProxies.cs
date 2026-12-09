@@ -32,6 +32,19 @@ public sealed class TrustedProxyOptions
     /// added). Raise it only when a trusted load balancer sits in front of the ingress.
     /// </summary>
     public int? ForwardLimit { get; set; }
+
+    /// <summary>
+    /// The host takes connections straight from browsers, with no proxy in front. Only then may a host that needs the
+    /// client address (Web.Bff's rate limits) start outside Development with no <see cref="KnownNetworks"/> or
+    /// <see cref="KnownProxies"/> (round-2 A-07).
+    /// </summary>
+    public bool DirectClients { get; set; }
+
+    /// <summary>True when at least one network or proxy is trusted, or <see cref="DirectClients"/> is set.</summary>
+    public bool IsConfigured =>
+        DirectClients
+        || KnownNetworks.Any(e => !string.IsNullOrWhiteSpace(e))
+        || KnownProxies.Any(e => !string.IsNullOrWhiteSpace(e));
 }
 
 public static class TrustedProxiesExtensions

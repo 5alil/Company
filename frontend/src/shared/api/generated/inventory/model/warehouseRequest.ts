@@ -16,4 +16,9 @@ export interface WarehouseRequest {
   name: string;
   /** Address or area, 1-200 characters. */
   location: string;
+  /**
+     * Update only: the `version` of the record as it was read. A different current version answers 409 (someone else saved in between).
+     * @nullable
+     */
+  version?: number | null;
 }

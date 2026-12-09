@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { createWarehouse, deleteWarehouse, updateWarehouse } from '@shared/api/generated/inventory/inventory';
 import type { WarehouseRequest } from '@shared/api/generated/inventory/model';
+import { isConcurrencyConflict } from '@shared/api/problemDetails';
 import { inventoryKeys } from '../../../shared/api/queryKeys';
 
 /** Create, update and delete. Each one refreshes every warehouses list on success. */
@@ -22,6 +23,8 @@ export function useUpdateWarehouseMutation() {
         queryClient.invalidateQueries({ queryKey: inventoryKeys.warehouses.lists() }),
         queryClient.invalidateQueries({ queryKey: inventoryKeys.warehouses.detail(warehouse.id) }),
       ]),
+    // Someone else saved first: fetch their version, so reopening the form starts from it.
+    onError: (error) => (isConcurrencyConflict(error) ? queryClient.invalidateQueries({ queryKey: inventoryKeys.warehouses.all() }) : undefined),
   });
 }
 

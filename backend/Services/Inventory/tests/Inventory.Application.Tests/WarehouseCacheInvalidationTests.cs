@@ -48,7 +48,7 @@ public sealed class WarehouseCacheInvalidationTests
     {
         var id = _warehouses.Seed("WH-RUH-01");
 
-        var result = await Update().Handle(new UpdateWarehouseCommand(id, "WH-RUH-01", "Riyadh North", "Riyadh"), CancellationToken.None);
+        var result = await Update().Handle(new UpdateWarehouseCommand(id, "WH-RUH-01", "Riyadh North", "Riyadh", Version: 1), CancellationToken.None);
 
         Assert.True(result.IsSuccess);
         Assert.Equal([$"realtime inventory.warehouses Warehouse {id} Updated", "commit", $"invalidate {WarehouseCache.Tag}"], _steps);
@@ -98,10 +98,52 @@ public sealed class WarehouseCacheInvalidationTests
 
         var invalid = await Create().Handle(new CreateWarehouseCommand("", "", ""), CancellationToken.None);
         var taken = await Create().Handle(new CreateWarehouseCommand("WH-RUH-01", "Riyadh", "Riyadh"), CancellationToken.None);
-        var missing = await Update().Handle(new UpdateWarehouseCommand(Guid.NewGuid(), "WH-X", "X", "X"), CancellationToken.None);
+        var missing = await Update().Handle(new UpdateWarehouseCommand(Guid.NewGuid(), "WH-X", "X", "X", Version: 1), CancellationToken.None);
         var missingDelete = await Delete().Handle(new DeleteWarehouseCommand(Guid.NewGuid()), CancellationToken.None);
 
         Assert.True(invalid.IsFailure && taken.IsFailure && missing.IsFailure && missingDelete.IsFailure);
+        Assert.Empty(_steps);
+    }
+
+    [Fact]
+    public async Task An_update_moves_the_version_on_and_returns_it()
+    {
+        var id = _warehouses.Seed("WH-RUH-01");
+
+        var result = await Update().Handle(new UpdateWarehouseCommand(id, "WH-RUH-01", "Riyadh North", "Riyadh", Version: 1), CancellationToken.None);
+
+        Assert.Equal(2, result.Value.Version);
+    }
+
+    [Fact]
+    public async Task An_update_with_a_stale_version_is_a_conflict_and_changes_nothing()
+    {
+        // Round-2 B-01: two people opened version 1; the first saves, the second must not overwrite them silently.
+        var id = _warehouses.Seed("WH-RUH-01");
+        var first = await Update().Handle(new UpdateWarehouseCommand(id, "WH-RUH-01", "First", "Riyadh", Version: 1), CancellationToken.None);
+        _steps.Clear();
+
+        var second = await Update().Handle(new UpdateWarehouseCommand(id, "WH-RUH-01", "Second", "Riyadh", Version: 1), CancellationToken.None);
+
+        Assert.True(first.IsSuccess);
+        Assert.True(second.IsFailure);
+        var error = Assert.Single(second.Errors);
+        Assert.Equal(BB.Domain.Concurrency.ConflictCode, error.Code);
+        Assert.Equal(BB.Domain.ErrorType.Conflict, error.Type);
+        Assert.Empty(_steps);
+        Assert.Equal("First", (await _warehouses.GetByIdAsync(new WarehouseId(id), CancellationToken.None))!.Name);
+    }
+
+    [Fact]
+    public async Task An_update_without_a_version_is_refused()
+    {
+        var id = _warehouses.Seed("WH-RUH-01");
+
+        var result = await Update().Handle(new UpdateWarehouseCommand(id, "WH-RUH-01", "Riyadh North", "Riyadh"), CancellationToken.None);
+
+        var error = Assert.Single(result.Errors);
+        Assert.Equal(BB.Domain.Concurrency.VersionRequiredCode, error.Code);
+        Assert.Equal("version", error.Field);
         Assert.Empty(_steps);
     }
 

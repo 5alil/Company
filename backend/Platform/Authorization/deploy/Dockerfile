@@ -8,6 +8,9 @@ RUN dotnet publish "Platform/Authorization/src/AuthZ.Api/AuthZ.Api.csproj" -c Re
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 WORKDIR /app
+# Round-2 A-09: run as the image's unprivileged "app" user (UID $APP_UID = 1654), never root. Nothing is written
+# under /app; Data Protection keys live in Redis. The Helm chart also sets runAsNonRoot and a read-only root.
+USER $APP_UID
 EXPOSE 8080
 COPY --from=build /app/publish .
 ENTRYPOINT ["dotnet", "AuthZ.Api.dll"]

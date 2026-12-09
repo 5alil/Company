@@ -1,0 +1,9 @@
+apiVersion: v2
+name: platform-service
+description: >-
+  One backend service of the platform (an API, Notification or Web.Bff): Deployment, Service, probes, autoscaling,
+  disruption budget, optional ingress, and the schema migration Job. Each service has its own values file at
+  <service>/deploy/helm/values.yaml. See README.md.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

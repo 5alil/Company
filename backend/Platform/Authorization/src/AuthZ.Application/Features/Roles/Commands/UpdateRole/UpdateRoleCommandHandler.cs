@@ -30,6 +30,13 @@ public sealed class UpdateRoleCommandHandler(
             return RoleErrors.NotFound(id);
         }
 
+        // Optimistic concurrency (round-2 B-01): a form opened before someone else saved gets 409, not a silent overwrite.
+        var current = Concurrency.Check(role, command.Version);
+        if (current.IsFailure)
+        {
+            return Result.Failure<RoleDto>([.. current.Errors]);
+        }
+
         if (role.IsSystem)
         {
             return RoleErrors.SystemRoleReadOnly;

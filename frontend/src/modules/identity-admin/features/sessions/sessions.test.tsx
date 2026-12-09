@@ -22,6 +22,7 @@ const ahmed: UserDto = {
   createdAtUtc: '2026-12-01T10:00:00Z',
   updatedAtUtc: null,
   lastSignInAtUtc: null,
+  version: 1,
 };
 
 function mockSessionsApi(initial: SessionDto[]) {

@@ -14,11 +14,14 @@ const manage = ['Inventory.Warehouses.View', 'Inventory.Warehouses.Manage'];
 function mockWarehousesApi(initial: WarehouseDto[] = []) {
   let warehouses = [...initial];
   const requests: WarehouseRequest[] = [];
-  const toDto = (id: string, body: WarehouseRequest): WarehouseDto => ({
+  const toDto = (id: string, body: WarehouseRequest, version = 1): WarehouseDto => ({
     id,
-    ...body,
+    code: body.code,
+    name: body.name,
+    location: body.location,
     createdAtUtc: '2026-12-07T10:00:00Z',
     updatedAtUtc: null,
+    version,
   });
 
   server.use(
@@ -34,7 +37,17 @@ function mockWarehousesApi(initial: WarehouseDto[] = []) {
       return HttpResponse.json(created, { status: 201 });
     }),
     http.put(`${url}/:id`, async ({ params, request }) => {
-      const updated = toDto(String(params.id), (await request.json()) as WarehouseRequest);
+      const body = (await request.json()) as WarehouseRequest;
+      requests.push(body);
+      const current = warehouses.find((w) => w.id === params.id);
+      // Like the API (round-2 B-01): a version other than the current one is someone else's newer save.
+      if (current && body.version !== current.version) {
+        return HttpResponse.json(
+          { title: 'Conflict', status: 409, errors: { '': ['Someone else changed this record.'] }, codes: ['Concurrency.Conflict'] },
+          { status: 409 },
+        );
+      }
+      const updated = toDto(String(params.id), body, (current?.version ?? 0) + 1);
       warehouses = warehouses.map((w) => (w.id === params.id ? updated : w));
       return HttpResponse.json(updated);
     }),
@@ -53,6 +66,7 @@ const cairo: WarehouseDto = {
   location: 'Cairo',
   createdAtUtc: '2026-12-07T10:00:00Z',
   updatedAtUtc: null,
+  version: 3,
 };
 
 describe('warehouses', () => {
@@ -120,6 +134,31 @@ describe('warehouses', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
     expect(await screen.findByText('6th of October')).toBeInTheDocument();
+  });
+
+  it('sends the version it read and says so when someone else saved first', async () => {
+    // The list shows version 3; another user saves before this one does, so the API is already at 4.
+    const { requests } = mockWarehousesApi([cairo]);
+    const user = userEvent.setup();
+    renderWithProviders(<WarehousesPage />, { permissions: manage });
+    await user.click(await screen.findByRole('button', { name: 'Edit WH-CAI-01' }));
+    server.use(
+      http.put(`${url}/:id`, async ({ request }) => {
+        requests.push((await request.json()) as WarehouseRequest);
+        return HttpResponse.json(
+          { title: 'Conflict', status: 409, errors: { '': ['Someone else changed this record.'] }, codes: ['Concurrency.Conflict'] },
+          { status: 409 },
+        );
+      }),
+    );
+
+    await user.type(screen.getByLabelText(/Location/), ' East');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByText('Someone else changed this record after you opened it')).toBeInTheDocument();
+    expect(requests.at(-1)?.version).toBe(3);
+    // Not blamed on the code field.
+    expect(screen.queryByText('Another warehouse already uses this code.')).not.toBeInTheDocument();
   });
 
   it('deletes a warehouse after confirmation', async () => {

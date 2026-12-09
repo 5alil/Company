@@ -9,7 +9,7 @@ namespace Identity.Domain.Users;
 /// Aggregate Root of the Users aggregate: a person who can sign in. Its <see cref="Entity{TId}.Id"/> is the internal user id
 /// used by every service. A local user has a <see cref="Credential"/> (password); an SSO user has <see cref="ExternalLogins"/>.
 /// </summary>
-public sealed partial class User : AggregateRoot<UserId>
+public sealed partial class User : AggregateRoot<UserId>, IVersioned
 {
     private readonly List<ExternalLogin> _externalLogins = [];
 
@@ -43,6 +43,9 @@ public sealed partial class User : AggregateRoot<UserId>
     public DateTime CreatedAtUtc { get; private init; }
 
     public DateTime? UpdatedAtUtc { get; private set; }
+
+    /// <summary>Optimistic-concurrency version (round-2 B-01): 1 when created, +1 with every change a user makes.</summary>
+    public long Version { get; private set; } = 1;
 
     public DateTime? LastSignInAtUtc { get; private set; }
 
@@ -84,6 +87,7 @@ public sealed partial class User : AggregateRoot<UserId>
 
         (Email, DisplayName) = profile;
         UpdatedAtUtc = nowUtc;
+        Version++;
         return Result.Success();
     }
 
@@ -110,6 +114,7 @@ public sealed partial class User : AggregateRoot<UserId>
 
         Credential.Replace(newPasswordHash, mustChangePassword: false, nowUtc);
         UpdatedAtUtc = nowUtc;
+        Version++;
         return Result.Success();
     }
 
@@ -123,6 +128,7 @@ public sealed partial class User : AggregateRoot<UserId>
 
         Credential.Replace(temporaryPasswordHash, mustChangePassword: true, nowUtc);
         UpdatedAtUtc = nowUtc;
+        Version++;
         return Result.Success();
     }
 
@@ -139,6 +145,7 @@ public sealed partial class User : AggregateRoot<UserId>
 
         Credential!.Unlock();
         UpdatedAtUtc = nowUtc;
+        Version++;
         return true;
     }
 
@@ -152,6 +159,7 @@ public sealed partial class User : AggregateRoot<UserId>
 
         Status = UserStatus.Disabled;
         UpdatedAtUtc = nowUtc;
+        Version++;
         return true;
     }
 
@@ -165,6 +173,7 @@ public sealed partial class User : AggregateRoot<UserId>
 
         Status = UserStatus.Active;
         UpdatedAtUtc = nowUtc;
+        Version++;
         return true;
     }
 
@@ -185,6 +194,7 @@ public sealed partial class User : AggregateRoot<UserId>
 
         _externalLogins.Add(new ExternalLogin(provider, subject, nowUtc));
         UpdatedAtUtc = nowUtc;
+        Version++;
         return Result.Success();
     }
 

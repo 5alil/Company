@@ -64,15 +64,13 @@ internal sealed class RealtimeTopicManifestsConsumer(
         var partitions = GetPartitions();
         var config = new ConsumerConfig
         {
-            BootstrapServers = _options.BootstrapServers,
-            ClientId = _options.ClientId,
             // Required by the client; never joined (partitions are assigned) and nothing is committed.
             GroupId = $"{_options.ClientId}-realtime-topics",
             EnableAutoCommit = false,
             EnableAutoOffsetStore = false,
             AutoOffsetReset = AutoOffsetReset.Earliest,
             EnablePartitionEof = true,
-        };
+        }.WithPlatformSettings(_options);
 
         using var consumer = new ConsumerBuilder<string, string?>(config)
             .SetErrorHandler((_, error) => logger.LogWarning("Kafka consumer ({Topic}): {Reason}", RealtimeTopics.Manifests, error.Reason))
@@ -160,7 +158,7 @@ internal sealed class RealtimeTopicManifestsConsumer(
 
     private List<Partition> GetPartitions()
     {
-        using var admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = _options.BootstrapServers }).Build();
+        using var admin = new AdminClientBuilder(new AdminClientConfig().WithPlatformSettings(_options)).Build();
         var metadata = admin.GetMetadata(RealtimeTopics.Manifests, TimeSpan.FromSeconds(10));
         var topic = metadata.Topics.SingleOrDefault(t => t.Topic == RealtimeTopics.Manifests);
         if (topic is null || topic.Error.IsError || topic.Partitions.Count == 0)

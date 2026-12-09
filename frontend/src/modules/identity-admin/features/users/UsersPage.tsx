@@ -58,7 +58,7 @@ export function UsersPage() {
   const handleSubmit = (values: CreateUserFormValues) => {
     if (form.mode === 'edit') {
       updateMutation.mutate(
-        { id: form.user.id, request: { displayName: values.displayName, email: values.email } },
+        { id: form.user.id, request: { displayName: values.displayName, email: values.email, version: form.user.version } },
         { onSuccess: () => setForm({ mode: 'closed' }) },
       );
     } else {

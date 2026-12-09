@@ -12,6 +12,7 @@ using Audit.Infrastructure.Persistence.ReadModels;
 using Audit.Infrastructure.Persistence.Repositories;
 using Audit.Infrastructure.Time;
 using BB.Caching;
+using BB.Infrastructure.Persistence;
 using BB.Messaging;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -31,13 +32,16 @@ public static class DependencyInjection
 
     public static IServiceCollection AddAuditInfrastructure(this IServiceCollection services, IConfiguration configuration)
     {
-        var connectionString = configuration.GetConnectionString(ConnectionStringName)
-            ?? throw new InvalidOperationException($"Connection string '{ConnectionStringName}' is not configured.");
+        var connectionString = configuration.GetPlatformConnectionString(ConnectionStringName);
+        var database = configuration.GetDatabaseOptions();
 
+        // Readiness fails while this pod cannot reach Oracle (round-2 A-06).
+        services.AddPlatformDatabaseReadiness<AuditDbContext>(configuration);
         services.AddDbContext<AuditDbContext>(options => options
             .UseOracle(connectionString, oracle =>
             {
                 oracle.MigrationsHistoryTable("__EFMigrationsHistory", AuditDbContext.Schema);
+                oracle.CommandTimeout(database.CommandTimeoutSeconds());
                 oracle.UseOracleSQLCompatibility(OracleSQLCompatibility.DatabaseVersion23);
             }));
 

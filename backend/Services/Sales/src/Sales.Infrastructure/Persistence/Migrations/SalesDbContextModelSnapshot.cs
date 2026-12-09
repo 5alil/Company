@@ -52,6 +52,33 @@ namespace Sales.Infrastructure.Persistence.Migrations
                     b.ToTable("INBOX_MESSAGES", "SALES");
                 });
 
+            modelBuilder.Entity("BB.Messaging.Outbox.OutboxLock", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("NUMBER(10)")
+                        .HasColumnName("ID");
+
+                    b.Property<DateTime?>("LockedAtUtc")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("LOCKED_AT_UTC");
+
+                    b.Property<string>("LockedBy")
+                        .HasMaxLength(200)
+                        .HasColumnType("NVARCHAR2(200)")
+                        .HasColumnName("LOCKED_BY");
+
+                    b.HasKey("Id")
+                        .HasName("PK_OUTBOX_LOCK");
+
+                    b.ToTable("OUTBOX_LOCK", "SALES");
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1
+                        });
+                });
+
             modelBuilder.Entity("BB.Messaging.Outbox.OutboxMessage", b =>
                 {
                     b.Property<long>("Id")
@@ -153,6 +180,12 @@ namespace Sales.Infrastructure.Persistence.Migrations
                     b.Property<DateTime?>("UpdatedAtUtc")
                         .HasColumnType("TIMESTAMP(7)")
                         .HasColumnName("UPDATED_AT_UTC")
+                        .HasAnnotation("Platform:Audit:NotAudited", true);
+
+                    b.Property<long>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("NUMBER(19)")
+                        .HasColumnName("ROW_VERSION")
                         .HasAnnotation("Platform:Audit:NotAudited", true);
 
                     b.ComplexProperty(typeof(Dictionary<string, object>), "Email", "Sales.Domain.Customers.Customer.Email#Email", b1 =>

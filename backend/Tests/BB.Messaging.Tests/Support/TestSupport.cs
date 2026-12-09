@@ -18,6 +18,7 @@ public sealed class TestDbContext(DbContextOptions<TestDbContext> options) : DbC
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.ApplyConfiguration(new OutboxMessageConfiguration());
+        modelBuilder.ApplyConfiguration(new OutboxLockConfiguration());
         modelBuilder.ApplyConfiguration(new InboxMessageConfiguration());
     }
 }
@@ -30,13 +31,15 @@ internal sealed class TestServices : IAsyncDisposable
 {
     private readonly SqliteConnection _connection = new("DataSource=:memory:");
 
-    public TestServices()
+    /// <param name="configure">More services, e.g. a <see cref="KafkaProducer"/> for the dead-letter tests.</param>
+    public TestServices(Action<IServiceCollection>? configure = null)
     {
         _connection.Open();
         var services = new ServiceCollection();
         services.AddDbContext<TestDbContext>(options => options.UseSqlite(_connection));
         services.AddSingleton(TimeProvider.System);
         services.AddScoped<IOutbox, EfOutbox<TestDbContext>>();
+        configure?.Invoke(services);
         Provider = services.BuildServiceProvider();
 
         using var scope = Provider.CreateScope();
@@ -150,6 +153,9 @@ public class FakeProducer : DispatchProxy
 
     public Exception? Fail { get; set; }
 
+    /// <summary>How long each send takes, so two publishers' rounds overlap in the outbox-lock tests.</summary>
+    public TimeSpan Delay { get; set; }
+
     public static (IProducer<string, string> Producer, FakeProducer Fake) Create()
     {
         var producer = Create<IProducer<string, string>, FakeProducer>();
@@ -166,15 +172,7 @@ public class FakeProducer : DispatchProxy
                     return Task.FromException<DeliveryResult<string, string>>(Fail);
                 }
 
-                Sent.Add((topic, message, Activity.Current?.TraceId.ToHexString()));
-                return Task.FromResult(new DeliveryResult<string, string>
-                {
-                    Topic = topic,
-                    Partition = new Partition(0),
-                    Offset = new Offset(Sent.Count - 1),
-                    Message = message,
-                    Status = PersistenceStatus.Persisted,
-                });
+                return SendAsync(topic, message, Activity.Current?.TraceId.ToHexString());
             case nameof(IProducer<string, string>.Flush):
                 return 0;
             case nameof(IDisposable.Dispose):
@@ -182,6 +180,30 @@ public class FakeProducer : DispatchProxy
             default:
                 throw new NotSupportedException(targetMethod?.Name);
         }
+    }
+
+    private async Task<DeliveryResult<string, string>> SendAsync(string topic, Message<string, string> message, string? traceId)
+    {
+        if (Delay > TimeSpan.Zero)
+        {
+            await Task.Delay(Delay);
+        }
+
+        int offset;
+        lock (Sent)
+        {
+            Sent.Add((topic, message, traceId));
+            offset = Sent.Count - 1;
+        }
+
+        return new DeliveryResult<string, string>
+        {
+            Topic = topic,
+            Partition = new Partition(0),
+            Offset = new Offset(offset),
+            Message = message,
+            Status = PersistenceStatus.Persisted,
+        };
     }
 }
 

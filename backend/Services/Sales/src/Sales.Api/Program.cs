@@ -32,6 +32,14 @@ builder.Services.AddPlatformRealtime(builder.Configuration, SalesRealtimeTopics.
 
 var app = builder.Build();
 
+// Round-2 A-09: `dotnet Sales.Api.dll --migrate` brings the SALES schema up to date and exits. The Helm chart runs it
+// once per release, as a pre-install/pre-upgrade Job, before any new pod starts; pods only migrate in Development.
+if (args.Contains("--migrate", StringComparer.Ordinal))
+{
+    await app.Services.MigrateSalesDatabaseAsync();
+    return;
+}
+
 app.UsePlatformObservability();
 app.UseGatewayForwardedHeaders();
 

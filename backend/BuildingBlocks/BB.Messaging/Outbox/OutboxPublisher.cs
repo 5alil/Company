@@ -21,7 +21,10 @@ namespace BB.Messaging.Outbox;
 /// carries that trace on in its <c>traceparent</c> header.
 /// </para>
 /// </summary>
-/// <remarks>One instance per service is assumed. Several instances would need row locking (FOR UPDATE SKIP LOCKED).</remarks>
+/// <remarks>
+/// Every pod runs a publisher, but a round only sends while it holds the OUTBOX_LOCK row (<see cref="OutboxPublishLock"/>),
+/// so at most one pod of a service sends at a time and the rows go out once, in <see cref="OutboxMessage.Id"/> order.
+/// </remarks>
 internal sealed class OutboxPublisher<TDbContext>(
     IServiceScopeFactory scopeFactory,
     KafkaProducer producer,
@@ -32,6 +35,15 @@ internal sealed class OutboxPublisher<TDbContext>(
     where TDbContext : DbContext
 {
     internal const string JobName = "outbox-publisher";
+
+    /// <summary>Returned by a round that found the lock taken by another pod.</summary>
+    internal const int LockBusy = -1;
+
+    /// <summary>
+    /// Wait after a round that found the lock taken: short, so rows committed on this pod while another one was sending
+    /// go out soon after it lets go, instead of after the whole <see cref="KafkaOptions.OutboxPollingInterval"/>.
+    /// </summary>
+    internal static readonly TimeSpan LockBusyRetryDelay = TimeSpan.FromSeconds(1);
 
     private readonly KafkaOptions _options = options.Value;
 
@@ -56,7 +68,8 @@ internal sealed class OutboxPublisher<TDbContext>(
             {
                 try
                 {
-                    await signal.WaitAsync(_options.OutboxPollingInterval, stoppingToken);
+                    var wait = sent == LockBusy && LockBusyRetryDelay < _options.OutboxPollingInterval ? LockBusyRetryDelay : _options.OutboxPollingInterval;
+                    await signal.WaitAsync(wait, stoppingToken);
                 }
                 catch (OperationCanceledException)
                 {
@@ -90,6 +103,15 @@ internal sealed class OutboxPublisher<TDbContext>(
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<TDbContext>();
 
+        // One pod at a time (round-2 A-01): the round runs in a transaction that holds the OUTBOX_LOCK row, so two pods
+        // never send the same rows or interleave one key's messages. A pod that finds the row taken skips the round.
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        if (!await OutboxPublishLock.TryAcquireAsync(db, transaction, Environment.MachineName, timeProvider.GetUtcNow().UtcDateTime, cancellationToken))
+        {
+            logger.LogDebug("Outbox of {DbContext} is being sent by another instance; skipping this round", typeof(TDbContext).Name);
+            return LockBusy;
+        }
+
         var pending = await db.Set<OutboxMessage>()
             .Where(m => m.ProcessedAtUtc == null)
             .OrderBy(m => m.Id)
@@ -109,6 +131,7 @@ internal sealed class OutboxPublisher<TDbContext>(
         }
 
         await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return sent;
     }
 

@@ -17,4 +17,5 @@ export interface RoleDto {
   createdAtUtc: string;
   /** @nullable */
   updatedAtUtc: string | null;
+  version: number;
 }

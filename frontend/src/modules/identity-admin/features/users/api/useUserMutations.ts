@@ -8,6 +8,7 @@ import {
   updateUser,
 } from '@shared/api/generated/identity/identity';
 import type { CreateUserRequest, UpdateUserRequest } from '@shared/api/generated/identity/model';
+import { isConcurrencyConflict } from '@shared/api/problemDetails';
 import { identityAdminKeys } from '../../../shared/api/queryKeys';
 
 /** Every change refreshes the users lists (and the user's sessions: disabling or resetting ends them). */
@@ -30,6 +31,8 @@ export function useUpdateUserMutation() {
   return useMutation({
     mutationFn: ({ id, request }: { id: string; request: UpdateUserRequest }) => updateUser(id, request),
     onSuccess: invalidate,
+    // Someone else saved first: fetch their version, so reopening the form starts from it.
+    onError: (error) => (isConcurrencyConflict(error) ? invalidate() : undefined),
   });
 }
 

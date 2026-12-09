@@ -10,7 +10,7 @@ namespace AuthZ.Domain.Roles;
 /// roles (D8). A <see cref="IsSystem"/> role is seeded and kept in step by the service itself: admins can assign it, but
 /// cannot change or delete it, so the platform can never lose its administrators' permissions.
 /// </summary>
-public sealed class Role : AggregateRoot<RoleId>
+public sealed class Role : AggregateRoot<RoleId>, IVersioned
 {
     private readonly List<RolePermission> _permissions = [];
 
@@ -42,6 +42,9 @@ public sealed class Role : AggregateRoot<RoleId>
     public DateTime CreatedAtUtc { get; private init; }
 
     public DateTime? UpdatedAtUtc { get; private set; }
+
+    /// <summary>Optimistic-concurrency version (round-2 B-01): 1 when created, +1 with every change a user makes.</summary>
+    public long Version { get; private set; } = 1;
 
     /// <summary>A role made by an admin. Codes must be well formed; whether they are in the catalog is checked by the caller.</summary>
     public static Result<Role> Create(string? name, string? description, IEnumerable<string> permissionCodes, DateTime nowUtc) =>
@@ -109,6 +112,7 @@ public sealed class Role : AggregateRoot<RoleId>
         if (nameChanged || permissionsChanged)
         {
             UpdatedAtUtc = nowUtc;
+            Version++;
         }
 
         return permissionsChanged;

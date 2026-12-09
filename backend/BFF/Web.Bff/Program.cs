@@ -51,7 +51,9 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UsePlatformAuthentication();
-// After authentication: the client-errors policy is per signed-in user (the sign-in policies are per IP).
+// After authentication: the client-errors policy is per signed-in user. The account of a password post is read first,
+// so the sign-in limit counts per account, not per (shared) IP address (round-2 A-07).
+app.UseMiddleware<SignInAccountReader>();
 app.UseRateLimiter();
 
 app.MapGet("/health", () => TypedResults.Ok(new { status = "ok", service = "web-bff" })).AllowAnonymous();

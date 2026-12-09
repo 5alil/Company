@@ -29,6 +29,8 @@ internal sealed class RoleConfiguration : IEntityTypeConfiguration<Role>
         builder.Property(r => r.IsSystem).HasColumnName("IS_SYSTEM");
         builder.Property(r => r.CreatedAtUtc).HasColumnName("CREATED_AT_UTC").HasConversion(v => v, v => Utc.As(v));
         builder.Property(r => r.UpdatedAtUtc).HasColumnName("UPDATED_AT_UTC").HasConversion(v => v, v => Utc.As(v)).IsNotAudited();
+        // Optimistic concurrency (round-2 B-01): the UPDATE only matches while the row has the version that was read.
+        builder.Property(r => r.Version).HasColumnName("ROW_VERSION").IsConcurrencyToken().IsNotAudited();
         builder.Ignore(r => r.Permissions);
 
         builder.OwnsMany(r => r.PermissionEntries, permission =>

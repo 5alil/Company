@@ -41,6 +41,7 @@ export const catalog: CatalogServiceDto[] = [
 
 export const role = (overrides: Partial<RoleDto>): RoleDto => ({
   id: 'r-1',
+  version: 1,
   name: 'Role',
   description: null,
   isSystem: false,

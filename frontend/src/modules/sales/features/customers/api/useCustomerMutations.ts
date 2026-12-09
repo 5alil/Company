@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { createCustomer, deleteCustomer, updateCustomer } from '@shared/api/generated/sales/sales';
 import type { CustomerRequest } from '@shared/api/generated/sales/model';
+import { isConcurrencyConflict } from '@shared/api/problemDetails';
 import { salesKeys } from '../../../shared/api/queryKeys';
 
 /** Create, update and delete. Each one refreshes every customers list on success. */
@@ -22,6 +23,8 @@ export function useUpdateCustomerMutation() {
         queryClient.invalidateQueries({ queryKey: salesKeys.customers.lists() }),
         queryClient.invalidateQueries({ queryKey: salesKeys.customers.detail(customer.id) }),
       ]),
+    // Someone else saved first: fetch their version, so reopening the form starts from it.
+    onError: (error) => (isConcurrencyConflict(error) ? queryClient.invalidateQueries({ queryKey: salesKeys.customers.all() }) : undefined),
   });
 }
 

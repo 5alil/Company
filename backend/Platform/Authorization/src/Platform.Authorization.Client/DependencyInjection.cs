@@ -38,6 +38,7 @@ public static class DependencyInjection
         services.AddKafkaMessaging(configuration);
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<PermissionCache>();
+        services.Configure<PermissionCacheOptions>(configuration.GetSection(PermissionCacheOptions.SectionName));
         services.AddSingleton<IPermissionChecker, PermissionChecker>();
         services.AddSingleton<IAuthorizationHandler, PermissionAuthorizationHandler>();
         services.AddHostedService<SnapshotConsumer>();

@@ -28,6 +28,7 @@ function mockCustomersApi(initial: CustomerDto[] = [], warehouses: WarehouseDto[
       defaultWarehouseName: warehouse ? `${warehouse.code} - ${warehouse.name}` : null,
       defaultWarehouseActive: warehouse ? true : null,
       createdAtUtc: '2026-12-07T10:00:00Z',
+      version: (body.version ?? 0) + 1,
       updatedAtUtc: null,
     };
   };
@@ -68,6 +69,7 @@ const ahmed: CustomerDto = {
   defaultWarehouseId: null,
   defaultWarehouseName: null,
   defaultWarehouseActive: null,
+  version: 1,
   createdAtUtc: '2026-12-07T10:00:00Z',
   updatedAtUtc: null,
 };
