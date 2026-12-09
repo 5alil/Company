@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Planned** (2026-12-09). Phase C0 (this document) done; C1–C6 not started |
+| Status | **In progress** (2026-12-09). C0 (this document) and C1 (Redis + `BB.Redis`) done; C2–C6 not started |
 | Date | 2026-12-09 |
 | Branch | `feature/caching-realtime` (from `main` @ `3913588`) |
 | Scope | Redis in the architecture (`BB.Redis`), service-level caching (`BB.Caching`), realtime to clients through a new **Notification** platform service (SignalR + Redis backplane), the frontend realtime client, and moving `Web.Bff` / Identity per-pod state to Redis |
@@ -477,6 +477,60 @@ reference slices for layering. Commit per phase; do not push unless the user ask
   (`AbortOnConnectFail = false`), health check reports down without affecting `/health/ready`.
 - **Demo:** `docker compose -f docker-compose.redis.yml up -d`; RedisInsight shows the server; a service with
   `AddPlatformRedis` starts and logs "connected"; stopping Redis logs one failure, restarting logs one restore.
+
+#### As built (phase C1, 2026-12-09)
+
+- **Compose** `backend/docker-compose.redis.yml` (project `company-redis`): `valkey/valkey:9.2.2-alpine` as
+  `company-redis` (`127.0.0.1:6379`, `--appendonly yes`, `--maxmemory-policy noeviction`, `--requirepass` from
+  `REDIS_PASSWORD`, default `RedisDev123`, volume `company-redis-data`, health check `valkey-cli ping`) and
+  `redis/redisinsight:3.10.2` as `company-redisinsight` (`127.0.0.1:5540`, volume `company-redisinsight-data`). No
+  `maxmemory` in development. RedisInsight's database is pre-configured with `RI_REDIS_*` variables, but RedisInsight
+  only adds it after its terms are accepted in the browser on the first visit (the compose file does not accept them
+  for the developer).
+- **Packages** (`Directory.Packages.props`): `StackExchange.Redis` **3.5.0** (FusionCache's Redis backplane 2.10.0 needs
+  ≥ 3.4.35; the Microsoft Redis packages need ≥ 2.7.27), `Microsoft.Extensions.Diagnostics.HealthChecks` 10.0.15.
+- **`BuildingBlocks/BB.Redis`** (no project references; in `Company.sln` and `Inventory`/`Sales`/`Audit`/`Identity.slnf`;
+  `Web.Bff` has no `.slnf`):
+  - `AddPlatformRedis(configuration)`: idempotent; `RedisOptions` (`Environment`, `Cache.ConnectionString`,
+    `Coordination.ConnectionString`) bound with `ValidateOnStart`. Development fills missing values with `dev` and
+    `localhost:6379`. Outside Development the prefix, both connection strings and a `password=` in each are required.
+    Everywhere: the prefix must match `^[a-z][a-z0-9-]*$`, a connection string must parse and name an endpoint.
+    Messages never echo a connection string.
+  - `IRedisConnections { Cache, Coordination, Get(role) }`: one lazy `ConnectionMultiplexer` per role (also in
+    development, where both point at one server), `AbortOnConnectFail = false` forced, `ClientName` defaults to
+    `{process}-{role}` (e.g. `Web.Bff-cache` in `CLIENT LIST`). A hosted service creates both **in the background** at
+    startup, so the host never waits for Redis. Disposed by the container.
+  - `RedisKeyspace` (singleton, from `Redis:Environment`): `Key(...)`/`Channel(...)` = `{env}:{part}:…` (parts must not
+    contain `:` or white space), `CachePrefix(service)`, `CacheKey(service, entity, version, id)`,
+    `FusionBackplaneChannel(service)`, `SignalRChannelPrefix`, `DataProtectionKey(app)`, `RateLimitKey(...)`.
+  - Connection log (category `BB.Redis`, `[LoggerMessage]` event ids 1–6): `Redis {RedisRole} connected to …`
+    (Information), `… not reachable at … on startup` (Warning), `… connection to … failed ({RedisFailureType})`
+    (Warning, with the exception), `… restored` (Information), topology change broadcast (Information). One line per
+    role and transition: StackExchange.Redis raises a failed event per physical connection (interactive +
+    subscription) and per failed retry; they collapse into one. A reconfiguration that finds the role connected again
+    (Sentinel failover to a new primary) counts as restored. Endpoints are logged as host:port only.
+  - Health check `redis` (tag `redis` only, never `ready`): PING on both roles, `not connected` without waiting for the
+    reconnect backlog when a multiplexer is down; data `cache` / `coordination` with the latency. There is no details
+    endpoint in the services yet; the first host that uses `BB.Redis` maps one if needed.
+- **Config only**: a `Redis` section (`dev`, both roles `localhost:6379,password=RedisDev123`) in
+  `appsettings.Development.json` of Inventory, Sales, Audit, Web.Bff and Identity. No service calls `AddPlatformRedis`
+  yet.
+- **Docs**: `backend/README.md` section "Redis (Valkey) for caching and coordination"; `SCAFFOLD-REVIEW.md` lists
+  `BB.Redis`.
+- **Tests**: new `Tests/BB.Redis.Tests`, **45 tests** (options validation in Development / Production / Staging,
+  invalid prefix and connection string, service does not start outside Development without settings; key and
+  channel shapes; transition logging; host with Redis unreachable starts in < 2 s and logs one "not reachable" per
+  role across several retries; `/health/ready` (the real `MapPlatformReadiness`) stays 200 while the `redis` check is
+  Unhealthy; `abortConnect=false` forced). No Testcontainers: nothing in C1 needed a live server in the tests, so the
+  suite stays Docker-free (the live behaviour was checked in the demo). Whole solution: 449 tests in 28 projects, all green. Build 0
+  warnings.
+- **Demo** (Web.Bff with a temporary `AddPlatformRedis` call, not committed): started → `Redis Cache connected to
+  localhost:6379` and the same for Coordination; `docker stop company-redis` → one `failed (SocketClosed)` line per
+  role; `docker start` 20 s later → one `restored` line per role within 2 s. Second run with Redis stopped first: the
+  host listened at once, one `not reachable … on startup` line per role, then one `restored` per role after
+  `docker start`.
+- **Deviations**: none in behaviour. Not done here on purpose: a health details endpoint (no host uses Redis yet),
+  TLS enforcement outside Development (left to the connection string, "where the cluster provides it").
 
 ### Phase C2: BB.Caching and the first cached reads
 

@@ -229,6 +229,44 @@ dotnet run --project Services/Sales/src/Sales.Api --launch-profile http         
   Kafka UI shows the topic's messages and the `sales-service` group's lag.
 - Settings: section `Kafka` in each service's appsettings (`BootstrapServers`, `ClientId`, `ConsumerGroupId` for consumers).
 
+## Redis (Valkey) for caching and coordination
+
+A Redis-compatible server joins the platform in **two roles** (design: [docs/CACHING-REALTIME-PLAN.md](../docs/CACHING-REALTIME-PLAN.md) §4):
+
+| Role | Setting | Holds | Server behaviour (production) |
+|---|---|---|---|
+| **Cache** | `Redis:Cache` | `BB.Caching` L2 entries (phase C2) | evictable (`allkeys-lru`), no persistence: losing it only makes reads slower |
+| **Coordination** | `Redis:Coordination` | FusionCache and SignalR backplanes, Data Protection key rings, BFF refresh locks, rate-limit counters (phases C2–C5) | `noeviction` + AOF: Data Protection keys must never be lost |
+
+In development **one container serves both roles** with the Coordination settings (`noeviction`, `appendonly yes`);
+cache entries still expire by their TTL. Production splits the roles by configuration only.
+
+```
+docker compose -f docker-compose.redis.yml up -d     # start Valkey (localhost:6379) and RedisInsight (http://localhost:5540)
+docker compose -f docker-compose.redis.yml stop      # stop, keep the data
+docker compose -f docker-compose.redis.yml down      # remove the containers, keep the data (volume company-redis-data)
+docker compose -f docker-compose.redis.yml down -v   # remove the containers AND delete the data
+```
+
+| | Where | Dev password |
+|---|---|---|
+| Valkey `9.2.2-alpine` (`company-redis`) | `localhost:6379` (bound to `127.0.0.1` only) | `RedisDev123` (compose variable `REDIS_PASSWORD`) |
+| RedisInsight `3.10.2` (`company-redisinsight`) | http://localhost:5540 | — |
+
+- RedisInsight asks you to accept its terms on the first visit; after that the database **company-redis (dev)** appears
+  on its own (pre-configured in the compose file).
+- Services: section `Redis` in `appsettings.Development.json` of Inventory, Sales, Audit, Web.Bff and Identity
+  (`Environment` = the key prefix `dev`, and one connection string per role). Nothing uses it yet: the building block
+  comes first (phase C1), the users later.
+- Code: `BuildingBlocks/BB.Redis`. `services.AddPlatformRedis(configuration)` validates the section (outside Development
+  the prefix, both connection strings and a password are required, or the service does not start), opens one
+  multiplexer per role at startup **in the background** (`abortConnect=false`: a service starts while Redis is down),
+  exposes `IRedisConnections` and `RedisKeyspace` (every key and channel starts with `{env}:`), logs
+  `Redis Cache connected / … failed / … restored` once per change, never per retry, and adds the health check `redis`,
+  which is **never part of `/health/ready`**. Only `BB.Caching`, Notification, `Web.Bff` and Identity may reference it.
+- Try it: with a service that calls `AddPlatformRedis`, `docker stop company-redis` logs one `failed` line per role and
+  `docker start company-redis` one `restored` line per role, while the service keeps answering.
+
 ## Technical logs: Elasticsearch + Kibana
 
 Technical logs go to **Elasticsearch** and are read in **Kibana** (there is no logs screen in our dashboard). Design and

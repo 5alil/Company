@@ -8,6 +8,7 @@
       "BuildingBlocks\\BB.Messaging\\BB.Messaging.csproj",
       "BuildingBlocks\\BB.Security\\BB.Security.csproj",
       "BuildingBlocks\\BB.Observability\\BB.Observability.csproj",
+      "BuildingBlocks\\BB.Redis\\BB.Redis.csproj",
       "BuildingBlocks\\BB.Web\\BB.Web.csproj",
       "Platform\\Audit\\src\\Audit.Domain\\Audit.Domain.csproj",
       "Platform\\Audit\\src\\Audit.Application\\Audit.Application.csproj",

@@ -8,6 +8,7 @@
       "BuildingBlocks\\BB.Messaging\\BB.Messaging.csproj",
       "BuildingBlocks\\BB.Security\\BB.Security.csproj",
       "BuildingBlocks\\BB.Observability\\BB.Observability.csproj",
+      "BuildingBlocks\\BB.Redis\\BB.Redis.csproj",
       "BuildingBlocks\\BB.Web\\BB.Web.csproj",
       "Platform\\Identity\\src\\Identity.Domain\\Identity.Domain.csproj",
       "Platform\\Identity\\src\\Identity.Application\\Identity.Application.csproj",

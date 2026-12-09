@@ -12,6 +12,7 @@ Company.sln
 │   ├── BB.Infrastructure
 │   ├── BB.Messaging
 │   ├── BB.Observability
+│   ├── BB.Redis
 │   ├── BB.Security
 │   └── BB.Web
 ├── 📁 Platform/
@@ -181,6 +182,8 @@ backend/
 │   │   └── BB.Messaging.csproj
 │   ├── BB.Observability/
 │   │   └── BB.Observability.csproj
+│   ├── BB.Redis/
+│   │   └── BB.Redis.csproj
 │   ├── BB.Security/
 │   │   ├── BB.Security.csproj
 │   │   ├── HttpCurrentUser.cs
@@ -668,6 +671,7 @@ backend/
 | BB.Messaging | classlib | BB.Infrastructure |
 | BB.Security | classlib | BB.Application, pkg: Microsoft.AspNetCore.Authentication.JwtBearer |
 | BB.Observability | classlib | — |
+| BB.Redis | classlib | pkg: StackExchange.Redis (only BB.Caching, Notification, Web.Bff and Identity may reference it) |
 | BB.Web | classlib | BB.Application |
 | Sales.Domain | classlib | BB.Domain |
 | Sales.Application | classlib | Sales.Domain, Sales.Contracts, BB.Application |
