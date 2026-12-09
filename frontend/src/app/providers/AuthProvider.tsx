@@ -13,7 +13,8 @@ const AUTH_PAGES = ['/login', '/auth/callback', '/auth/logged-out'];
 
 /**
  * How httpClient renews the access token: POST /bff/auth/refresh with the HttpOnly refresh cookie. False when the
- * session is over (401); other failures reject, and httpClient treats them the same way.
+ * session is over (401); other failures (503 while Identity or Web.Bff's coordination store is unavailable, network)
+ * reject: httpClient passes them on as retryable errors and keeps the session.
  */
 async function refreshStoredSession(): Promise<boolean> {
   try {
@@ -40,7 +41,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // A reload after the access token expired continues the session from the refresh cookie. Not on the sign-in
       // pages: there is no session to continue, and on /auth/callback the code exchange sets the cookie itself.
       const onAuthPage = AUTH_PAGES.includes(window.location.pathname);
-      const restored = Boolean(await tokenStorage.get()) || (!onAuthPage && (await refreshSession()));
+      // A refresh that fails for a passing reason (503, network) keeps the session: /me then fails the same way and the
+      // "try again" page is shown instead of the sign-in.
+      const restored =
+        Boolean(await tokenStorage.get()) || (!onAuthPage && (await refreshSession().catch(() => true)));
       // completeLogin may have finished meanwhile (on /auth/callback): it wins.
       if (active) setHasToken((current) => current ?? restored);
     })();

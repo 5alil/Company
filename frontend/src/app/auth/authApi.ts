@@ -10,7 +10,7 @@ import { browserNavigation } from './browserNavigation';
  *   GET  {auth}/login?returnUrl=&state=   browser redirect: Web.Bff starts code + PKCE, Identity shows /login when needed,
  *                                         and the browser comes back to /auth/callback?code=&state=&iss=
  *   POST {auth}/token   { code, state, iss } → { accessToken, expiresIn } (seconds) + HttpOnly refresh cookie
- *   POST {auth}/refresh                   → { accessToken, expiresIn } from the refresh cookie (rotated); 401 = session over
+ *   POST {auth}/refresh                   → { accessToken, expiresIn } from the refresh cookie (rotated); 401 = session over, 503 = try again (cookie kept)
  *   GET  {auth}/me                        → CurrentUser
  *   POST {auth}/logout                    revokes the refresh token, ends the session (204)
  *

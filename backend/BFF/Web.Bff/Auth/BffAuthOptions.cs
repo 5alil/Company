@@ -48,4 +48,14 @@ public sealed class BffAuthOptions
     /// zero), so only one refresh per token may ever reach it.
     /// </summary>
     public TimeSpan RefreshSharingWindow { get; set; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>Timeout of one back-channel call to Identity (token, revoke).</summary>
+    public TimeSpan IdentityRequestTimeout { get; set; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// How long a pod's claim on a refresh stays alive (<c>{env}:bff:refresh:{fp}:lock</c>). Longer than
+    /// <see cref="IdentityRequestTimeout"/>, so a live owner never looks dead. When it expires without a result, the owner
+    /// died while Identity may already have consumed the token: the waiters answer 401 and nobody sends the token again.
+    /// </summary>
+    public TimeSpan RefreshLockTimeout { get; set; } = TimeSpan.FromSeconds(25);
 }

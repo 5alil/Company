@@ -1,0 +1,10 @@
+# Build context of every Dockerfile here is backend/ (the solution root). Keep local build output and test results out
+# of it: they are large, and a Windows obj/ folder (project.assets.json with Windows paths) breaks the Linux publish.
+**/bin/
+**/obj/
+**/TestResults/
+**/.vs/
+**/*.user
+**/*.pfx
+**/*.log
+multipod/

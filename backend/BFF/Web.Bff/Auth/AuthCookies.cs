@@ -23,7 +23,7 @@ public sealed class AuthCookies(IDataProtectionProvider dataProtection, IOptions
 {
     public const string Path = "/bff/auth";
     private const string SignInCookie = "company.signin";
-    private const string RefreshCookie = "company.refresh";
+    private const string RefreshCookieName = "company.refresh";
 
     private readonly ITimeLimitedDataProtector signInProtector =
         dataProtection.CreateProtector("Web.Bff.Auth.SignIn").ToTimeLimitedDataProtector();
@@ -57,26 +57,53 @@ public sealed class AuthCookies(IDataProtectionProvider dataProtection, IOptions
     }
 
     public void SetRefreshToken(HttpResponse response, string refreshToken) =>
-        response.Cookies.Append(RefreshCookie, refreshProtector.Protect(refreshToken), CookieOptions(options.Value.RefreshCookieLifetime));
+        response.Cookies.Append(RefreshCookieName, refreshProtector.Protect(refreshToken), CookieOptions(options.Value.RefreshCookieLifetime));
 
-    public string? GetRefreshToken(HttpRequest request)
+    /// <summary>
+    /// The refresh token of the request's cookie. <see cref="RefreshCookie.Missing"/> when there is none or it was not
+    /// issued by Web.Bff (tampered, or protected with a key that no longer exists); <see cref="RefreshCookie.KeysUnavailable"/>
+    /// when the key ring could not be read (Coordination Redis down before this pod loaded it): the cookie may be fine,
+    /// so the caller answers 503 and keeps it.
+    /// </summary>
+    public RefreshCookie ReadRefreshToken(HttpRequest request)
     {
-        if (!request.Cookies.TryGetValue(RefreshCookie, out var value) || string.IsNullOrEmpty(value))
+        if (!request.Cookies.TryGetValue(RefreshCookieName, out var value) || string.IsNullOrEmpty(value))
         {
-            return null;
+            return RefreshCookie.Missing;
         }
 
         try
         {
-            return refreshProtector.Unprotect(value);
+            return new RefreshCookie(refreshProtector.Unprotect(value), KeysUnavailable: false);
+        }
+        catch (Exception ex) when (IsKeyRingUnavailable(ex))
+        {
+            return RefreshCookie.KeysUnavailableResult;
         }
         catch (CryptographicException)
         {
-            return null;
+            return RefreshCookie.Missing;
         }
     }
 
-    public void DeleteRefreshToken(HttpResponse response) => response.Cookies.Delete(RefreshCookie, CookieOptions(lifetime: null));
+    public void DeleteRefreshToken(HttpResponse response) => response.Cookies.Delete(RefreshCookieName, CookieOptions(lifetime: null));
+
+    /// <summary>
+    /// The key ring could not be read from Redis. Data Protection may wrap the repository's failure in a
+    /// <see cref="CryptographicException"/>; the cause is then in the inner exceptions.
+    /// </summary>
+    internal static bool IsKeyRingUnavailable(Exception exception)
+    {
+        for (Exception? inner = exception; inner is not null; inner = inner.InnerException)
+        {
+            if (inner is StackExchange.Redis.RedisException or TimeoutException)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private CookieOptions CookieOptions(TimeSpan? lifetime) => new()
     {
@@ -87,4 +114,14 @@ public sealed class AuthCookies(IDataProtectionProvider dataProtection, IOptions
         IsEssential = true,
         MaxAge = lifetime,
     };
+}
+
+/// <summary>What the refresh cookie of a request holds.</summary>
+/// <param name="Token">The refresh token; null when there is no usable cookie.</param>
+/// <param name="KeysUnavailable">The key ring could not be read: try again later (503), keep the cookie.</param>
+public sealed record RefreshCookie(string? Token, bool KeysUnavailable)
+{
+    public static readonly RefreshCookie Missing = new(null, false);
+
+    public static readonly RefreshCookie KeysUnavailableResult = new(null, true);
 }

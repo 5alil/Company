@@ -38,6 +38,26 @@ function installRefresher(next: string | null) {
   return { calls, unregister };
 }
 
+/** A refresher that fails for a passing reason (Web.Bff answered 503) until `recover()` is called. */
+function installUnavailableRefresher() {
+  const calls = { count: 0 };
+  let available = false;
+  const unregister = setSessionRefresher(async () => {
+    calls.count += 1;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    if (!available) throw new ApiError(503, { status: 503, title: 'Sign-in service unavailable' }, null);
+    stored = valid('good');
+    return true;
+  });
+  return {
+    calls,
+    unregister,
+    recover: () => {
+      available = true;
+    },
+  };
+}
+
 /** Answers 200 only with `Bearer good`. */
 function protectedPing() {
   const seen: Array<string | null> = [];
@@ -233,6 +253,44 @@ describe('httpClient', () => {
       expect(seen).toEqual(['Bearer revoked']);
       expect(signedOut).toHaveBeenCalledTimes(1);
       expect(stored).toBeNull();
+    });
+
+    it('keeps the session when the refresh after a 401 is temporarily unavailable (503), and recovers', async () => {
+      stored = valid('revoked');
+      const unavailable = installUnavailableRefresher();
+      const seen = protectedPing();
+      const signedOut = vi.fn();
+      const unsubscribe = onUnauthorized(signedOut);
+
+      const error = await httpRequest('/ping').catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(503);
+      expect(signedOut).not.toHaveBeenCalled();
+
+      // The next attempt (React Query retries 5xx) refreshes again and goes through.
+      unavailable.recover();
+      await expect(httpRequest('/ping')).resolves.toEqual({ ok: true });
+      unsubscribe();
+      unavailable.unregister();
+      expect(seen).toEqual(['Bearer revoked', 'Bearer good']);
+      expect(signedOut).not.toHaveBeenCalled();
+      expect(unavailable.calls.count).toBe(2);
+    });
+
+    it('fails the call with the 503 (no request without a token) when the token expired and the refresh is unavailable', async () => {
+      stored = { accessToken: 'old', expiresAt: Date.now() + 10_000 };
+      const unavailable = installUnavailableRefresher();
+      const seen = protectedPing();
+      const signedOut = vi.fn();
+      const unsubscribe = onUnauthorized(signedOut);
+
+      const errors = await Promise.all([httpRequest('/ping'), httpRequest('/ping')].map((call) => call.catch((e: unknown) => e)));
+      unsubscribe();
+      unavailable.unregister();
+      expect(errors.map((e) => (e as ApiError).status)).toEqual([503, 503]);
+      expect(unavailable.calls.count).toBe(1); // still a single refresh for parallel calls
+      expect(seen).toEqual([]);
+      expect(signedOut).not.toHaveBeenCalled();
     });
   });
 });

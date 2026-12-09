@@ -1,3 +1,4 @@
+using BB.Security;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.DependencyInjection;
@@ -29,11 +30,13 @@ public static class ApiDocumentationExtensions
         }));
 
         // Web.Bff sends X-Forwarded-Host/Proto/Prefix (e.g. Prefix = /api/sales). Applying them makes PathBase, links and
-        // the OpenAPI server URL match what the browser called. Only loopback proxies are trusted by default:
-        // TODO: add the gateway's network to KnownNetworks when the services run in containers/Kubernetes.
+        // the OpenAPI server URL match what the browser called (Identity also builds its sign-in redirects from them).
+        // Loopback is trusted by default; in containers / Kubernetes the gateway's network comes from the
+        // "ForwardedHeaders" section (KnownNetworks / KnownProxies, BB.Security.TrustedProxyOptions).
         services.Configure<ForwardedHeadersOptions>(options =>
             options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto
                 | ForwardedHeaders.XForwardedHost | ForwardedHeaders.XForwardedPrefix);
+        services.AddTrustedProxies();
 
         return services;
     }

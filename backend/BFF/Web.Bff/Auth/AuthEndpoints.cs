@@ -54,7 +54,15 @@ public static class AuthEndpoints
         // 256 random bits each (RFC 7636 §4.1). The app's own state (the page to come back to) is kept as given.
         var codeVerifier = Base64UrlTextEncoder.Encode(RandomNumberGenerator.GetBytes(32));
         state = string.IsNullOrEmpty(state) ? Base64UrlTextEncoder.Encode(RandomNumberGenerator.GetBytes(16)) : state;
-        cookies.SetAuthorizationRequest(http.Response, new AuthorizationRequest(codeVerifier, state, redirectUri));
+        try
+        {
+            cookies.SetAuthorizationRequest(http.Response, new AuthorizationRequest(codeVerifier, state, redirectUri));
+        }
+        catch (Exception ex) when (AuthCookies.IsKeyRingUnavailable(ex))
+        {
+            // This pod could not load the key ring yet (Coordination Redis down since it started).
+            return Unavailable();
+        }
 
         var authorizeUrl = QueryHelpers.AddQueryString(settings.BrowserAuthorizationEndpoint, new Dictionary<string, string?>
         {
@@ -108,17 +116,26 @@ public static class AuthEndpoints
         return Issue(http, cookies, result);
     }
 
-    /// <summary>New access token from the refresh cookie (rotated on every use). 401 when the session is over.</summary>
+    /// <summary>
+    /// New access token from the refresh cookie (rotated on every use; one call to Identity per token across every pod,
+    /// <see cref="RefreshCoordinator"/>). 401 when the session is over; 503 (cookie kept, try again) when Identity or the
+    /// Coordination Redis is unavailable.
+    /// </summary>
     private static async Task<Results<Ok<AccessTokenResponse>, ProblemHttpResult>> Refresh(
         HttpContext http, AuthCookies cookies, RefreshCoordinator coordinator, CancellationToken cancellationToken)
     {
-        var refreshToken = cookies.GetRefreshToken(http.Request);
-        if (refreshToken is null)
+        var cookie = cookies.ReadRefreshToken(http.Request);
+        if (cookie.KeysUnavailable)
+        {
+            return Unavailable();
+        }
+
+        if (cookie.Token is null)
         {
             return SessionEnded();
         }
 
-        var result = await coordinator.RefreshAsync(refreshToken, cancellationToken);
+        var result = await coordinator.RefreshAsync(cookie.Token, cancellationToken);
         if (result.Succeeded)
         {
             return Issue(http, cookies, result);
@@ -133,15 +150,35 @@ public static class AuthEndpoints
         return SessionEnded();
     }
 
-    /// <summary>Sign-out: Identity revokes the refresh token and ends its session; the cookie is removed. Always 204.</summary>
-    private static async Task<NoContent> Logout(
+    /// <summary>
+    /// Sign-out: the session's whole refresh chain is marked revoked for every pod (<see cref="RefreshCoordinator.RevokeChainAsync"/>),
+    /// then Identity revokes the refresh token(s) and ends its session, and the cookie is removed (204). When the
+    /// revocation cannot be stored (Coordination Redis down) Identity is still asked to revoke, but the answer is 503 and
+    /// the cookie stays, so the sign-out can be repeated.
+    /// </summary>
+    private static async Task<Results<NoContent, ProblemHttpResult>> Logout(
         HttpContext http, AuthCookies cookies, IdentityTokenClient identity, RefreshCoordinator coordinator, CancellationToken cancellationToken)
     {
-        var refreshToken = cookies.GetRefreshToken(http.Request);
-        if (refreshToken is not null)
+        var cookie = cookies.ReadRefreshToken(http.Request);
+        if (cookie.KeysUnavailable)
         {
-            coordinator.Forget(refreshToken);
-            await identity.RevokeAsync(refreshToken, cancellationToken);
+            return Unavailable();
+        }
+
+        if (cookie.Token is not null)
+        {
+            var revocation = await coordinator.RevokeChainAsync(cookie.Token);
+            foreach (var newer in revocation.NewerRefreshTokens)
+            {
+                await identity.RevokeAsync(newer, cancellationToken);
+            }
+
+            await identity.RevokeAsync(cookie.Token, cancellationToken);
+            if (!revocation.Durable)
+            {
+                return TypedResults.Problem(
+                    title: "Sign-out incomplete", detail: "Try again shortly.", statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
         }
 
         cookies.DeleteRefreshToken(http.Response);
@@ -192,5 +229,5 @@ public static class AuthEndpoints
         TypedResults.Problem(title: "Session ended", detail: "Sign in again.", statusCode: StatusCodes.Status401Unauthorized);
 
     private static ProblemHttpResult Unavailable() =>
-        TypedResults.Problem(title: "Identity unavailable", detail: "Try again shortly.", statusCode: StatusCodes.Status503ServiceUnavailable);
+        TypedResults.Problem(title: "Sign-in service unavailable", detail: "Try again shortly.", statusCode: StatusCodes.Status503ServiceUnavailable);
 }

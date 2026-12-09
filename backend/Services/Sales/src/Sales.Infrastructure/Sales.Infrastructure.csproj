@@ -12,7 +12,13 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The cache decorator is tested in Sales.IntegrationTests. -->
+    <InternalsVisibleTo Include="Sales.IntegrationTests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Sales.Application\Sales.Application.csproj" />
+    <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Caching\BB.Caching.csproj" />
     <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Infrastructure\BB.Infrastructure.csproj" />
     <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Messaging\BB.Messaging.csproj" />
     <ProjectReference Include="..\..\..\..\Platform\Audit\src\Platform.Audit.Client\Platform.Audit.Client.csproj" />

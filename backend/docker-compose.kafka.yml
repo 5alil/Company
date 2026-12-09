@@ -75,6 +75,15 @@ services:
         # latest set of every user and each service rebuilds its in-memory cache by reading it from the beginning.
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
           --topic authz.effective-permissions.v1 --partitions 3 --replication-factor 1 --config cleanup.policy=compact
+        # Thin realtime "changed" messages from every service (Platform.Notification.Client, through each service's
+        # outbox) for the Notification service, which forwards them to SignalR clients. Key = "{realtimeTopic}/{entityId}".
+        # Short retention (1 h): a message only matters for a moment; clients that missed it resync on reconnect.
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
+          --topic notification.realtime.v1 --partitions 3 --replication-factor 1 --config retention.ms=3600000
+        # Realtime topic manifests: each service declares its realtime topics and their permissions at startup. Key =
+        # service name; compacted, so every Notification pod rebuilds the list by reading it from the beginning.
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
+          --topic notification.realtime-topics.v1 --partitions 3 --replication-factor 1 --config cleanup.policy=compact
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --list
     restart: "no"
 

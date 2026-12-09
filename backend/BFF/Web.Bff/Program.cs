@@ -3,6 +3,7 @@ using BB.Security;
 using Platform.Authorization.Client;
 using Web.Bff.Auth;
 using Web.Bff.ClientErrors;
+using Web.Bff.Ingress;
 using Web.Bff.RateLimiting;
 using Web.Bff.Routes;
 
@@ -16,16 +17,21 @@ builder.AddPlatformObservability("web-bff");
 // /identity/connect/authorize and /identity/account/* reach Identity for the browser's sign-in (same origin as the SPA).
 builder.Services.AddReverseProxy()
     .LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"));
-builder.Services.AddBffAuth(builder.Configuration);
+builder.Services.AddBffAuth(builder.Configuration, builder.Environment);
 // Its own copy of every user's permissions (Kafka snapshot topic) for /bff/auth/me. Declares none itself.
 builder.Services.AddPlatformAuthorization(builder.Configuration);
 builder.Services.AddAuthRateLimiting(builder.Configuration);
 // JavaScript errors of signed-in users, written as web-frontend documents (docs/LOGGING-PLAN.md §10 "Browser errors").
 builder.AddClientErrorReporting();
+// Behind the ingress (nginx in docker-compose.multipod.yml, the Kubernetes ingress in production): X-Forwarded-For /
+// -Proto / -Host, trusted only from loopback and the "ForwardedHeaders" networks, so the per-IP sign-in limits count
+// each browser instead of the ingress (Ingress/IngressForwardedHeaders.cs).
+builder.Services.AddIngressForwardedHeaders();
 
 var app = builder.Build();
 
 app.UsePlatformObservability();
+app.UseIngressForwardedHeaders();
 
 if (app.Environment.IsDevelopment())
 {

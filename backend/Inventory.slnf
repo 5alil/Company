@@ -8,6 +8,8 @@
       "BuildingBlocks\\BB.Messaging\\BB.Messaging.csproj",
       "BuildingBlocks\\BB.Security\\BB.Security.csproj",
       "BuildingBlocks\\BB.Observability\\BB.Observability.csproj",
+      "BuildingBlocks\\BB.Redis\\BB.Redis.csproj",
+      "BuildingBlocks\\BB.Caching\\BB.Caching.csproj",
       "BuildingBlocks\\BB.Web\\BB.Web.csproj",
       "Services\\Inventory\\src\\Inventory.Domain\\Inventory.Domain.csproj",
       "Services\\Inventory\\src\\Inventory.Application\\Inventory.Application.csproj",
@@ -21,7 +23,9 @@
       "Platform\\Authorization\\src\\AuthZ.Contracts\\AuthZ.Contracts.csproj",
       "Platform\\Audit\\src\\Audit.Contracts\\Audit.Contracts.csproj",
       "Platform\\Authorization\\src\\Platform.Authorization.Client\\Platform.Authorization.Client.csproj",
-      "Platform\\Audit\\src\\Platform.Audit.Client\\Platform.Audit.Client.csproj"
+      "Platform\\Audit\\src\\Platform.Audit.Client\\Platform.Audit.Client.csproj",
+      "Platform\\Notification\\src\\Notification.Contracts\\Notification.Contracts.csproj",
+      "Platform\\Notification\\src\\Platform.Notification.Client\\Platform.Notification.Client.csproj"
     ]
   }
 }

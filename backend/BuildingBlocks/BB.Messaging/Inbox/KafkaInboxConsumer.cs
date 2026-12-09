@@ -46,6 +46,14 @@ public abstract class KafkaInboxConsumer<TDbContext>(
     /// <returns>False when the event type is unknown to this consumer (logged and skipped).</returns>
     protected abstract Task<bool> HandleAsync(string eventType, string payload, IServiceProvider services, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Runs after the handled event and its inbox row were committed (not for duplicates, unknown or unreadable events),
+    /// in the same scope as <see cref="HandleAsync"/>: the place for work that must follow the commit, such as cache
+    /// invalidation (docs/CACHING-REALTIME-PLAN.md §5 rule 2). An exception here retries the message, which is then
+    /// skipped as a duplicate, so keep it to work that does not throw.
+    /// </summary>
+    protected virtual Task AfterSaveAsync(string eventType, IServiceProvider services, CancellationToken cancellationToken) => Task.CompletedTask;
+
     // Consume() blocks, so the loop gets its own thread instead of holding up the host's start.
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
         Task.Factory.StartNew(() => ConsumeLoopAsync(stoppingToken), stoppingToken, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
@@ -208,6 +216,11 @@ public abstract class KafkaInboxConsumer<TDbContext>(
 
         db.Set<InboxMessage>().Add(new InboxMessage(messageId, Topic, eventType, timeProvider.GetUtcNow().UtcDateTime));
         await db.SaveChangesAsync(cancellationToken);
+
+        if (known)
+        {
+            await AfterSaveAsync(eventType, scope.ServiceProvider, cancellationToken);
+        }
 
         logger.LogInformation("Consumed {EventType} {MessageId} from {Topic} [partition {Partition} @ offset {Offset}] key {Key}",
             eventType, messageId, Topic, result.Partition.Value, result.Offset.Value, result.Message.Key);

@@ -1,0 +1,62 @@
+# Local Redis-compatible server (Valkey) + RedisInsight for development (docs/CACHING-REALTIME-PLAN.md §4).
+#
+#   docker compose -f docker-compose.redis.yml up -d
+#
+# - Services on the host connect to   localhost:6379   (password below; see the "Redis" section of appsettings.Development.json)
+# - RedisInsight (browse keys):       http://localhost:5540   (the "company-redis (dev)" database is added for you)
+#
+# One container serves both roles in development: Cache (Redis:Cache) and Coordination (Redis:Coordination). It runs
+# with the Coordination settings: no eviction (Data Protection keys must never be evicted; cache entries still expire by
+# their TTL) and AOF persistence. Production splits the roles by configuration only (plan §4 "Production").
+# The data lives in the named volume company-redis-data: `down` keeps it, `down -v` deletes it.
+# Dev password below can be overridden with the environment variable REDIS_PASSWORD (or a .env file next to this file);
+# production values never live in the repo.
+name: company-redis
+
+services:
+  redis:
+    image: valkey/valkey:9.2.2-alpine
+    container_name: company-redis
+    ports:
+      - "127.0.0.1:6379:6379"
+    command:
+      - valkey-server
+      - --appendonly
+      - "yes"
+      - --maxmemory-policy
+      - noeviction
+      - --requirepass
+      - ${REDIS_PASSWORD:-RedisDev123}
+    volumes:
+      - company-redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli --no-auth-warning -a \"$${REDIS_PASSWORD}\" ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    environment:
+      # Only for the health check above (the server takes its password from --requirepass).
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-RedisDev123}
+
+  redisinsight:
+    image: redis/redisinsight:3.10.2
+    container_name: company-redisinsight
+    depends_on:
+      redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:5540:5540"
+    environment:
+      # Pre-configured database: the dev server, reached over the compose network.
+      RI_REDIS_HOST: redis
+      RI_REDIS_PORT: "6379"
+      RI_REDIS_ALIAS: company-redis (dev)
+      RI_REDIS_PASSWORD: ${REDIS_PASSWORD:-RedisDev123}
+    volumes:
+      - company-redisinsight-data:/data
+
+volumes:
+  company-redis-data:
+    name: company-redis-data
+  company-redisinsight-data:
+    name: company-redisinsight-data

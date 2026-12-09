@@ -14,7 +14,7 @@ Per service: `Domain` → `BB.Domain` only; `Contracts` → nothing; `Applicatio
 `Infrastructure` → `Application` + `BB.Infrastructure` + `BB.Messaging`; `Api` (host) → `Application` + `Infrastructure` + `BB.Web/Security/Observability`.
 Cross-service references are allowed **only** to another service's `*.Contracts` or a `Platform.*.Client` package.
 
-Solution filters: `Sales.slnf`, `Inventory.slnf`, `Payments.slnf`, `Identity.slnf`, `Authorization.slnf`, `Audit.slnf`.
+Solution filters: `Sales.slnf`, `Inventory.slnf`, `Payments.slnf`, `Identity.slnf`, `Authorization.slnf`, `Audit.slnf`, `Notification.slnf`.
 
 ```
 dotnet build Company.sln
@@ -179,8 +179,8 @@ group.MapGet("/", ListCustomers).RequirePermission(SalesPermissions.CustomersVie
   Browsers reach Identity only through the gateway paths above; details and reasons in AUTH-PLAN §10 and the phase 2 report.
 - A new endpoint needs a token by default, and a permission (`.RequirePermission(...)`, see above) or the service does
   not start. Mark a public one with `.AllowAnonymous()` (as `/health`).
-- Several Web.Bff instances would need a shared Data Protection key ring (cookie encryption) and sticky sessions or a
-  shared store for the single-flight refresh.
+- Several Web.Bff pods share their state in the Coordination Redis (no sticky sessions; see "Web.Bff and Identity on
+  several pods" below).
 
 ## Kafka example: Inventory → Sales (warehouse events)
 
@@ -228,6 +228,236 @@ dotnet run --project Services/Sales/src/Sales.Api --launch-profile http         
 - Watch it: the logs show `Published WarehouseCreated … [partition p @ offset o]` (Inventory) and `Consumed …` (Sales);
   Kafka UI shows the topic's messages and the `sales-service` group's lag.
 - Settings: section `Kafka` in each service's appsettings (`BootstrapServers`, `ClientId`, `ConsumerGroupId` for consumers).
+
+## Redis (Valkey) for caching and coordination
+
+A Redis-compatible server joins the platform in **two roles** (design: [docs/CACHING-REALTIME-PLAN.md](../docs/CACHING-REALTIME-PLAN.md) §4):
+
+| Role | Setting | Holds | Server behaviour (production) |
+|---|---|---|---|
+| **Cache** | `Redis:Cache` | `BB.Caching` L2 entries (phase C2) | evictable (`allkeys-lru`), no persistence: losing it only makes reads slower |
+| **Coordination** | `Redis:Coordination` | FusionCache and SignalR backplanes, Data Protection key rings, BFF refresh locks, rate-limit counters (phases C2–C5) | `noeviction` + AOF: Data Protection keys must never be lost |
+
+In development **one container serves both roles** with the Coordination settings (`noeviction`, `appendonly yes`);
+cache entries still expire by their TTL. Production splits the roles by configuration only.
+
+```
+docker compose -f docker-compose.redis.yml up -d     # start Valkey (localhost:6379) and RedisInsight (http://localhost:5540)
+docker compose -f docker-compose.redis.yml stop      # stop, keep the data
+docker compose -f docker-compose.redis.yml down      # remove the containers, keep the data (volume company-redis-data)
+docker compose -f docker-compose.redis.yml down -v   # remove the containers AND delete the data
+```
+
+| | Where | Dev password |
+|---|---|---|
+| Valkey `9.2.2-alpine` (`company-redis`) | `localhost:6379` (bound to `127.0.0.1` only) | `RedisDev123` (compose variable `REDIS_PASSWORD`) |
+| RedisInsight `3.10.2` (`company-redisinsight`) | http://localhost:5540 | — |
+
+- RedisInsight asks you to accept its terms on the first visit; after that the database **company-redis (dev)** appears
+  on its own (pre-configured in the compose file).
+- Services: section `Redis` in `appsettings.Development.json` of Inventory, Sales, Audit, Web.Bff and Identity
+  (`Environment` = the key prefix `dev`, and one connection string per role). Inventory, Sales and Audit use it through
+  `BB.Caching` (phase C2); Web.Bff and Identity keep their Data Protection key rings there, and Web.Bff its refresh
+  coordination and rate-limit counters (C5, below).
+- Code: `BuildingBlocks/BB.Redis`. `services.AddPlatformRedis(configuration)` validates the section (outside Development
+  the prefix, both connection strings and a password are required, or the service does not start), opens one
+  multiplexer per role at startup **in the background** (`abortConnect=false`: a service starts while Redis is down),
+  exposes `IRedisConnections` and `RedisKeyspace` (every key and channel starts with `{env}:`), logs
+  `Redis Cache connected / … failed / … restored` once per change, never per retry, and adds the health check `redis`,
+  which is **never part of `/health/ready`**. Only `BB.Caching`, Notification, `Web.Bff` and Identity may reference it.
+- Try it: with a service that calls `AddPlatformRedis`, `docker stop company-redis` logs one `failed` line per role and
+  `docker start company-redis` one `restored` line per role, while the service keeps answering.
+
+### Web.Bff and Identity on several pods (shared state in `Redis:Coordination`)
+
+Phase C5 of [docs/CACHING-REALTIME-PLAN.md §8](../docs/CACHING-REALTIME-PLAN.md#8-webbff-and-identity-on-shared-state):
+every Web.Bff pod and every Identity pod can serve any request, no sticky sessions.
+
+| State | Key(s) | What it gives |
+|---|---|---|
+| Data Protection key ring of Web.Bff (app name `Company.Web.Bff`, cookies `company.signin` / `company.refresh` unchanged) | `{env}:dp:web-bff` (a list, **no TTL**) | a cookie issued by one pod is read by every other pod; a rolling deploy keeps cookies readable |
+| Data Protection key ring of Identity (`company.identity` sign-in cookie, app name `Company.Identity`) | `{env}:dp:identity` | its own ring, never shared with Web.Bff |
+| Refresh single-flight | `{env}:bff:refresh:{sha256}:claim` / `:lock` / `:result` / `:prev` / `:next`, `{env}:bff:revoked:{sha256}` (all with a TTL) | one call to Identity per refresh token across all pods; both tabs get the same tokens; sign-out revokes the whole chain on every pod |
+| Rate-limit counters | `{env}:ratelimit:{policy}:{hashed partition}:{window}` (TTL = the window) | a limit counts across all pods |
+
+- **One-time re-sign-in after the switch.** The cookies made before C5 were encrypted with each process's own key ring
+  (on disk, per machine user). The shared ring in Redis does not have those keys, so after updating, everyone signs in
+  once more (in development: open the app, you land on the sign-in page). Wiping the dev Redis volume
+  (`down -v`) has the same effect, every time: the key ring is gone.
+- **First key of an empty ring**: when pods start together on an empty ring (new environment, deleted ring), one pod
+  claims `{env}:dp:{ring}:first-key` and creates the key, the others wait for it (C6: without this each pod made its own
+  key and, a few minutes later, refused the others' cookies).
+- **At-rest encryption outside Development** (`DataProtection` section): `CertificatePath` (a PFX with an RSA key, in
+  Kubernetes a mounted secret) and `CertificatePassword`; without them Web.Bff and Identity **do not start** outside
+  Development. After rotating the certificate, list the old one in `DataProtection:PreviousCertificates`
+  (`path` or `path|password`) until the keys it protected have expired (90 days). In Development no certificate is
+  needed (keys are stored unencrypted in the local Redis).
+- **Redis down**: refresh answers `503` and keeps the cookie (the frontend shows "try again", it does not sign out);
+  Identity is not called. Sign-out still asks Identity to revoke but answers `503` (cookie kept) because the revocation
+  could not be stored for the other pods. Rate limits fall back to each pod's own windows (one Warning per outage).
+  Key rings already loaded keep working; a pod that starts while Redis is down answers `503` on `/bff/auth/*` until it
+  can read its ring.
+- **A pod dies while refreshing** (after Identity may have used the token): the other requests for that token wait for
+  its lock (`BffAuth:RefreshLockTimeout`, 25 s, must be longer than `BffAuth:IdentityRequestTimeout`, 15 s) and then
+  answer `401`. The token is never sent to Identity a second time; the user signs in again.
+- Run two gateways locally: `dotnet run --project BFF/Web.Bff --launch-profile http` (5016) and
+  `dotnet run --project BFF/Web.Bff --launch-profile http -- --urls http://localhost:5116`, plus a second frontend
+  `BFF_URL=http://localhost:5116 npx vite --port 5175 --bypass-lock` in `frontend/`. Cookies are per host, not per
+  port, so a sign-in on http://localhost:5173 (gateway A) is continued by http://localhost:5175 (gateway B).
+- `Tests/Web.Bff.Tests` (two gateways on one Testcontainers Valkey, a fake Identity that counts calls): **Docker must be
+  running**.
+
+### Service caching (BB.Caching)
+
+Each service caches its own reads ([docs/CACHING-REALTIME-PLAN.md §5](../docs/CACHING-REALTIME-PLAN.md#5-caching-bbcaching)):
+`services.AddPlatformCaching(configuration, "inventory")` (called in the service's `Add<Service>Infrastructure`) gives
+code Microsoft's `HybridCache`, implemented by FusionCache: memory (L1, 60 s) → `Redis:Cache` (L2, 10 min) → the
+source, plus a backplane on `Redis:Coordination` that drops the other pods' memory copies when one pod invalidates.
+
+| Service | Cached | Tag | Invalidated |
+|---|---|---|---|
+| Inventory | warehouse by id, warehouse list pages without a search | `inventory:warehouses` | after the commit of create / update / delete / republish |
+| Sales | active warehouses (customer form drop-down) | `sales:warehouses` | after the inbox save of each Inventory warehouse event |
+| Audit | `/facets` (5 min) | `audit:facets` | not invalidated (TTL only) |
+
+- Where: a decorator of the read store in `<Service>.Infrastructure/Caching/` (`CachedWarehouseReadStore`), Oracle read
+  store registered as its keyed `source`. Keys with `CacheKey.For("warehouse", 1, id)`; in Redis they read
+  `dev:cache:inventory:warehouse:v1:<id>` (plus FusionCache's `:v2` wire-format suffix). Bump the version when a cached
+  DTO changes shape.
+- Invalidation: command handlers call `ICacheInvalidator.InvalidateAsync("<service>:<entities>")` (BB.Application) **after**
+  `SaveChangesAsync`; a projection does it in `AfterSaveAsync` (called by `KafkaInboxConsumer` after the inbox save).
+- Defaults in the optional `Caching` section (`MemoryDuration`, `DistributedDuration`, fail-safe, timeouts; see
+  `CachingOptions`), validated at startup.
+- Redis down: reads go straight to Oracle (the cache role fails fast, then a 5 s circuit breaker), memory keeps caching,
+  fail-safe answers with the last value if Oracle fails too. Nothing fails because of Redis. Writes during the outage
+  still invalidate the pod's own memory; other pods may serve their memory copy until it expires (≤ 60 s). When Redis
+  returns, FusionCache's auto-recovery replays the queued invalidations to Redis and the other pods.
+- See it: with EF command logging on (Development), a cached read logs no SQL; RedisInsight shows the `dev:cache:*`
+  keys; `docker stop company-redis` and the lists still answer.
+- `Tests/BB.Caching.Tests` start a throw-away Valkey with Testcontainers: **Docker must be running** for `dotnet test`.
+
+### Realtime: Notification service (SignalR)
+
+`Platform/Notification`, built as [docs/CACHING-REALTIME-PLAN.md §6](../docs/CACHING-REALTIME-PLAN.md) (phase C3). A
+service tells the browser "this changed, refetch it"; the browser never gets data from the hub, only which entity changed.
+
+```
+Inventory.Api ── one transaction ──► INVENTORY.WAREHOUSES + OUTBOX row (RealtimeChange)
+                                            │ OutboxPublisher
+                                            ▼
+                  Kafka topic notification.realtime.v1  (3 partitions, 1 h retention, key = topic[/entity id])
+                                            │ consumer group notification-realtime (each pod gets some partitions)
+                                            ▼
+Notification.Api (any pod) ── Clients.Group(topic) / Clients.User(id) ──► Redis backplane (dev:signalr:*)
+                                            ▼
+                  every pod sends `changed` to its own subscribed WebSocket connections
+```
+
+| Piece | Where |
+|---|---|
+| Port used by command handlers and projections | `BB.Application/Realtime/IRealtimeNotifier.cs` (`Changed(topic, entityType, entityId, kind, userId?)`), `RealtimeKind` |
+| Client package (outbox writer, topic manifest publisher) | `Platform/Notification/src/Platform.Notification.Client`: `AddPlatformRealtime(configuration, "inventory", topics => topics.Topic("inventory.warehouses", <permissions>))` |
+| A service's topics and the permissions that may subscribe (any one is enough) | `<Service>.Api/Permissions/<Service>RealtimeTopics.cs` |
+| Wire contract (topics, events, hub method names, results) | `Platform/Notification/src/Notification.Contracts` |
+| Hub, consumers, topic catalog, backplane | `Platform/Notification/src/Notification.Api` (`Hubs/`, `Messaging/Consumers/`, `Topics/`, `Backplane/`) |
+| Gateway route `/hubs/{**catch-all}` (anonymous at the gateway, WebSockets) | `BFF/Web.Bff/appsettings*.json` → `ReverseProxy` (cluster `notification`) |
+
+- Hub `/hubs/notification`, WebSockets only. The client sends the access token as `?access_token=` (browsers cannot set a
+  header on a WebSocket); it is read only on `/hubs/*` and only when there is no `Authorization` header. The connection
+  closes when the token expires; the client reconnects with a fresh token.
+- `Subscribe(topic)` / `Unsubscribe(topic)` return `{ status: "ok" | "forbidden" | "unknown" }`: unknown = no service
+  declared the topic; forbidden = the user holds none of the topic's permissions (from `PermissionCache`). Server
+  events: `changed { topic, entityType, entityId, kind, occurredAt }` and `resync` (refetch everything: sent to the
+  pod's own connections when its Redis backplane comes back, since messages may have been lost meanwhile).
+- Topics now: `inventory.warehouses` (Inventory, on create / update / delete / republish) and `sales.warehouses` (Sales,
+  from its warehouse projection). Changes older than `Notification:MaxMessageAge` (2 min) are dropped.
+- Readiness (`/health/ready`): permission cache warm and topic manifests (`notification.realtime-topics.v1`, compacted)
+  read to the end. Redis is not part of readiness: without Redis a pod still serves its own connections.
+
+Run it (Kafka, Redis, Identity, Authorization and the gateway running as above):
+
+```
+docker compose -f docker-compose.kafka.yml up kafka-init                         # creates the notification.* topics
+dotnet run --project Platform/Notification/src/Notification.Api --launch-profile http                          # :5065
+dotnet run --project Platform/Notification/src/Notification.Api --launch-profile http -- --urls http://localhost:5066   # optional second pod
+```
+
+- Try it from a signed-in browser tab (console): get a token with `fetch('/bff/auth/refresh', {method: 'POST'})`,
+  open `ws://localhost:5016/hubs/notification?access_token=<token>`, send `{"protocol":"json","version":1}` + `\x1e`,
+  invoke `Subscribe` with `"inventory.warehouses"`, then edit a warehouse: a `changed` message arrives within about a second,
+  also when the other pod consumed the Kafka message (the gateway in Development points at :5065 only).
+- The frontend connects by itself once signed in (`frontend/src/shared/realtime`, Vite proxies `/hubs` to the gateway
+  with WebSockets): open Inventory → Warehouses in two tabs and edit a warehouse in one, the other follows.
+- Two pods behind the dev gateway: add `-- --ReverseProxy:Clusters:notification:Destinations:b:Address=http://localhost:5066/`
+  to the Web.Bff command. YARP has no health checks there, so after one pod stops a reconnecting client may keep picking
+  the dead one (least requests) until it comes back; a Kubernetes Service drops the stopped pod's endpoint instead.
+- **Production ingress**: route `/hubs` straight to the Notification service (not through Web.Bff), with WebSocket
+  upgrade enabled and a read / idle timeout of **at least 60 s** (the hub pings every 15 s, the client gives up after
+  30 s). Do not log query strings on that route: they carry the access token. That includes nginx's **error** log, which
+  always writes the whole request line (see `multipod/nginx.conf`). No sticky sessions are needed (WebSockets only, no
+  negotiate round trip to keep on one pod). Web.Bff must trust the ingress for `X-Forwarded-*` (next section).
+- Tests: `Platform/Notification/tests` (`Notification.IntegrationTests` run two hosts on one throw-away Valkey with
+  Testcontainers: **Docker must be running**).
+
+### Many pods locally: `docker-compose.multipod.yml` (phase C6)
+
+Several pods of every scaled service on one machine, behind an nginx that plays the production ingress
+([docs/CACHING-REALTIME-PLAN.md](../docs/CACHING-REALTIME-PLAN.md), phase C6, results in its "As built (phase C6)").
+
+```
+browser ──► http://localhost:5180  nginx (multipod/nginx.conf)
+              ├─ /hubs/*                 ──► notification-api ×3   (WebSockets, read timeout 120 s)
+              ├─ /api, /bff, /identity   ──► web-bff ×3 ──YARP──► inventory-api ×3, sales-api ×2, identity-api, authz-api
+              └─ everything else         ──► frontend/dist (the SPA)
+```
+
+| Piece | Value |
+|---|---|
+| Images | each service's `deploy/Dockerfile` (Web.Bff: `BFF/deploy/Dockerfile`), build context `backend/` (`.dockerignore` keeps `bin/`, `obj/` out) |
+| Environment | **Production** (as in Kubernetes): Data Protection certificate, Redis password, Identity signing / encryption certificates. `certs-init` creates one self-signed **test** PFX in the volume `company-multipod-certs` |
+| Redis prefix | `mp` (`Redis:Environment`): keys and channels never mix with the development processes (`dev`) |
+| Shared with development | Oracle (`host.docker.internal:1521`), Kafka topics and consumer groups, the `web-bff` client in Identity (both redirect URIs are registered) |
+| Ingress rules | round robin, no sticky sessions; upstreams re-resolved through Docker DNS every 2 s (`resolve`, a stopped pod leaves like an endpoint); `max_fails=1 fail_timeout=2s` (passive); a failed connect is retried on another pod (POSTs that were sent are never retried); access log path only (`$uri`), hub errors not logged (token in the query string) |
+| Forwarded headers | `ForwardedHeaders:KnownNetworks=172.16.0.0/12` in every container (the Docker bridge range; in Kubernetes: the pod CIDR) |
+
+**Forwarded headers (`ForwardedHeaders` section).** Web.Bff applies `X-Forwarded-For` / `-Proto` / `-Host`, and the
+services behind it (BB.Web) `X-Forwarded-For` / `-Proto` / `-Host` / `-Prefix`, **only** from loopback and the listed
+`KnownNetworks` (CIDR) / `KnownProxies` (addresses); `ForwardLimit` (default 1) = how many hops of `X-Forwarded-For`
+to apply (only the entry our ingress appended). Without it, behind an ingress every user shares one per-IP sign-in
+bucket (all requests come from the ingress pod) and Identity sends the browser back to its own container address after
+signing in. Production: set `ForwardedHeaders__KnownNetworks__0` to the pod CIDR on Web.Bff and every service.
+
+Start (Oracle, `docker-compose.kafka.yml` and `docker-compose.redis.yml` running; **stop the `dotnet run` processes of
+the services, Notification and Web.Bff first**: they share the Kafka consumer groups and the outboxes):
+
+```
+cd ../frontend && npm run build && cd ../backend          # nginx serves frontend/dist
+docker compose -f docker-compose.multipod.yml up -d --build
+sh multipod/status.sh                                     # every pod: running, IP, ready / NOT-READY
+```
+
+Open http://localhost:5180 and sign in (a new origin, so a new sign-in). Logs: `docker logs -f company-multipod-web-bff-2`;
+`docker logs company-multipod-nginx-1` shows which pod (`upstream=`) answered each request. Stop: `docker compose -f
+docker-compose.multipod.yml down` (`down -v` also deletes the test certificate: then delete `mp:dp:*` in Redis too, the
+rings were encrypted with it).
+
+Checks (how C6 ran them; the browser console snippets need a signed-in tab on :5180):
+
+| Check | How |
+|---|---|
+| Sign-in and refresh across pods | sign in, then in the console `await Promise.all([1,2,3,4].map(() => fetch('/bff/auth/refresh', {method: 'POST'}).then(r => r.status)))`: four 200s on different pods (nginx log), **one** `POST /connect/token` in `docker logs company-multipod-identity-api-1` |
+| Two tabs refreshing at once | two tabs; in one `localStorage.removeItem('company.session')`, then reload both at the same moment (C6 used a `BroadcastChannel` message that makes the other tab reload): both stay signed in, one Identity call |
+| Cache coherence | read a warehouse by id ~10 times (spreads over the Inventory pods), `PUT` a change, read it again ~10 times: every read returns the new value (`docker logs` of each Inventory pod shows its share of the reads) |
+| Realtime on different pods | three tabs (customers form open, two warehouse lists); `docker exec company-multipod-nginx-1 netstat -tn` shows one WebSocket per Notification pod; create a warehouse: all three tabs show it without a reload |
+| Stop one pod of each kind | keep the app busy, `docker stop company-multipod-{inventory-api,sales-api,notification-api,web-bff}-1`, then `docker start` them |
+| Redis restart | `docker stop company-redis`, wait, `docker start company-redis`: reads keep working, refresh answers 503 meanwhile, every pod logs one failed / restored per role, Notification logs `sent resync to N local connections`, tabs refetch; `mp:dp:*` survive (AOF) |
+| Rolling restart | `sh multipod/rolling-restart.sh web-bff notification-api inventory-api sales-api` (one pod at a time, waits for ready) |
+| Empty key ring, pods starting together | stop the three `web-bff` pods, `DEL mp:dp:web-bff`, start the three at once (everyone signs in again); `sh multipod/keyring-probe.sh` makes each pod write a sign-in cookie and asks every pod to read it |
+| Kill a BFF pod during a refresh | `docker pause company-multipod-identity-api-1`, send two refreshes (nginx gives them to consecutive pods), `docker kill` the first one's pod, `docker unpause`: the other waits for the lock (25 s) and answers 401 |
+
+Known differences from Kubernetes: Docker DNS lists a container as soon as it starts, **before** it is ready, so Web.Bff
+(YARP → service name) can reach a pod whose permission cache is still loading (it answers 403 for a moment); a
+Kubernetes Service lists only ready pods. No `preStop` delay either: a stopping pod leaves DNS when it stops.
 
 ## Technical logs: Elasticsearch + Kibana
 

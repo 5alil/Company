@@ -12,7 +12,7 @@ npm install
 npm run dev        # http://localhost:5173
 ```
 
-The dev server proxies `/api`, `/bff` and `/identity/` (anchored, so `/identity-admin/...` pages stay with the SPA) to Web.Bff (`BFF_URL`, default `http://localhost:5016`), and you sign in for real on `/login` (Identity + Web.Bff must run, see the root README). `VITE_API_MOCKING=true` in `.env.development` serves the `/bff/auth` endpoints from MSW instead, to work on the UI without the backend.
+The dev server proxies `/api`, `/bff`, `/hubs` (WebSockets) and `/identity/` (anchored, so `/identity-admin/...` pages stay with the SPA) to Web.Bff (`BFF_URL`, default `http://localhost:5016`), and you sign in for real on `/login` (Identity + Web.Bff must run, see the root README). `VITE_API_MOCKING=true` in `.env.development` serves the `/bff/auth` endpoints from MSW instead, to work on the UI without the backend.
 
 | Script | What it does |
 |---|---|
@@ -31,6 +31,37 @@ JavaScript errors of a **signed-in** user (error page, uncaught errors, unhandle
 - Development only: open **`/__dev/crash`** to see the error page with a reference (signed in) or without one (signed out). The route is not in production builds.
 - Production builds write **hidden source maps** (`dist/assets/*.js.map`, not referenced by the bundles). Do not deploy them: keep them with the build artifacts of each version, to read a minified stack of the version in `labels.app_version` (package version + git short hash, set in `vite.config.ts`).
 
+## Realtime (docs/CACHING-REALTIME-PLAN.md §7)
+
+Screens refresh themselves when another user (or tab) changes their data. The services send thin "X changed" messages
+through the **Notification** hub (`/hubs/notification`, SignalR); the browser only invalidates React Query queries and
+refetches through the normal, permission-checked APIs. No data travels over the hub.
+
+- `src/shared/realtime/`: `RealtimeClient` (one connection, ref-counted topic subscriptions), `createHubConnection`
+  (WebSockets only, `skipNegotiation`, token from `accessToken()` in `shared/api/httpClient.ts`, the same refresh path
+  as every API call), `jitteredBackoff` (1 s → 30 s cap + jitter, forever) and `useRealtimeTopic`.
+- `src/app/providers/RealtimeProvider.tsx` (inside `AuthProvider`): connects while signed in, disconnects on sign-out.
+  After a reconnect it subscribes every active topic again, then refetches all active queries; `resync` from the server
+  does the same.
+- Topic names per module: `modules/<m>/shared/api/realtimeTopics.ts` (same strings as `<Service>RealtimeTopics` in the
+  backend). Use them in the feature's query hook:
+
+  ```ts
+  const { staleTime } = useRealtimeTopic(inventoryRealtimeTopics.warehouses, [inventoryKeys.warehouses.all()]);
+  return useQuery({ queryKey: inventoryKeys.warehouses.list(params), queryFn, staleTime });
+  ```
+
+  Each `changed` message of the topic invalidates the given keys. `staleTime` is 5 min for data loaded while the
+  subscription was confirmed, otherwise the fallback (30 s by default): signed out, disconnected, `forbidden` or
+  `unknown` topics simply behave like before. Every other query keeps the 30 s default.
+- Wired now: Inventory → Warehouses list (`inventory.warehouses`) and the customer form's warehouse drop-down
+  (`sales.warehouses`, subscribed while the customers page is open).
+- `forbidden` / `unknown` answers are not errors (a `console.debug` line in development only).
+- Dev: Vite proxies `/hubs` (`ws: true`) to Web.Bff, which proxies it to Notification (:5065). Production routes `/hubs`
+  at the ingress straight to Notification. `VITE_REALTIME_HUB_URL` overrides the path.
+- Tests: `RealtimeClient` and `RealtimeProvider` tests drive a fake connection (`src/test/realtime/fakeConnection.ts`);
+  MSW does not proxy WebSockets. Feature tests render without the provider, so their queries just never get realtime.
+
 ## Differences from FRONTEND-STRUCTURE.md (to agree with the team)
 
 1. `usePermissions` and `<Can>` are in `src/shared/auth/permissions.tsx`, not `app/auth/`. Features need `<Can>`, and §7 forbids modules from importing `app/`. `AuthProvider` fills the permissions context.
@@ -41,10 +72,13 @@ JavaScript errors of a **signed-in** user (error page, uncaught errors, unhandle
 6. Language and theme choices are not persisted. The rule "only tokenStorage touches localStorage" leaves no place to store them. Decide: a cookie, or a second allowed storage file.
 7. `src/test/msw/browser.ts` (dev mocks) is not in the tree. It is loaded only when `VITE_API_MOCKING=true` and is excluded from production builds.
 8. Added `src/shared/errors/` (the browser error reporter): used by `app/` and by `shared/ui` (`errorReference()`), so it cannot live in `app/`.
+9. Added `src/shared/realtime/` (the realtime client and `useRealtimeTopic`, business-agnostic) and
+   `modules/<m>/shared/api/realtimeTopics.ts`. Features call `useRealtimeTopic` from their `/api` query hooks; the
+   context is filled by `app/providers/RealtimeProvider.tsx` (same pattern as the permissions context).
 
 ## Open items for the backend team
 
-- Web.Bff auth contract: see the comment at the top of `src/app/auth/authApi.ts` (`/bff/auth/login|token|refresh|me|logout`, Identity's `/account/login|change-password`). Silent refresh lives in `shared/api/httpClient.ts` (`setSessionRefresher`, `refreshSession`).
+- Web.Bff auth contract: see the comment at the top of `src/app/auth/authApi.ts` (`/bff/auth/login|token|refresh|me|logout`, Identity's `/account/login|change-password`). Silent refresh lives in `shared/api/httpClient.ts` (`setSessionRefresher`, `refreshSession`). Only a refresh answered `401` ends the session; a `503` (Identity or Web.Bff's coordination store unavailable) or a network error fails the call with that error (React Query retries it) and keeps the session; on start-up the "try again" page is shown instead of the sign-in.
 - OpenAPI URL per service, routed through YARP (`orval.config.ts`).
 - A `403` from any API call refetches `/bff/auth/me` (`onForbidden` in `shared/api/httpClient.ts`, used by
   `AuthProvider`), so the menu and route guards follow a removed role on the user's next action.
