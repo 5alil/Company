@@ -19,14 +19,24 @@ public interface IRedisConnections
     IConnectionMultiplexer Coordination { get; }
 
     IConnectionMultiplexer Get(RedisRole role);
+
+    /// <summary>
+    /// A <b>separate</b> multiplexer on <paramref name="role"/>'s server, with the platform settings (<c>abortConnect=false</c>,
+    /// client name <c>{process}-{purpose}</c>) and every pub/sub channel prefixed with <paramref name="channelPrefix"/>
+    /// (build it with <see cref="RedisKeyspace"/>). For a library that creates, owns and disposes its own connection and
+    /// names its channels itself: SignalR's Redis backplane in Notification. The caller disposes it.
+    /// </summary>
+    Task<IConnectionMultiplexer> ConnectSeparateAsync(RedisRole role, string purpose, string channelPrefix, TextWriter? log = null);
 }
 
 internal sealed class RedisConnections : IRedisConnections, IDisposable
 {
     private readonly Dictionary<RedisRole, Lazy<IConnectionMultiplexer>> _multiplexers;
+    private readonly Func<RedisRole, string> _connectionStrings;
 
     public RedisConnections(IOptions<RedisOptions> options, ILoggerFactory loggerFactory)
     {
+        _connectionStrings = role => options.Value.For(role).ConnectionString!;
         var logger = loggerFactory.CreateLogger(RedisLog.Category);
         _multiplexers = Enum.GetValues<RedisRole>().ToDictionary(
             role => role,
@@ -40,6 +50,9 @@ internal sealed class RedisConnections : IRedisConnections, IDisposable
     public IConnectionMultiplexer Coordination => Get(RedisRole.Coordination);
 
     public IConnectionMultiplexer Get(RedisRole role) => _multiplexers[role].Value;
+
+    public async Task<IConnectionMultiplexer> ConnectSeparateAsync(RedisRole role, string purpose, string channelPrefix, TextWriter? log = null) =>
+        await ConnectionMultiplexer.ConnectAsync(ConfigureSeparate(role, _connectionStrings(role), purpose, channelPrefix), log);
 
     /// <summary>StackExchange.Redis settings from the connection string, with the platform's fixed values on top.</summary>
     internal static ConfigurationOptions Configure(RedisRole role, string connectionString)
@@ -57,6 +70,22 @@ internal sealed class RedisConnections : IRedisConnections, IDisposable
             configuration.BacklogPolicy = BacklogPolicy.FailFast;
         }
 
+        return configuration;
+    }
+
+    /// <summary><see cref="Configure"/>, plus a client name for <paramref name="purpose"/> and a prefix on every channel.</summary>
+    internal static ConfigurationOptions ConfigureSeparate(RedisRole role, string connectionString, string purpose, string channelPrefix)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(purpose);
+        ArgumentException.ThrowIfNullOrWhiteSpace(channelPrefix);
+        var named = ConfigurationOptions.Parse(connectionString).ClientName is not null;
+        var configuration = Configure(role, connectionString);
+        if (!named)
+        {
+            configuration.ClientName = $"{AppDomain.CurrentDomain.FriendlyName}-{purpose}";
+        }
+
+        configuration.ChannelPrefix = RedisChannel.Literal(channelPrefix);
         return configuration;
     }
 

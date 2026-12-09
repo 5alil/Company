@@ -1,0 +1,21 @@
+{
+  "solution": {
+    "path": "Company.sln",
+    "projects": [
+      "BuildingBlocks\\BB.Domain\\BB.Domain.csproj",
+      "BuildingBlocks\\BB.Application\\BB.Application.csproj",
+      "BuildingBlocks\\BB.Infrastructure\\BB.Infrastructure.csproj",
+      "BuildingBlocks\\BB.Messaging\\BB.Messaging.csproj",
+      "BuildingBlocks\\BB.Security\\BB.Security.csproj",
+      "BuildingBlocks\\BB.Observability\\BB.Observability.csproj",
+      "BuildingBlocks\\BB.Redis\\BB.Redis.csproj",
+      "Platform\\Authorization\\src\\AuthZ.Contracts\\AuthZ.Contracts.csproj",
+      "Platform\\Authorization\\src\\Platform.Authorization.Client\\Platform.Authorization.Client.csproj",
+      "Platform\\Notification\\src\\Notification.Contracts\\Notification.Contracts.csproj",
+      "Platform\\Notification\\src\\Notification.Api\\Notification.Api.csproj",
+      "Platform\\Notification\\src\\Platform.Notification.Client\\Platform.Notification.Client.csproj",
+      "Platform\\Notification\\tests\\Notification.IntegrationTests\\Notification.IntegrationTests.csproj",
+      "Platform\\Notification\\tests\\Platform.Notification.Client.Tests\\Platform.Notification.Client.Tests.csproj"
+    ]
+  }
+}

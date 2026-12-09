@@ -23,7 +23,9 @@
       "Platform\\Authorization\\src\\AuthZ.Contracts\\AuthZ.Contracts.csproj",
       "Platform\\Audit\\src\\Audit.Contracts\\Audit.Contracts.csproj",
       "Platform\\Authorization\\src\\Platform.Authorization.Client\\Platform.Authorization.Client.csproj",
-      "Platform\\Audit\\src\\Platform.Audit.Client\\Platform.Audit.Client.csproj"
+      "Platform\\Audit\\src\\Platform.Audit.Client\\Platform.Audit.Client.csproj",
+      "Platform\\Notification\\src\\Notification.Contracts\\Notification.Contracts.csproj",
+      "Platform\\Notification\\src\\Platform.Notification.Client\\Platform.Notification.Client.csproj"
     ]
   }
 }

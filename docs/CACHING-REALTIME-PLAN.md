@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **In progress** (2026-12-09). C0 (this document), C1 (Redis + `BB.Redis`) and C2 (`BB.Caching`, first cached reads) done; C3–C6 not started |
+| Status | **In progress** (2026-12-09). C0 (this document), C1 (Redis + `BB.Redis`), C2 (`BB.Caching`, first cached reads) and C3 (Notification realtime backend) done; C4–C6 not started |
 | Date | 2026-12-09 |
 | Branch | `feature/caching-realtime` (from `main` @ `3913588`) |
 | Scope | Redis in the architecture (`BB.Redis`), service-level caching (`BB.Caching`), realtime to clients through a new **Notification** platform service (SignalR + Redis backplane), the frontend realtime client, and moving `Web.Bff` / Identity per-pod state to Redis |
@@ -646,6 +646,90 @@ reference slices for layering. Commit per phase; do not push unless the user ask
   receives a message consumed by host B.
 - **Demo:** a small .NET or browser console client connected through `Web.Bff` to one of two Notification instances
   receives `changed` when a warehouse is edited in Inventory.
+
+#### As built (phase C3, 2026-12-09)
+
+- **Packages** (`Directory.Packages.props`): `Microsoft.AspNetCore.SignalR.StackExchangeRedis` and
+  `Microsoft.AspNetCore.SignalR.Client` (tests only) **10.0.15**. SignalR itself comes with the ASP.NET Core shared framework.
+- **Projects** (`backend/Platform/Notification`, in `Company.sln` with deploy/docs solution folders, `Notification.slnf`;
+  `Inventory.slnf` and `Sales.slnf` gained the contracts and the client):
+  - `Notification.Contracts` (no references): `RealtimeTopics` (Kafka topic names), `RealtimeTopicName` (validation:
+    service `^[a-z][a-z0-9-]*$`, topic `{service}.{entities}`, at most 100 characters), `Events/RealtimeChange`
+    (+ `MessageKey`: `topic` or `topic/entityId`), `Events/RealtimeTopicManifest`, `Hub/NotificationHubContract`
+    (path, method and event names, `SubscribeResult`/`SubscribeStatus`, `ChangedEvent`).
+  - `Platform.Notification.Client` (refs `Notification.Contracts`, `BB.Messaging`): `AddPlatformRealtime(configuration,
+    serviceName, topics => ...)` (throws on a second call or no topics; calls `AddKafkaMessaging`),
+    `RealtimeTopicsRegistry`, `RealtimeOutboxNotifier`, `RealtimeTopicManifestPublisher` (BackgroundService, key =
+    service, version = first 16 hex characters of the SHA-256 of the sorted content, retries every 10 s).
+  - `Notification.Api` (refs Contracts, `Platform.Authorization.Client`, `BB.Security`, `BB.Observability`, `BB.Redis`):
+    port 5065, `deploy/Dockerfile`. Folders `Hubs/`, `Messaging/` (+ `Consumers/`), `Topics/`, `Backplane/`.
+- **Port**: `IRealtimeNotifier` lives in `BB.Application/Realtime` (with `RealtimeKind`), so Application handlers depend
+  on the port only (architecture test). The method is **synchronous** `Changed(topic, entityType, entityId, kind,
+  userId?)` instead of the planned `ChangedAsync`: it only calls `IOutbox.Enqueue`, which is synchronous; the row is
+  saved by the handler's `SaveChangesAsync`. It throws for an undeclared topic or an unknown kind.
+- **Topics now**: `inventory.warehouses` (Inventory create / update / delete with the id, republish once with
+  `entityId: null`, kind `Changed`; subscribe with `Inventory.Warehouses.View` or `.Manage`) and `sales.warehouses`
+  (Sales `WarehouseEventsHandler`, every applied event; subscribe with `Sales.Customers.View`, the screen that reads the
+  Sales copy). Declared in `<Service>.Api/Permissions/<Service>RealtimeTopics.cs`; names in
+  `Features/Warehouses/WarehouseRealtime.cs` (Application). The change row is enqueued right after the integration event,
+  before `SaveChanges`.
+- **Kafka** (kafka-init): `notification.realtime.v1` 3 partitions, `retention.ms=3600000`;
+  `notification.realtime-topics.v1` 3 partitions, compacted.
+- **Hub**: as §6. `HubAccessTokenFromQuery` post-configures the JWT bearer options and chains `OnMessageReceived`: the
+  query token is read only when the path starts with the `/hubs` segment and there is no `Authorization` header.
+  `SubjectUserIdProvider` normalises `sub` to the Guid `D` format (same as `RealtimeChange.UserId`). The topic catalog
+  rejects a manifest topic that does not belong to its service or has no permission (logged, the rest applies). A topic
+  removed from a manifest stops new subscriptions; existing group members stay until they reconnect.
+- **Backplane**: `SignalRBackplaneOptionsSetup` sets the `ConnectionFactory` to
+  `IRedisConnections.ConnectSeparateAsync(Coordination, "signalr", "dev:signalr:")` (new in BB.Redis): a **separate
+  multiplexer** with the Coordination role settings, client name `{process}-signalr` and the channel prefix applied by
+  StackExchange.Redis, so channels read `dev:signalr:Notification.Api.Hubs.NotificationHub:...`. A separate connection
+  because SignalR's `ChannelPrefix` must be set on the multiplexer it owns. `BackplaneResync` watches that multiplexer's
+  subscription connection; after `ConnectionRestored` it waits `Notification:ResyncDelay` (1 s, added setting: lets the
+  re-subscription finish) and sends `resync` to each local connection with `Clients.Client(id)` (a multi-connection
+  send would go through Redis to every pod).
+- **Consumers**: `RealtimeChangesConsumer` (group `Notification:ConsumerGroupId` = `notification-realtime`,
+  `AutoOffsetReset.Latest`: a new group does not replay the hour of retention) stores the offset after the send
+  (`StoreOffset` + auto-commit), so a crash re-sends rather than drops. `Notification:MaxMessageAge` 2 min (debug log
+  when skipped). A send failure (Redis down for a group send) is a Warning and the message is not retried.
+  `RealtimeTopicManifestsConsumer` assigns all partitions from the beginning, applies tombstones as removals, and is
+  ready at EOF of every partition.
+- **Readiness**: `realtime-topics` health check + the permission cache check, both tagged with the AuthZ client's
+  readiness tag and served by `MapPlatformReadiness`. Redis is not part of it.
+- **Web.Bff**: route `notification-hubs` (`/hubs/{**catch-all}`, `anonymous`, request headers copied, the usual
+  `X-Forwarded-*` / `X-Gateway` / `X-Upstream-Service`), cluster `notification` (`http://notification-api:8080/`,
+  Development `http://localhost:5065/`). `backend/README.md` section "Realtime: Notification service" has the run steps
+  and the production ingress note.
+- **Architecture tests**: new `RealtimeRulesTests`: only `Notification.*` (and test) projects reference SignalR (csproj
+  and compiled assemblies); Domain and Application layers see only the `IRealtimeNotifier` port, not the client package.
+  `CachingRulesTests` now checks `Platform.Notification.Client` as a business project (no Redis).
+- **Tests**: `Platform.Notification.Client.Tests` **19** (registry rules and manifest version; the outbox row is
+  committed with the entity, rolled back with it, absent before the save; whole-topic key; user id; undeclared topic and
+  kind throw). `Notification.IntegrationTests` **31**, real Kestrel hosts on 127.0.0.1 with a test signing key and
+  Testcontainers Valkey: catalog and policy; hub ok / forbidden / unknown, unsubscribe, invalid token refused, query token
+  accepted on the hub and ignored on another path, connection closed when the token expires, only WebSockets offered;
+  dispatcher user vs group, too old, invalid; **two hosts on one Redis** (a client on A gets a change dispatched by B; a
+  user connected to both gets it on both; `resync` reaches local connections only; channels start with
+  `dev:signalr:`); readiness 503 until both caches are warm, 200 with Redis unreachable; Redis stopped and started:
+  `resync` arrives and changes flow again. Plus BB.Redis (separate connection settings), Inventory handlers (realtime
+  row queued before the commit, cache invalidated only after it), Sales projection. Whole solution: **578 tests in 31 projects**, all
+  green. Build 0 warnings.
+- **Demo** (Identity, AuthZ, Inventory, Sales, Web.Bff 5016 → Notification A 5065, a second Notification B on 5066,
+  Kafka and Redis in Docker; browser console of the signed-in frontend tab, raw SignalR JSON protocol over a WebSocket to
+  `ws://localhost:5016/hubs/notification?access_token=...`):
+  - Both instances ready; the `notification-realtime` group split the partitions A `[0, 1]`, B `[2]`; manifests of
+    inventory and sales read.
+  - `Subscribe` returned `ok` for `inventory.warehouses` and `sales.warehouses`, `unknown` for `nope.things`.
+  - `PUT /api/inventory/warehouses/{id}` (location edit) → the client got `changed` for `inventory.warehouses` and, after
+    Sales applied the Kafka event, for `sales.warehouses` (kind `Updated`, the warehouse id), within about 1 s of the
+    request. Both messages were on partition 2, consumed by **B**, while the client was connected to **A**: delivered
+    through the Redis backplane. The edit was reverted (two more `changed`).
+- **Deviations / notes**: synchronous `Changed`; separate backplane multiplexer and `ConnectSeparateAsync`; channel
+  prefix with a trailing colon; `ResyncDelay`; `AutoOffsetReset.Latest`; `StoreOffset` + auto-commit. Notification has
+  no OpenAPI / `BB.Web` (no HTTP API besides health) and therefore no "every endpoint needs a permission" check.
+  `AddPlatformRedis` also opens the Cache and Coordination multiplexers, which Notification does not use yet (two idle
+  connections). The Development BFF points at A only; with two instances behind a real ingress any pod may get the
+  connection.
 
 ### Phase C4: Frontend realtime
 

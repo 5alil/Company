@@ -71,12 +71,14 @@ public partial class CachingRulesTests
         Assert.Empty(projectOffenders.Concat(assemblyOffenders));
     }
 
-    /// <summary>BB.Redis itself, BB.Caching, and the platform pieces the plan names; tests may use anything.</summary>
+    /// <summary>
+    /// BB.Redis itself, BB.Caching, and the platform pieces the plan names; tests may use anything. Notification's client
+    /// package (<c>Platform.Notification.Client</c>) is not one of them: business services reference it.
+    /// </summary>
     private static bool MayUseRedis(string name) =>
         name is "BB.Redis" or "BB.Caching" or "Web.Bff"
         || name.StartsWith("Identity.", StringComparison.Ordinal)
         || name.StartsWith("Notification.", StringComparison.Ordinal)
-        || name.StartsWith("Platform.Notification.", StringComparison.Ordinal)
         || name.EndsWith("Tests", StringComparison.Ordinal);
 
     /// <summary>Product projects of the business services and of the platform services that are not allowed Redis.</summary>

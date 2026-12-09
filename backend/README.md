@@ -14,7 +14,7 @@ Per service: `Domain` → `BB.Domain` only; `Contracts` → nothing; `Applicatio
 `Infrastructure` → `Application` + `BB.Infrastructure` + `BB.Messaging`; `Api` (host) → `Application` + `Infrastructure` + `BB.Web/Security/Observability`.
 Cross-service references are allowed **only** to another service's `*.Contracts` or a `Platform.*.Client` package.
 
-Solution filters: `Sales.slnf`, `Inventory.slnf`, `Payments.slnf`, `Identity.slnf`, `Authorization.slnf`, `Audit.slnf`.
+Solution filters: `Sales.slnf`, `Inventory.slnf`, `Payments.slnf`, `Identity.slnf`, `Authorization.slnf`, `Audit.slnf`, `Notification.slnf`.
 
 ```
 dotnet build Company.sln
@@ -295,6 +295,63 @@ source, plus a backplane on `Redis:Coordination` that drops the other pods' memo
 - See it: with EF command logging on (Development), a cached read logs no SQL; RedisInsight shows the `dev:cache:*`
   keys; `docker stop company-redis` and the lists still answer.
 - `Tests/BB.Caching.Tests` start a throw-away Valkey with Testcontainers: **Docker must be running** for `dotnet test`.
+
+### Realtime: Notification service (SignalR)
+
+`Platform/Notification`, built as [docs/CACHING-REALTIME-PLAN.md §6](../docs/CACHING-REALTIME-PLAN.md) (phase C3). A
+service tells the browser "this changed, refetch it"; the browser never gets data from the hub, only which entity changed.
+
+```
+Inventory.Api ── one transaction ──► INVENTORY.WAREHOUSES + OUTBOX row (RealtimeChange)
+                                            │ OutboxPublisher
+                                            ▼
+                  Kafka topic notification.realtime.v1  (3 partitions, 1 h retention, key = topic[/entity id])
+                                            │ consumer group notification-realtime (each pod gets some partitions)
+                                            ▼
+Notification.Api (any pod) ── Clients.Group(topic) / Clients.User(id) ──► Redis backplane (dev:signalr:*)
+                                            ▼
+                  every pod sends `changed` to its own subscribed WebSocket connections
+```
+
+| Piece | Where |
+|---|---|
+| Port used by command handlers and projections | `BB.Application/Realtime/IRealtimeNotifier.cs` (`Changed(topic, entityType, entityId, kind, userId?)`), `RealtimeKind` |
+| Client package (outbox writer, topic manifest publisher) | `Platform/Notification/src/Platform.Notification.Client`: `AddPlatformRealtime(configuration, "inventory", topics => topics.Topic("inventory.warehouses", <permissions>))` |
+| A service's topics and the permissions that may subscribe (any one is enough) | `<Service>.Api/Permissions/<Service>RealtimeTopics.cs` |
+| Wire contract (topics, events, hub method names, results) | `Platform/Notification/src/Notification.Contracts` |
+| Hub, consumers, topic catalog, backplane | `Platform/Notification/src/Notification.Api` (`Hubs/`, `Messaging/Consumers/`, `Topics/`, `Backplane/`) |
+| Gateway route `/hubs/{**catch-all}` (anonymous at the gateway, WebSockets) | `BFF/Web.Bff/appsettings*.json` → `ReverseProxy` (cluster `notification`) |
+
+- Hub `/hubs/notification`, WebSockets only. The client sends the access token as `?access_token=` (browsers cannot set a
+  header on a WebSocket); it is read only on `/hubs/*` and only when there is no `Authorization` header. The connection
+  closes when the token expires; the client reconnects with a fresh token.
+- `Subscribe(topic)` / `Unsubscribe(topic)` return `{ status: "ok" | "forbidden" | "unknown" }`: unknown = no service
+  declared the topic; forbidden = the user holds none of the topic's permissions (from `PermissionCache`). Server
+  events: `changed { topic, entityType, entityId, kind, occurredAt }` and `resync` (refetch everything: sent to the
+  pod's own connections when its Redis backplane comes back, since messages may have been lost meanwhile).
+- Topics now: `inventory.warehouses` (Inventory, on create / update / delete / republish) and `sales.warehouses` (Sales,
+  from its warehouse projection). Changes older than `Notification:MaxMessageAge` (2 min) are dropped.
+- Readiness (`/health/ready`): permission cache warm and topic manifests (`notification.realtime-topics.v1`, compacted)
+  read to the end. Redis is not part of readiness: without Redis a pod still serves its own connections.
+
+Run it (Kafka, Redis, Identity, Authorization and the gateway running as above):
+
+```
+docker compose -f docker-compose.kafka.yml up kafka-init                         # creates the notification.* topics
+dotnet run --project Platform/Notification/src/Notification.Api --launch-profile http                          # :5065
+dotnet run --project Platform/Notification/src/Notification.Api --launch-profile http -- --urls http://localhost:5066   # optional second pod
+```
+
+- Try it from a signed-in browser tab (console): get a token with `fetch('/bff/auth/refresh', {method: 'POST'})`,
+  open `ws://localhost:5016/hubs/notification?access_token=<token>`, send `{"protocol":"json","version":1}` + `\x1e`,
+  invoke `Subscribe` with `"inventory.warehouses"`, then edit a warehouse: a `changed` message arrives within about a second,
+  also when the other pod consumed the Kafka message (the gateway in Development points at :5065 only).
+- **Production ingress**: route `/hubs` straight to the Notification service (not through Web.Bff), with WebSocket
+  upgrade enabled and a read / idle timeout of **at least 60 s** (the hub pings every 15 s, the client gives up after
+  30 s). Do not log query strings on that route: they carry the access token. No sticky sessions are needed (WebSockets
+  only, no negotiate round trip to keep on one pod).
+- Tests: `Platform/Notification/tests` (`Notification.IntegrationTests` run two hosts on one throw-away Valkey with
+  Testcontainers: **Docker must be running**).
 
 ## Technical logs: Elasticsearch + Kibana
 

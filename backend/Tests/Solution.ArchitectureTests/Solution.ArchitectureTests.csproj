@@ -33,6 +33,9 @@
     <ProjectReference Include="..\..\Services\Inventory\src\Inventory.Application\Inventory.Application.csproj" />
     <ProjectReference Include="..\..\Services\Inventory\src\Inventory.Infrastructure\Inventory.Infrastructure.csproj" />
     <ProjectReference Include="..\..\Services\Inventory\src\Inventory.Api\Inventory.Api.csproj" />
+    <ProjectReference Include="..\..\Platform\Notification\src\Notification.Api\Notification.Api.csproj" />
+    <ProjectReference Include="..\..\Platform\Notification\src\Notification.Contracts\Notification.Contracts.csproj" />
+    <ProjectReference Include="..\..\Platform\Notification\src\Platform.Notification.Client\Platform.Notification.Client.csproj" />
     <ProjectReference Include="..\..\Services\Inventory\src\Inventory.Contracts\Inventory.Contracts.csproj" />
     <ProjectReference Include="..\..\Services\Payments\src\Payments.Domain\Payments.Domain.csproj" />
     <ProjectReference Include="..\..\Services\Payments\src\Payments.Application\Payments.Application.csproj" />

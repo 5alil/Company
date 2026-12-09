@@ -158,6 +158,19 @@ public sealed class RedisDownTests : IAsyncLifetime
         Assert.Equal("custom", RedisConnections.Configure(RedisRole.Cache, "localhost:6379,name=custom").ClientName);
     }
 
+    [Fact]
+    public void A_separate_connection_has_the_role_settings_its_own_client_name_and_a_channel_prefix()
+    {
+        var configuration = RedisConnections.ConfigureSeparate(RedisRole.Coordination, "localhost:6379,abortConnect=true", "signalr", "dev:signalr:");
+
+        Assert.False(configuration.AbortOnConnectFail);
+        Assert.Same(StackExchange.Redis.BacklogPolicy.Default, configuration.BacklogPolicy);
+        Assert.EndsWith("-signalr", configuration.ClientName, StringComparison.Ordinal);
+        Assert.Equal("dev:signalr:", configuration.ChannelPrefix.ToString());
+        Assert.Equal("custom", RedisConnections.ConfigureSeparate(RedisRole.Coordination, "localhost:6379,name=custom", "signalr", "dev:signalr:").ClientName);
+        Assert.Throws<ArgumentException>(() => RedisConnections.ConfigureSeparate(RedisRole.Coordination, "localhost:6379", "signalr", " "));
+    }
+
     private static async Task WaitForAsync(Func<bool> condition)
     {
         var deadline = DateTime.UtcNow.AddSeconds(15);

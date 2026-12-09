@@ -4,6 +4,7 @@ using BB.Security;
 using BB.Web;
 using Platform.Authorization.Client;
 using Platform.Authorization.Client.Enforcement;
+using Platform.Notification.Client;
 using Sales.Api.Permissions;
 using Sales.Api.Endpoints.Customers;
 using Sales.Api.Endpoints.Warehouses;
@@ -26,6 +27,8 @@ builder.Services.AddSalesInfrastructure(builder.Configuration);
 builder.Services.AddPlatformAuthentication(builder.Configuration);
 // Every endpoint also needs a permission: declared here (manifest to Authorization), checked from the Kafka snapshot cache.
 builder.Services.AddPlatformAuthorization(builder.Configuration, SalesPermissions.Declare);
+// Thin "changed" messages through the outbox to Notification; topics and their permissions published at startup.
+builder.Services.AddPlatformRealtime(builder.Configuration, SalesRealtimeTopics.Service, SalesRealtimeTopics.Declare);
 
 var app = builder.Build();
 

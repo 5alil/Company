@@ -1,5 +1,6 @@
 using BB.Application.Caching;
 using BB.Application.Messaging;
+using BB.Application.Realtime;
 using Inventory.Application.Abstractions;
 using Inventory.Application.Features.Warehouses;
 using Inventory.Application.Features.Warehouses.Commands.CreateWarehouse;
@@ -13,6 +14,8 @@ namespace Inventory.Application.Tests;
 /// <summary>
 /// docs/CACHING-REALTIME-PLAN.md §5 rule 2: every warehouse command invalidates <c>inventory:warehouses</c> after its
 /// commit, never before, and not at all when nothing was committed (validation failure, not found, failed save).
+/// §6: it also queues an <c>inventory.warehouses</c> realtime change <b>before</b> the commit (it goes into the outbox of
+/// the same unit of work), and none for a rejected command.
 /// </summary>
 public sealed class WarehouseCacheInvalidationTests
 {
@@ -22,11 +25,13 @@ public sealed class WarehouseCacheInvalidationTests
     private readonly FakeInvalidator _cache;
     private readonly FakeClock _clock = new();
     private readonly FakeOutbox _outbox = new();
+    private readonly FakeRealtime _realtime;
 
     public WarehouseCacheInvalidationTests()
     {
         _unitOfWork = new FakeUnitOfWork(_steps);
         _cache = new FakeInvalidator(_steps);
+        _realtime = new FakeRealtime(_steps);
     }
 
     [Fact]
@@ -35,7 +40,7 @@ public sealed class WarehouseCacheInvalidationTests
         var result = await Create().Handle(new CreateWarehouseCommand("WH-RUH-01", "Riyadh", "Riyadh"), CancellationToken.None);
 
         Assert.True(result.IsSuccess);
-        Assert.Equal(["commit", $"invalidate {WarehouseCache.Tag}"], _steps);
+        Assert.Equal([$"realtime inventory.warehouses Warehouse {result.Value.Id} Created", "commit", $"invalidate {WarehouseCache.Tag}"], _steps);
     }
 
     [Fact]
@@ -46,7 +51,7 @@ public sealed class WarehouseCacheInvalidationTests
         var result = await Update().Handle(new UpdateWarehouseCommand(id, "WH-RUH-01", "Riyadh North", "Riyadh"), CancellationToken.None);
 
         Assert.True(result.IsSuccess);
-        Assert.Equal(["commit", $"invalidate {WarehouseCache.Tag}"], _steps);
+        Assert.Equal([$"realtime inventory.warehouses Warehouse {id} Updated", "commit", $"invalidate {WarehouseCache.Tag}"], _steps);
     }
 
     [Fact]
@@ -57,7 +62,7 @@ public sealed class WarehouseCacheInvalidationTests
         var result = await Delete().Handle(new DeleteWarehouseCommand(id), CancellationToken.None);
 
         Assert.True(result.IsSuccess);
-        Assert.Equal(["commit", $"invalidate {WarehouseCache.Tag}"], _steps);
+        Assert.Equal([$"realtime inventory.warehouses Warehouse {id} Deleted", "commit", $"invalidate {WarehouseCache.Tag}"], _steps);
     }
 
     [Fact]
@@ -65,10 +70,13 @@ public sealed class WarehouseCacheInvalidationTests
     {
         _warehouses.Seed("WH-RUH-01");
 
-        await new RepublishWarehousesCommandHandler(_warehouses, _outbox, _unitOfWork, _clock, _cache)
+        _warehouses.Seed("WH-JED-01");
+
+        await new RepublishWarehousesCommandHandler(_warehouses, _outbox, _unitOfWork, _clock, _cache, _realtime)
             .Handle(new RepublishWarehousesCommand(), CancellationToken.None);
 
-        Assert.Equal(["commit", $"invalidate {WarehouseCache.Tag}"], _steps);
+        // One message for the whole topic, not one per warehouse.
+        Assert.Equal(["realtime inventory.warehouses Warehouse (all) Changed", "commit", $"invalidate {WarehouseCache.Tag}"], _steps);
     }
 
     [Fact]
@@ -79,7 +87,8 @@ public sealed class WarehouseCacheInvalidationTests
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             Create().Handle(new CreateWarehouseCommand("WH-RUH-01", "Riyadh", "Riyadh"), CancellationToken.None));
 
-        Assert.Equal(["commit failed"], _steps);
+        // The realtime row was in the failed unit of work: it is rolled back with the change.
+        Assert.Equal(["commit failed"], _steps.Where(step => !step.StartsWith("realtime", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -96,11 +105,11 @@ public sealed class WarehouseCacheInvalidationTests
         Assert.Empty(_steps);
     }
 
-    private CreateWarehouseCommandHandler Create() => new(_warehouses, _outbox, _unitOfWork, _clock, _cache);
+    private CreateWarehouseCommandHandler Create() => new(_warehouses, _outbox, _unitOfWork, _clock, _cache, _realtime);
 
-    private UpdateWarehouseCommandHandler Update() => new(_warehouses, _outbox, _unitOfWork, _clock, _cache);
+    private UpdateWarehouseCommandHandler Update() => new(_warehouses, _outbox, _unitOfWork, _clock, _cache, _realtime);
 
-    private DeleteWarehouseCommandHandler Delete() => new(_warehouses, _outbox, _unitOfWork, _clock, _cache);
+    private DeleteWarehouseCommandHandler Delete() => new(_warehouses, _outbox, _unitOfWork, _clock, _cache, _realtime);
 
     private sealed class FakeWarehouses : IWarehouseRepository
     {
@@ -151,6 +160,12 @@ public sealed class WarehouseCacheInvalidationTests
             steps.AddRange(tags.Select(tag => $"invalidate {tag}"));
             return Task.CompletedTask;
         }
+    }
+
+    private sealed class FakeRealtime(List<string> steps) : IRealtimeNotifier
+    {
+        public void Changed(string topic, string entityType, string? entityId, string kind, Guid? userId = null) =>
+            steps.Add($"realtime {topic} {entityType} {entityId ?? "(all)"} {kind}");
     }
 
     private sealed class FakeClock : IClock

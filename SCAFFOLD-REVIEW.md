@@ -60,6 +60,19 @@ Company.sln
 │   ├── 📁 MasterData/
 │   │   └── README.md
 │   ├── 📁 Notification/
+│   │   ├── 📁 deploy/
+│   │   │   ├── 📁 helm/
+│   │   │   │   └── .gitkeep
+│   │   │   └── Dockerfile
+│   │   ├── 📁 docs/
+│   │   │   └── .gitkeep
+│   │   ├── 📁 src/
+│   │   │   ├── Notification.Api
+│   │   │   ├── Notification.Contracts
+│   │   │   └── Platform.Notification.Client
+│   │   ├── 📁 tests/
+│   │   │   ├── Notification.IntegrationTests
+│   │   │   └── Platform.Notification.Client.Tests
 │   │   └── README.md
 │   ├── 📁 Scheduler/
 │   │   └── README.md
@@ -163,6 +176,9 @@ backend/
 │   ├── BB.Application/
 │   │   ├── Caching/
 │   │   │   └── ICacheInvalidator.cs
+│   │   ├── Realtime/
+│   │   │   ├── IRealtimeNotifier.cs
+│   │   │   └── RealtimeKind.cs
 │   │   ├── Security/
 │   │   │   └── ICurrentUser.cs
 │   │   └── BB.Application.csproj
@@ -413,6 +429,75 @@ backend/
 │   ├── MasterData/
 │   │   └── README.md
 │   ├── Notification/
+│   │   ├── deploy/
+│   │   │   ├── helm/
+│   │   │   │   └── .gitkeep
+│   │   │   └── Dockerfile
+│   │   ├── docs/
+│   │   │   └── .gitkeep
+│   │   ├── src/
+│   │   │   ├── Notification.Api/
+│   │   │   │   ├── Backplane/
+│   │   │   │   │   ├── BackplaneResync.cs
+│   │   │   │   │   └── SignalRBackplaneOptionsSetup.cs
+│   │   │   │   ├── Hubs/
+│   │   │   │   │   ├── HubAccessTokenFromQuery.cs
+│   │   │   │   │   ├── LocalConnectionRegistry.cs
+│   │   │   │   │   ├── NotificationHub.cs
+│   │   │   │   │   ├── SubjectUserIdProvider.cs
+│   │   │   │   │   └── TopicSubscriptionPolicy.cs
+│   │   │   │   ├── Messaging/
+│   │   │   │   │   ├── Consumers/
+│   │   │   │   │   │   ├── RealtimeChangesConsumer.cs
+│   │   │   │   │   │   └── RealtimeTopicManifestsConsumer.cs
+│   │   │   │   │   └── RealtimeDispatcher.cs
+│   │   │   │   ├── Properties/
+│   │   │   │   │   └── launchSettings.json
+│   │   │   │   ├── Topics/
+│   │   │   │   │   ├── RealtimeTopicCatalog.cs
+│   │   │   │   │   └── RealtimeTopicCatalogHealthCheck.cs
+│   │   │   │   ├── appsettings.Development.json
+│   │   │   │   ├── appsettings.json
+│   │   │   │   ├── Notification.Api.csproj
+│   │   │   │   ├── NotificationOptions.cs
+│   │   │   │   ├── NotificationServiceExtensions.cs
+│   │   │   │   └── Program.cs
+│   │   │   ├── Notification.Contracts/
+│   │   │   │   ├── Events/
+│   │   │   │   │   ├── RealtimeChange.cs
+│   │   │   │   │   └── RealtimeTopicManifest.cs
+│   │   │   │   ├── Hub/
+│   │   │   │   │   └── NotificationHubContract.cs
+│   │   │   │   ├── Notification.Contracts.csproj
+│   │   │   │   ├── RealtimeTopicName.cs
+│   │   │   │   └── RealtimeTopics.cs
+│   │   │   └── Platform.Notification.Client/
+│   │   │       ├── Manifest/
+│   │   │       │   └── RealtimeTopicManifestPublisher.cs
+│   │   │       ├── Outbox/
+│   │   │       │   └── RealtimeOutboxNotifier.cs
+│   │   │       ├── Topics/
+│   │   │       │   └── RealtimeTopicsRegistry.cs
+│   │   │       ├── DependencyInjection.cs
+│   │   │       └── Platform.Notification.Client.csproj
+│   │   ├── tests/
+│   │   │   ├── Notification.IntegrationTests/
+│   │   │   │   ├── Support/
+│   │   │   │   │   ├── HubClient.cs
+│   │   │   │   │   ├── NotificationHost.cs
+│   │   │   │   │   ├── RedisContainerFixture.cs
+│   │   │   │   │   └── TestTokens.cs
+│   │   │   │   ├── BackplaneRestoredTests.cs
+│   │   │   │   ├── DispatcherTests.cs
+│   │   │   │   ├── HubTests.cs
+│   │   │   │   ├── Notification.IntegrationTests.csproj
+│   │   │   │   ├── ReadinessTests.cs
+│   │   │   │   ├── TopicCatalogAndPolicyTests.cs
+│   │   │   │   └── TwoHostsTests.cs
+│   │   │   └── Platform.Notification.Client.Tests/
+│   │   │       ├── Platform.Notification.Client.Tests.csproj
+│   │   │       ├── RealtimeOutboxNotifierTests.cs
+│   │   │       └── RealtimeTopicsRegistryTests.cs
 │   │   └── README.md
 │   ├── Scheduler/
 │   │   └── README.md
@@ -672,6 +757,7 @@ backend/
 ├── Directory.Packages.props
 ├── global.json
 ├── Inventory.slnf
+├── Notification.slnf
 ├── Payments.slnf
 ├── README.md
 └── Sales.slnf
@@ -694,7 +780,7 @@ backend/
 | Sales.Application | classlib | Sales.Domain, Sales.Contracts, BB.Application |
 | Sales.Contracts | classlib | — |
 | Sales.Infrastructure | classlib | Sales.Application, BB.Caching, BB.Infrastructure, BB.Messaging, Platform.Audit.Client |
-| Sales.Api | web | Sales.Application, Sales.Infrastructure, BB.Web, BB.Security, BB.Observability, Platform.Authorization.Client |
+| Sales.Api | web | Sales.Application, Sales.Infrastructure, BB.Web, BB.Security, BB.Observability, Platform.Authorization.Client, Platform.Notification.Client |
 | Sales.Domain.Tests | xunit | Sales.Domain |
 | Sales.Application.Tests | xunit | Sales.Application |
 | Sales.IntegrationTests | xunit | Sales.Api |
@@ -703,7 +789,7 @@ backend/
 | Inventory.Application | classlib | Inventory.Domain, Inventory.Contracts, BB.Application |
 | Inventory.Contracts | classlib | — |
 | Inventory.Infrastructure | classlib | Inventory.Application, BB.Caching, BB.Infrastructure, BB.Messaging, Platform.Audit.Client |
-| Inventory.Api | web | Inventory.Application, Inventory.Infrastructure, BB.Web, BB.Security, BB.Observability, Platform.Authorization.Client |
+| Inventory.Api | web | Inventory.Application, Inventory.Infrastructure, BB.Web, BB.Security, BB.Observability, Platform.Authorization.Client, Platform.Notification.Client |
 | Inventory.Domain.Tests | xunit | Inventory.Domain |
 | Inventory.Application.Tests | xunit | Inventory.Application |
 | Inventory.IntegrationTests | xunit | Inventory.Api |
@@ -732,14 +818,25 @@ backend/
 | Audit.Application.Tests | xunit | Audit.Application |
 | Audit.IntegrationTests | xunit | Audit.Api |
 | Platform.Audit.Client.Tests | xunit | Platform.Audit.Client |
+| Notification.Api | web | Notification.Contracts, Platform.Authorization.Client, BB.Security, BB.Observability, BB.Redis, pkg: Microsoft.AspNetCore.SignalR.StackExchangeRedis |
+| Notification.IntegrationTests | xunit | Notification.Api, pkg: Microsoft.AspNetCore.SignalR.Client, Testcontainers.Redis (Docker) |
+| Platform.Notification.Client.Tests | xunit | Platform.Notification.Client |
 | Web.Bff | web | BB.Security, BB.Observability, pkg: Yarp.ReverseProxy |
 | BB.Caching.Tests | xunit | BB.Caching, pkg: Testcontainers.Redis (Docker) |
-| Solution.ArchitectureTests | xunit | BB.Domain, BB.Application, BB.Infrastructure, BB.Messaging, BB.Security, BB.Observability, BB.Web, Sales.Domain, Sales.Application, Sales.Infrastructure, Sales.Api, Sales.Contracts, Inventory.Domain, Inventory.Application, Inventory.Infrastructure, Inventory.Api, Inventory.Contracts, Payments.Domain, Payments.Application, Payments.Infrastructure, Payments.Api, Payments.Contracts, AuthZ.Domain, AuthZ.Application, AuthZ.Infrastructure, AuthZ.Api, AuthZ.Contracts, Audit.Domain, Audit.Application, Audit.Infrastructure, Audit.Api, Audit.Contracts, Platform.Authorization.Client, Platform.Audit.Client, Web.Bff |
+| Solution.ArchitectureTests | xunit | BB.Domain, BB.Application, BB.Infrastructure, BB.Messaging, BB.Security, BB.Observability, BB.Web, Sales.Domain, Sales.Application, Sales.Infrastructure, Sales.Api, Sales.Contracts, Inventory.Domain, Inventory.Application, Inventory.Infrastructure, Inventory.Api, Inventory.Contracts, Payments.Domain, Payments.Application, Payments.Infrastructure, Payments.Api, Payments.Contracts, AuthZ.Domain, AuthZ.Application, AuthZ.Infrastructure, AuthZ.Api, AuthZ.Contracts, Audit.Domain, Audit.Application, Audit.Infrastructure, Audit.Api, Audit.Contracts, Platform.Authorization.Client, Platform.Audit.Client, Notification.Api, Notification.Contracts, Platform.Notification.Client, Web.Bff |
 | AuthZ.Contracts | classlib | — |
 | Platform.Authorization.Client | classlib | AuthZ.Contracts, BB.Messaging, BB.Security |
 | Audit.Contracts | classlib | — |
 | Platform.Audit.Client | classlib | Audit.Contracts, BB.Infrastructure |
+| Notification.Contracts | classlib | — |
+| Platform.Notification.Client | classlib | Notification.Contracts, BB.Messaging |
 
 Cached reads (docs/CACHING-REALTIME-PLAN.md §5): a cache decorator of a read store lives in
 `<Service>.Infrastructure/Caching/` (e.g. `CachedWarehouseReadStore`), with the Oracle read store registered as its keyed
 "source". The tag a command handler invalidates sits next to the feature in Application (`Features/<Feature>/<Entity>Cache.cs`).
+
+Realtime (docs/CACHING-REALTIME-PLAN.md §6): a service declares its realtime topics and the permissions that may
+subscribe in `<Service>.Api/Permissions/<Service>RealtimeTopics.cs` and calls `AddPlatformRealtime` in `Program.cs`. The
+topic name and entity type sit next to the feature in Application (`Features/<Feature>/<Entity>Realtime.cs`); handlers
+call the `IRealtimeNotifier` port (BB.Application) before `SaveChanges`, so the change rides the service's outbox. Only
+Notification projects may reference SignalR (Solution.ArchitectureTests).
