@@ -284,6 +284,9 @@ every Web.Bff pod and every Identity pod can serve any request, no sticky sessio
   (on disk, per machine user). The shared ring in Redis does not have those keys, so after updating, everyone signs in
   once more (in development: open the app, you land on the sign-in page). Wiping the dev Redis volume
   (`down -v`) has the same effect, every time: the key ring is gone.
+- **First key of an empty ring**: when pods start together on an empty ring (new environment, deleted ring), one pod
+  claims `{env}:dp:{ring}:first-key` and creates the key, the others wait for it (C6: without this each pod made its own
+  key and, a few minutes later, refused the others' cookies).
 - **At-rest encryption outside Development** (`DataProtection` section): `CertificatePath` (a PFX with an RSA key, in
   Kubernetes a mounted secret) and `CertificatePassword`; without them Web.Bff and Identity **do not start** outside
   Development. After rotating the certificate, list the old one in `DataProtection:PreviousCertificates`
@@ -390,10 +393,71 @@ dotnet run --project Platform/Notification/src/Notification.Api --launch-profile
   the dead one (least requests) until it comes back; a Kubernetes Service drops the stopped pod's endpoint instead.
 - **Production ingress**: route `/hubs` straight to the Notification service (not through Web.Bff), with WebSocket
   upgrade enabled and a read / idle timeout of **at least 60 s** (the hub pings every 15 s, the client gives up after
-  30 s). Do not log query strings on that route: they carry the access token. No sticky sessions are needed (WebSockets
-  only, no negotiate round trip to keep on one pod).
+  30 s). Do not log query strings on that route: they carry the access token. That includes nginx's **error** log, which
+  always writes the whole request line (see `multipod/nginx.conf`). No sticky sessions are needed (WebSockets only, no
+  negotiate round trip to keep on one pod). Web.Bff must trust the ingress for `X-Forwarded-*` (next section).
 - Tests: `Platform/Notification/tests` (`Notification.IntegrationTests` run two hosts on one throw-away Valkey with
   Testcontainers: **Docker must be running**).
+
+### Many pods locally: `docker-compose.multipod.yml` (phase C6)
+
+Several pods of every scaled service on one machine, behind an nginx that plays the production ingress
+([docs/CACHING-REALTIME-PLAN.md](../docs/CACHING-REALTIME-PLAN.md), phase C6, results in its "As built (phase C6)").
+
+```
+browser ──► http://localhost:5180  nginx (multipod/nginx.conf)
+              ├─ /hubs/*                 ──► notification-api ×3   (WebSockets, read timeout 120 s)
+              ├─ /api, /bff, /identity   ──► web-bff ×3 ──YARP──► inventory-api ×3, sales-api ×2, identity-api, authz-api
+              └─ everything else         ──► frontend/dist (the SPA)
+```
+
+| Piece | Value |
+|---|---|
+| Images | each service's `deploy/Dockerfile` (Web.Bff: `BFF/deploy/Dockerfile`), build context `backend/` (`.dockerignore` keeps `bin/`, `obj/` out) |
+| Environment | **Production** (as in Kubernetes): Data Protection certificate, Redis password, Identity signing / encryption certificates. `certs-init` creates one self-signed **test** PFX in the volume `company-multipod-certs` |
+| Redis prefix | `mp` (`Redis:Environment`): keys and channels never mix with the development processes (`dev`) |
+| Shared with development | Oracle (`host.docker.internal:1521`), Kafka topics and consumer groups, the `web-bff` client in Identity (both redirect URIs are registered) |
+| Ingress rules | round robin, no sticky sessions; upstreams re-resolved through Docker DNS every 2 s (`resolve`, a stopped pod leaves like an endpoint); `max_fails=1 fail_timeout=2s` (passive); a failed connect is retried on another pod (POSTs that were sent are never retried); access log path only (`$uri`), hub errors not logged (token in the query string) |
+| Forwarded headers | `ForwardedHeaders:KnownNetworks=172.16.0.0/12` in every container (the Docker bridge range; in Kubernetes: the pod CIDR) |
+
+**Forwarded headers (`ForwardedHeaders` section).** Web.Bff applies `X-Forwarded-For` / `-Proto` / `-Host`, and the
+services behind it (BB.Web) `X-Forwarded-For` / `-Proto` / `-Host` / `-Prefix`, **only** from loopback and the listed
+`KnownNetworks` (CIDR) / `KnownProxies` (addresses); `ForwardLimit` (default 1) = how many hops of `X-Forwarded-For`
+to apply (only the entry our ingress appended). Without it, behind an ingress every user shares one per-IP sign-in
+bucket (all requests come from the ingress pod) and Identity sends the browser back to its own container address after
+signing in. Production: set `ForwardedHeaders__KnownNetworks__0` to the pod CIDR on Web.Bff and every service.
+
+Start (Oracle, `docker-compose.kafka.yml` and `docker-compose.redis.yml` running; **stop the `dotnet run` processes of
+the services, Notification and Web.Bff first**: they share the Kafka consumer groups and the outboxes):
+
+```
+cd ../frontend && npm run build && cd ../backend          # nginx serves frontend/dist
+docker compose -f docker-compose.multipod.yml up -d --build
+sh multipod/status.sh                                     # every pod: running, IP, ready / NOT-READY
+```
+
+Open http://localhost:5180 and sign in (a new origin, so a new sign-in). Logs: `docker logs -f company-multipod-web-bff-2`;
+`docker logs company-multipod-nginx-1` shows which pod (`upstream=`) answered each request. Stop: `docker compose -f
+docker-compose.multipod.yml down` (`down -v` also deletes the test certificate: then delete `mp:dp:*` in Redis too, the
+rings were encrypted with it).
+
+Checks (how C6 ran them; the browser console snippets need a signed-in tab on :5180):
+
+| Check | How |
+|---|---|
+| Sign-in and refresh across pods | sign in, then in the console `await Promise.all([1,2,3,4].map(() => fetch('/bff/auth/refresh', {method: 'POST'}).then(r => r.status)))`: four 200s on different pods (nginx log), **one** `POST /connect/token` in `docker logs company-multipod-identity-api-1` |
+| Two tabs refreshing at once | two tabs; in one `localStorage.removeItem('company.session')`, then reload both at the same moment (C6 used a `BroadcastChannel` message that makes the other tab reload): both stay signed in, one Identity call |
+| Cache coherence | read a warehouse by id ~10 times (spreads over the Inventory pods), `PUT` a change, read it again ~10 times: every read returns the new value (`docker logs` of each Inventory pod shows its share of the reads) |
+| Realtime on different pods | three tabs (customers form open, two warehouse lists); `docker exec company-multipod-nginx-1 netstat -tn` shows one WebSocket per Notification pod; create a warehouse: all three tabs show it without a reload |
+| Stop one pod of each kind | keep the app busy, `docker stop company-multipod-{inventory-api,sales-api,notification-api,web-bff}-1`, then `docker start` them |
+| Redis restart | `docker stop company-redis`, wait, `docker start company-redis`: reads keep working, refresh answers 503 meanwhile, every pod logs one failed / restored per role, Notification logs `sent resync to N local connections`, tabs refetch; `mp:dp:*` survive (AOF) |
+| Rolling restart | `sh multipod/rolling-restart.sh web-bff notification-api inventory-api sales-api` (one pod at a time, waits for ready) |
+| Empty key ring, pods starting together | stop the three `web-bff` pods, `DEL mp:dp:web-bff`, start the three at once (everyone signs in again); `sh multipod/keyring-probe.sh` makes each pod write a sign-in cookie and asks every pod to read it |
+| Kill a BFF pod during a refresh | `docker pause company-multipod-identity-api-1`, send two refreshes (nginx gives them to consecutive pods), `docker kill` the first one's pod, `docker unpause`: the other waits for the lock (25 s) and answers 401 |
+
+Known differences from Kubernetes: Docker DNS lists a container as soon as it starts, **before** it is ready, so Web.Bff
+(YARP → service name) can reach a pod whose permission cache is still loading (it answers 403 for a moment); a
+Kubernetes Service lists only ready pods. No `preStop` delay either: a stopping pod leaves DNS when it stops.
 
 ## Technical logs: Elasticsearch + Kibana
 

@@ -1,0 +1,167 @@
+# Many pods on one machine: docs/CACHING-REALTIME-PLAN.md phase C6, runbook in backend/README.md
+# ("Many pods locally: docker-compose.multipod.yml").
+#
+#   (cd ../frontend && npm run build)                      # nginx serves frontend/dist
+#   docker compose -f docker-compose.multipod.yml up -d --build
+#   open http://localhost:5180
+#
+# Several replicas of Inventory, Sales, Notification and Web.Bff, built from their Dockerfiles, behind one nginx that
+# plays the production ingress (multipod/nginx.conf): /hubs straight to Notification, everything else to Web.Bff,
+# the SPA from frontend/dist. Identity and Authorization run once. The containers run as **Production** (the settings
+# C5 requires outside Development: a Data Protection certificate, a Redis password; Identity also needs its signing and
+# encryption certificates): certs-init creates one self-signed test certificate in the volume company-multipod-certs
+# and every container reads it from /certs. Test values only; never a real certificate or password here.
+#
+# Needs, already running: Oracle (company-oracle, published on the host's 1521), Kafka (docker-compose.kafka.yml) and
+# Redis (docker-compose.redis.yml). The containers join their compose networks. Redis keys and channels use the
+# prefix "mp" (Redis:Environment), so they never mix with the development processes ("dev"). The Oracle schemas and the
+# Kafka topics and consumer groups ARE shared with the development processes: stop those first (`dotnet run` of the
+# services, Web.Bff and Notification), or both sets consume the same partitions and publish the same outboxes.
+name: company-multipod
+
+x-dotnet-env: &dotnet-env
+  ASPNETCORE_ENVIRONMENT: Production
+  Observability__Console__Format: Text
+  Observability__Elasticsearch__Enabled: "false"
+  Kafka__BootstrapServers: kafka:19092
+  Redis__Environment: mp
+  Redis__Cache__ConnectionString: redis:6379,password=${REDIS_PASSWORD:-RedisDev123}
+  Redis__Coordination__ConnectionString: redis:6379,password=${REDIS_PASSWORD:-RedisDev123}
+  Authentication__Authority: http://identity-api:8080/
+  Authentication__RequireHttpsMetadata: "false"
+  # The container networks play the pod network: nginx (the ingress) and Web.Bff (for the services) are trusted to set
+  # X-Forwarded-*. Docker gives its bridge networks addresses from 172.16.0.0/12; in Kubernetes this is the pod CIDR.
+  ForwardedHeaders__KnownNetworks__0: 172.16.0.0/12
+  DataProtection__CertificatePath: /certs/multipod-test.pfx
+  DataProtection__CertificatePassword: MultipodTest123
+
+x-dotnet-service: &dotnet-service
+  restart: unless-stopped
+  depends_on:
+    certs-init:
+      condition: service_completed_successfully
+  volumes:
+    - certs:/certs:ro
+  networks: [multipod, kafka, redis]
+
+services:
+  # One-shot: a self-signed RSA test certificate (Data Protection at rest, Identity signing and encryption), created
+  # once and kept in the volume, so key rings and tokens stay readable across `up`/`down`.
+  certs-init:
+    image: mcr.microsoft.com/dotnet/sdk:10.0
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        if [ ! -f /certs/multipod-test.pfx ]; then
+          dotnet dev-certs https --export-path /certs/multipod-test.pfx --password MultipodTest123 > /dev/null
+          echo "created /certs/multipod-test.pfx"
+        fi
+        chmod 644 /certs/multipod-test.pfx
+    volumes:
+      - certs:/certs
+    restart: "no"
+
+  identity-api:
+    <<: *dotnet-service
+    build:
+      context: .
+      dockerfile: Platform/Identity/deploy/Dockerfile
+    environment:
+      <<: *dotnet-env
+      ConnectionStrings__IdentityDb: User Id=IDENTITY;Password=IdentityDev123;Data Source=host.docker.internal:1521/FREEPDB1
+      # The issuer every container reaches; the browser never calls it directly (sign-in goes through Web.Bff).
+      Identity__Issuer: http://identity-api:8080/
+      Identity__LoginPageUrl: http://localhost:5180/login
+      Identity__RequireHttps: "false"
+      Identity__WebBffClient__ClientSecret: web-bff-dev-secret
+      # Both origins, so the development setup (5173) keeps working when this Identity updates the client at start.
+      Identity__WebBffClient__RedirectUris__0: http://localhost:5180/auth/callback
+      Identity__WebBffClient__RedirectUris__1: http://localhost:5173/auth/callback
+      Identity__WebBffClient__PostLogoutRedirectUris__0: http://localhost:5180/
+      Identity__WebBffClient__PostLogoutRedirectUris__1: http://localhost:5173/
+      Identity__Keys__SigningCertificatePath: /certs/multipod-test.pfx
+      Identity__Keys__SigningCertificatePassword: MultipodTest123
+      Identity__Keys__EncryptionCertificatePath: /certs/multipod-test.pfx
+      Identity__Keys__EncryptionCertificatePassword: MultipodTest123
+
+  authz-api:
+    <<: *dotnet-service
+    build:
+      context: .
+      dockerfile: Platform/Authorization/deploy/Dockerfile
+    environment:
+      <<: *dotnet-env
+      ConnectionStrings__AuthZDb: User Id=AUTHZ;Password=AuthzDev123;Data Source=host.docker.internal:1521/FREEPDB1
+
+  inventory-api:
+    <<: *dotnet-service
+    build:
+      context: .
+      dockerfile: Services/Inventory/deploy/Dockerfile
+    deploy:
+      replicas: 3
+    environment:
+      <<: *dotnet-env
+      ConnectionStrings__InventoryDb: User Id=INVENTORY;Password=InventoryDev123;Data Source=host.docker.internal:1521/FREEPDB1
+
+  sales-api:
+    <<: *dotnet-service
+    build:
+      context: .
+      dockerfile: Services/Sales/deploy/Dockerfile
+    deploy:
+      replicas: 2
+    environment:
+      <<: *dotnet-env
+      ConnectionStrings__SalesDb: User Id=SALES;Password=SalesDev123;Data Source=host.docker.internal:1521/FREEPDB1
+
+  notification-api:
+    <<: *dotnet-service
+    build:
+      context: .
+      dockerfile: Platform/Notification/deploy/Dockerfile
+    deploy:
+      replicas: 3
+    environment:
+      <<: *dotnet-env
+
+  web-bff:
+    <<: *dotnet-service
+    build:
+      context: .
+      dockerfile: BFF/deploy/Dockerfile
+    deploy:
+      replicas: 3
+    environment:
+      <<: *dotnet-env
+      BffAuth__ClientSecret: web-bff-dev-secret
+      BffAuth__RedirectUris__0: http://localhost:5180/auth/callback
+      # Plain HTTP on localhost here; production serves HTTPS and keeps the default (true).
+      BffAuth__SecureCookies: "false"
+
+  # The ingress: round robin, /hubs straight to Notification (WebSockets), passive failure detection.
+  nginx:
+    image: nginx:1.28.0-alpine
+    depends_on: [web-bff, notification-api]
+    ports:
+      - "127.0.0.1:5180:80"
+    volumes:
+      - ./multipod/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ../frontend/dist:/usr/share/nginx/html:ro
+    networks: [multipod]
+    restart: unless-stopped
+
+networks:
+  multipod:
+    name: company-multipod
+  kafka:
+    name: company-kafka_default
+    external: true
+  redis:
+    name: company-redis_default
+    external: true
+
+volumes:
+  certs:
+    name: company-multipod-certs

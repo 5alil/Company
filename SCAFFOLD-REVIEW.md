@@ -151,6 +151,8 @@ Company.sln
 ```
 backend/
 ├── BFF/
+│   ├── deploy/
+│   │   └── Dockerfile
 │   └── Web.Bff/
 │       ├── Auth/
 │       │   ├── AuthContracts.cs
@@ -162,6 +164,8 @@ backend/
 │       │   └── RefreshCoordinator.cs
 │       ├── Caching/
 │       │   └── .gitkeep
+│       ├── Ingress/
+│       │   └── IngressForwardedHeaders.cs
 │       ├── Properties/
 │       │   └── launchSettings.json
 │       ├── RateLimiting/
@@ -215,7 +219,8 @@ backend/
 │   │   ├── HttpCurrentUser.cs
 │   │   ├── PlatformAuthenticationExtensions.cs
 │   │   ├── PlatformAuthenticationOptions.cs
-│   │   └── TokenClaimTypes.cs
+│   │   ├── TokenClaimTypes.cs
+│   │   └── TrustedProxies.cs
 │   └── BB.Web/
 │       └── BB.Web.csproj
 ├── Platform/
@@ -775,7 +780,7 @@ backend/
 | BB.Observability | classlib | — |
 | BB.Redis | classlib | pkg: StackExchange.Redis (only BB.Caching, Notification, Web.Bff and Identity may reference it) |
 | BB.Caching | classlib | BB.Application, BB.Redis, pkg: ZiggyCreatures.FusionCache (+ Redis backplane, System.Text.Json serializer), Microsoft.Extensions.Caching.StackExchangeRedis |
-| BB.Web | classlib | BB.Application |
+| BB.Web | classlib | BB.Application, BB.Security (trusted proxies for the forwarded headers) |
 | Sales.Domain | classlib | BB.Domain |
 | Sales.Application | classlib | Sales.Domain, Sales.Contracts, BB.Application |
 | Sales.Contracts | classlib | — |

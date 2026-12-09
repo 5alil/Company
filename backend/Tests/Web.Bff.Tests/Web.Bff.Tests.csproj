@@ -25,6 +25,8 @@
   <ItemGroup>
     <ProjectReference Include="..\..\BFF\Web.Bff\Web.Bff.csproj" />
     <ProjectReference Include="..\..\BuildingBlocks\BB.Observability\BB.Observability.csproj" />
+    <!-- ForwardedHeadersTests: the services' side of the gateway chain (UseGatewayForwardedHeaders). -->
+    <ProjectReference Include="..\..\BuildingBlocks\BB.Web\BB.Web.csproj" />
   </ItemGroup>
 
   <!-- The capturing Serilog sink of the building block's own tests. -->

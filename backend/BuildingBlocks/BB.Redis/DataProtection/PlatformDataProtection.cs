@@ -7,6 +7,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
+using StackExchange.Redis;
 
 namespace BB.Redis.DataProtection;
 
@@ -117,20 +118,81 @@ public static class PlatformDataProtection
 /// finished; after that, while the connection is down, it fails at once instead of waiting in the reconnect backlog for
 /// the command timeout, so a pod without a loaded ring answers 503 quickly.
 /// </summary>
+/// <remarks>
+/// <b>The first key of an empty ring is created by one pod only.</b> Data Protection creates a key when the ring it reads
+/// has none, and uses it at once. Pods starting together on an empty ring (a new environment, a deleted ring) each
+/// created their own; a pod reloads the ring for an unknown key only during a short window after its start, so later a
+/// cookie written by one pod was refused by the others until their 24-hour reload (seen in phase C6). So a read that
+/// finds the ring empty claims <c>{ring}:first-key</c> (SET NX, <see cref="FirstKeyClaimLifetime"/>): the pod that
+/// gets it returns the empty ring, creates the key and releases the claim when it stores it; the others re-read until the
+/// key is there (or the claim of a pod that died expires, then one of them claims). After
+/// <see cref="FirstKeyWaitLimit"/> a waiter gives up and returns what it read, the previous behaviour, rather than not
+/// starting. Later keys (rotation) are created days before they become active, so every pod has read them in time.
+/// </remarks>
 internal sealed class CoordinationXmlRepository(IRedisConnections redis, string key) : Microsoft.AspNetCore.DataProtection.Repositories.IXmlRepository
 {
+    internal static readonly TimeSpan FirstKeyClaimLifetime = TimeSpan.FromSeconds(10);
+    internal static readonly TimeSpan FirstKeyWaitLimit = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(100);
+
+    private const string ReleaseScript = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0";
+
     private readonly RedisXmlRepository _inner = new(() => redis.Coordination.GetDatabase(), key);
+    private readonly RedisKey _claimKey = key + ":first-key";
+    private readonly string _owner = Guid.NewGuid().ToString("N");
+    private volatile bool _holdsClaim;
 
     public IReadOnlyCollection<System.Xml.Linq.XElement> GetAllElements()
     {
         EnsureConnected();
-        return _inner.GetAllElements();
+        var elements = _inner.GetAllElements();
+        if (elements.Count > 0)
+        {
+            return elements;
+        }
+
+        var database = redis.Coordination.GetDatabase();
+        var deadline = DateTime.UtcNow + FirstKeyWaitLimit;
+        while (true)
+        {
+            if (database.StringSet(_claimKey, _owner, FirstKeyClaimLifetime, When.NotExists))
+            {
+                // Another pod may have stored the key between the read and the claim.
+                elements = _inner.GetAllElements();
+                if (elements.Count > 0)
+                {
+                    Release(database);
+                    return elements;
+                }
+
+                _holdsClaim = true;
+                return elements;
+            }
+
+            Thread.Sleep(PollInterval);
+            EnsureConnected();
+            elements = _inner.GetAllElements();
+            if (elements.Count > 0 || DateTime.UtcNow >= deadline)
+            {
+                return elements;
+            }
+        }
     }
 
     public void StoreElement(System.Xml.Linq.XElement element, string friendlyName)
     {
         EnsureConnected();
         _inner.StoreElement(element, friendlyName);
+        if (_holdsClaim)
+        {
+            Release(redis.Coordination.GetDatabase());
+        }
+    }
+
+    private void Release(IDatabase database)
+    {
+        _holdsClaim = false;
+        database.ScriptEvaluate(ReleaseScript, [_claimKey], [_owner]);
     }
 
     private void EnsureConnected()

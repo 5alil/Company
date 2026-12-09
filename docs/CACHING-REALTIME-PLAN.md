@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **In progress** (2026-12-09). C0 (this document), C1 (Redis + `BB.Redis`), C2 (`BB.Caching`, first cached reads), C3 (Notification realtime backend), C4 (frontend realtime client) and C5 (Web.Bff and Identity on shared state) done; C6 not started |
+| Status | **Done** (2026-12-09). C0–C6 done: plan, Redis + `BB.Redis`, `BB.Caching`, Notification realtime backend, frontend realtime client, Web.Bff and Identity on shared state, many-pod verification behind an nginx ingress (results in "As built (phase C6)"; follow-ups in §12) |
 | Date | 2026-12-09 |
 | Branch | `feature/caching-realtime` (from `main` @ `3913588`) |
 | Scope | Redis in the architecture (`BB.Redis`), service-level caching (`BB.Caching`), realtime to clients through a new **Notification** platform service (SignalR + Redis backplane), the frontend realtime client, and moving `Web.Bff` / Identity per-pod state to Redis |
@@ -940,6 +940,90 @@ reference slices for layering. Commit per phase; do not push unless the user ask
 - **Out of this phase:** load testing and the other multi-pod items of the review (outbox ownership, background jobs,
   migrations as a job, Oracle budget, readiness on Oracle) — they resume with the review rounds after this plan.
 
+#### As built (phase C6, 2026-12-09)
+
+- **Setup** (`backend/docker-compose.multipod.yml`, project `company-multipod`; runbook: `backend/README.md` "Many pods
+  locally"): `inventory-api` ×3, `sales-api` ×2, `notification-api` ×3, `web-bff` ×3 (`deploy.replicas`), `identity-api`
+  and `authz-api` ×1, built from their Dockerfiles (new `BFF/deploy/Dockerfile`; new `backend/.dockerignore` keeps
+  `bin/`/`obj/` out of the context), behind `nginx:1.28.0-alpine` on `127.0.0.1:5180` (`backend/multipod/nginx.conf`):
+  `/hubs/` → Notification (WebSocket upgrade, read/send timeout 120 s, no buffering), `/api|bff|identity/` → Web.Bff,
+  the rest → `frontend/dist` with an `index.html` fallback. Upstreams are the service names re-resolved through Docker
+  DNS every 2 s (`resolve`: a stopped pod leaves, a restarted one with a new address joins, like endpoints),
+  `max_fails=1 fail_timeout=2s`, a failed connect is retried once on another pod (a sent POST never), access log path
+  only (`$uri`) with the answering pod (`$upstream_addr`). Containers run as **Production**: `certs-init` (SDK image,
+  `dotnet dev-certs https --export-path`) creates one self-signed test PFX in the volume `company-multipod-certs` for
+  Data Protection (Web.Bff, Identity) and Identity's signing/encryption keys; Redis with its password; `Redis:Environment`
+  `mp`; Oracle via `host.docker.internal`; the Kafka and Redis compose networks joined as external networks; Identity's
+  issuer `http://identity-api:8080/`, login page and redirect URIs on `localhost:5180` (5173 kept registered too).
+  Helpers: `multipod/status.sh` (readiness of every pod, asked from the nginx container: the .NET images have no curl),
+  `multipod/rolling-restart.sh` (one pod at a time, waits for ready), `multipod/keyring-probe.sh` (every Web.Bff pod
+  writes a sign-in cookie, every pod is asked to read it; no Identity call).
+- **Forwarded headers (decision).** New `BB.Security/TrustedProxies.cs`: section `ForwardedHeaders` (`KnownNetworks`
+  CIDR list, `KnownProxies`, optional `ForwardLimit`), added to `ForwardedHeadersOptions` (loopback stays trusted; an
+  invalid entry stops the start). Web.Bff (`Ingress/IngressForwardedHeaders.cs`, right after observability, before
+  authentication and the rate limiter) applies `X-Forwarded-For` / `-Proto` / `-Host`; BB.Web's
+  `AddServiceApiDocs` (every service, Identity included) now uses the same trusted list (it trusted loopback only; the
+  old TODO). Chosen: **trust by network, not by a single address** (ingress pods change address; production lists the
+  pod CIDR, compose `172.16.0.0/12`, the Docker bridge range) and **only the right-most `X-Forwarded-For` entry**
+  (`ForwardLimit` 1: the one our ingress appended, so a browser cannot pick its own bucket by sending the header).
+  Without it every user behind the ingress shares one per-IP sign-in bucket, and Identity (behind Web.Bff in a
+  container) built its sign-in `returnUrl` from `http://identity-api:8080/…` instead of the browser's origin.
+  `BB.Web` now references `BB.Security`. Empty `ForwardedHeaders` placeholders in Web.Bff's and Identity's
+  `appsettings.json`.
+- **Bugs found and fixed:**
+  1. *nginx header inheritance* (setup): a `proxy_set_header` inside a `location` dropped every server-level one, so
+     Web.Bff/Identity got `Host: web_bff` and no `X-Forwarded-*`: sign-in looped (`login → authorize → /login → login`)
+     until the sign-in rate limit answered 429. All headers are now set once at server level.
+  2. *Access token in the ingress error log*: when a Notification pod stopped, nginx's error log wrote
+     `recv() failed … GET /hubs/notification?access_token=eyJ…` (the error log always has the full request line; its
+     format cannot be changed). The `/hubs/` location logs errors at `crit` only; the access log (path only) still
+     records every hub connection. The README's production ingress note now says so.
+  3. *Passive failure timeout longer than a rollout step*: with `fail_timeout=10s`, the first rolling restart of
+     Web.Bff gave **3.5 s of 502** on every route (12:01:04.5–12:01:08, 31 requests): web-bff-1 and -2 were already
+     back but still marked failed when web-bff-3 stopped ("no live upstreams"). Now 2 s (a step takes 3–4 s); the
+     repeated rolling restart had no failure.
+  4. *Empty key ring, pods starting together* (the C5 risk, real): three Web.Bff pods started at the same moment on
+     a deleted `mp:dp:web-bff` each created a key (3 keys, created within 9 ms). Within Data Protection's reload window
+     after start every pod still read every cookie (it reloads the ring for an unknown key id, `InAutoRefreshWindow`),
+     but in a second run probed **3 minutes** later the cookie written by web-bff-1 was refused by web-bff-2 and -3 (a
+     sign-in or refresh through those pods: "No sign-in in progress" / 401), until their 24-hour ring reload.
+     `CoordinationXmlRepository` now serialises the first key: a read that finds the ring empty claims
+     `{env}:dp:{ring}:first-key` (SET NX, 10 s); the holder creates and stores the key and releases the claim (Lua
+     compare-and-delete), the others re-read every 100 ms until the key is there (a dead holder's claim expires; after
+     30 s a waiter returns what it read, the old behaviour). Applies to Identity's ring too. Rotation keys are created
+     days before activation, so they need no claim. Live re-run: see Checks.
+- **Checks** (2026-12-09, 11:52–12:20 UTC; the signed-in Administrator in three tabs of the Browser pane; a request
+  loop in one tab, 1 request / ~110 ms over `/api/inventory/warehouses`, `/api/sales/warehouses`,
+  `/api/sales/customers`, `/bff/auth/me`, recording every status):
+
+  | Check | What happened | Recovery / user-visible |
+  |---|---|---|
+  | Sign-in across pods | `account/login` on web-bff-1, `authorize` on web-bff-3, `token` (code exchange) on web-bff-2, `/me` on web-bff-1 | signed in normally |
+  | 4 concurrent refreshes, one cookie | 4 × 200 on web-bff-2, -1, -2, -3 in 167–198 ms, same access token; Identity logged **one** `POST /connect/token` | nothing visible |
+  | Two tabs refreshing at once (token removed, both reloaded by a `BroadcastChannel` message) | refresh 200 on web-bff-2 and web-bff-1 in the same second, one Identity call, both `/me` 200 | both tabs stayed signed in |
+  | Cache coherence | 15 reads of a warehouse spread over the 3 Inventory pods (12/11/11 requests per pod in total), `PUT` on inventory-api-2, then 15 reads: **all** returned the new value, 590 ms from the PUT to the last read | — |
+  | Realtime on different pods | three tabs, one WebSocket on each Notification pod (nginx `netstat`); partitions notification-1 `[1]`, -2 `[2]`, -3 `[0]`; creating a warehouse showed in the customer drop-down (via Kafka → Sales → `sales.warehouses`) **770 ms** after the POST and in both warehouse lists without a reload | — |
+  | Stop one pod of each kind (`docker stop` inventory-1, sales-1, notification-1, web-bff-1 together) | stopped in ~1 s; 464 requests in the loop, **0 failures**, slowest 152 ms (nginx retried refused connects on another pod, Web.Bff's DNS no longer listed the stopped pods); the tab on notification-1 reconnected to notification-3; restarted pods came back with new addresses and got traffic again | none |
+  | Redis restart (`docker stop` 11:59:37, `docker start` 11:59:52) | reads: 528 requests, **0 failures**, slowest 97 ms (cache bypassed, Oracle); refresh: 503 from 11:59:37 to 11:59:52, 200 again at 11:59:55; every pod logged one failed/restored per role; FusionCache `backplane re-connected` 11:59:53; Notification `sent resync to N local connections` 11:59:54; both list tabs refetched at 11:59:56.47; `mp:dp:web-bff` and `mp:dp:identity` intact (AOF); a PUT afterwards was coherent on all Inventory pods | the session survived; a page needing a refresh during the 15 s would have shown "try again" (C5), not the sign-in page |
+  | Rolling restart, all four deployments (11 pods, 3–4 s each, 42 s) | first run: the 3.5 s of 502 (bug 3) and **one 403** on `/api/sales/customers` from sales-api-1 while its permission cache was still loading (reached before it was ready: Docker DNS, not readiness, decides; see §12); realtime tabs reconnected | after the fix (Web.Bff, Notification, Inventory again): 381 requests, **0 failures**, slowest 478 ms (a cold Inventory pod); each tab reconnected 1.0–2.7 s after its connection closed and refetched; a tab reconnecting onto the pod restarted next reconnected twice |
+  | Empty Data Protection ring, 3 Web.Bff pods started at once | before the fix: 3 keys (probe at once: all read) and 2 keys (probe after 3 min: web-bff-1's cookie **refused** by web-bff-2 and -3), bug 4 | after the fix (images rebuilt, same steps, 12:14:34): **1 key**, claim released, probe after 3 min: all 3 × 3 read. Deleting the ring signs everyone out once (expected) |
+  | Kill a Web.Bff pod hard during a refresh (Identity paused, refresh #1 to web-bff-1, #2 300 ms later to web-bff-3, `docker kill` web-bff-1, Identity resumed 3 s later) | #1: nginx **502** after 1.7 s (its own HTML page; a sent POST is not retried); #2 waited for the lock and answered **401 "Session ended" after 24.7 s**; web-bff-3 logged "claimed by a pod that stopped before storing the outcome"; Identity never received the token (no `/connect/token` after resuming) but the session ends anyway (by design: the BFF cannot know) | ~25 s of waiting, then the sign-in page (the refresh cookie was deleted, so every tab of that browser) |
+
+- **Tests**: `Web.Bff.Tests` +10: `ForwardedHeadersTests` 7 (each browser its own bucket behind a trusted ingress; without
+  the network one shared bucket; a client outside the networks cannot choose its address; only the right-most
+  `X-Forwarded-For` entry; invalid network stops the start; a service behind Web.Bff sees the browser's origin and
+  `/identity` prefix only when the gateway network is trusted, both ways) and `EmptyKeyRingTests` 3 (Testcontainers:
+  four pods protecting at the same moment on an empty ring → one key, one key id, all payloads readable everywhere,
+  claim released; a dead pod's claim delays the start only until it expires; an existing ring is read without a
+  claim). The empty-ring test failed before the fix (2 keys) and passed 6 runs in a row after it. Whole solution:
+  **605 tests in 31 projects**, all green; build 0 warnings. Frontend unchanged: 165 tests in 21 files green.
+- **Deviations / notes**: two pods (not three) for Sales; Identity and Authorization single; Audit not in the compose
+  file (its screens answer 502 there). The containers run as root (the .NET images' default user is not switched here)
+  and the services that do not configure Data Protection log ASP.NET Core's "keys in a directory that may not be
+  persisted" Warning at start (nothing of theirs is protected with it). `BB.Observability.Tests`'s
+  `ElasticsearchUnavailableTests` and `BB.Caching.Tests`'s `RedisDownTests.Memory_still_caches_hits` each failed once
+  while the 14 containers were running and passed when re-run (timing).
+
 ---
 
 ## 12. Still open
@@ -960,6 +1044,30 @@ reference slices for layering. Commit per phase; do not push unless the user ask
 - **Gateway output cache** for shared lookup routes (D2).
 - **Hub subscriptions after a permission is revoked**: re-evaluate groups on permission snapshot changes instead of
   waiting for token expiry.
+- From phase C6 (multi-pod verification):
+  - **A Web.Bff pod killed during a refresh ends the session** after `RefreshLockTimeout` (~25 s of waiting, then the
+    sign-in page), even when Identity never received the token (C6: it had not). Safe by design (a consumed token is
+    never replayed); making it gentler needs Identity's help (e.g. an idempotency key on the refresh grant) — decide
+    whether worth it.
+  - **A request can reach a pod that is not ready yet** in the compose emulation (Docker DNS lists a container when it
+    starts): a Sales pod answered 403 while its permission cache loaded. Kubernetes Services list only ready pods, so
+    this needs the readiness probes in the Helm charts (and `preStop` + `terminationGracePeriodSeconds`, §6). Optional
+    hardening: answer 503 instead of 403 while the permission cache is still loading, so such a request is retryable.
+  - **Production ingress settings to carry into the Helm charts / ingress manifest**: `/hubs` straight to Notification,
+    WebSocket upgrade, read timeout ≥ 60 s, no query strings in **any** ingress log (nginx's error log included),
+    passive failure timeout shorter than a rollout step (or none, relying on endpoints), Web.Bff's
+    `ForwardedHeaders:KnownNetworks` = the pod CIDR (also on the services, for Identity's redirects).
+  - **Gateway errors are not problem details**: when no Web.Bff pod is reachable the ingress answers its own HTML 502;
+    the frontend handles it as a passing failure but cannot show an error id. A JSON error page at the ingress is
+    possible.
+  - **Notification rolling restarts**: a client may reconnect onto the pod that restarts next and reconnect twice;
+    `maxSurge`/`maxUnavailable` in the deployment (new pods first) avoids most of it.
+  - **Container user**: the images run as root (the .NET images provide the `app` user; switch with `USER $APP_UID`
+    when the Helm charts are written) and services without a configured key ring log Data Protection's
+    "not persisted" Warning at start.
+  - **Data Protection ring when all keys are expired or revoked**: the first-key claim covers an empty ring only; a ring
+    whose keys are all unusable would again let pods create immediate keys at the same time. Not expected with
+    automatic rotation (keys are renewed days ahead), noted for completeness.
 
 ---
 
