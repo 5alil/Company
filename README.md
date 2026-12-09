@@ -763,6 +763,7 @@ npm run build                # production build to dist/
 - [`docs/AUTH-PLAN.md`](docs/AUTH-PLAN.md): sign-in and authorization design, phases, handover
 - [`docs/AUDIT-PLAN.md`](docs/AUDIT-PLAN.md): audit trail design and as-built notes
 - [`docs/LOGGING-PLAN.md`](docs/LOGGING-PLAN.md): technical logging design, error id, runbook
+- [`docs/CACHING-REALTIME-PLAN.md`](docs/CACHING-REALTIME-PLAN.md): Redis, service caching, realtime (Notification + SignalR backplane), multi-pod state (planned)
 - [`backend/README.md`](backend/README.md): backend rules, solution filters, how to run the reference examples, Kafka example details, Elasticsearch + Kibana, runbook "find an error by its reference"
 - [`frontend/README.md`](frontend/README.md): frontend scripts, decisions, open items
 - [`SCAFFOLD-REVIEW.md`](SCAFFOLD-REVIEW.md): full backend project tree and references

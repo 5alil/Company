@@ -1,0 +1,580 @@
+# Caching and Realtime Plan
+
+| | |
+|---|---|
+| Status | **Planned** (2026-12-09). Phase C0 (this document) done; C1–C6 not started |
+| Date | 2026-12-09 |
+| Branch | `feature/caching-realtime` (from `main` @ `3913588`) |
+| Scope | Redis in the architecture (`BB.Redis`), service-level caching (`BB.Caching`), realtime to clients through a new **Notification** platform service (SignalR + Redis backplane), the frontend realtime client, and moving `Web.Bff` / Identity per-pod state to Redis |
+| Target | Kubernetes, **several pods** of every service, platform service and `Web.Bff` |
+| Related | [PLATFORM-CHALLENGES.md](PLATFORM-CHALLENGES.md) ("State inside a pod"), [Astra High Review Round 1](Astra%20High%20Review%20Round%201/IMPLEMENTATION-PLAN.en.md) (phase 4: BFF keys and refresh; this plan uses Redis instead of the proposed Oracle `BFFSESSION` schema), [AUTH-PLAN.md](AUTH-PLAN.md), [LOGGING-PLAN.md](LOGGING-PLAN.md) |
+
+The plan in one paragraph: a **Redis-compatible server** joins the platform in two roles: **Cache** (evictable, no
+persistence) and **Coordination** (no eviction, persisted). Each service caches its own reads through
+**`BB.Caching`** (the `HybridCache` API, implemented by FusionCache: memory L1 + Redis L2 + a backplane that keeps L1
+coherent across pods) and invalidates by tag right after its own commit. Realtime lives in a new **Notification**
+platform service: business services never reference SignalR. They write a thin "changed" message to their own outbox
+(`notification.realtime.v1`), one consumer group in Notification forwards it to a SignalR group, and the **Redis
+backplane** delivers it to every Notification pod and so to every connected client. The browser then invalidates the
+matching React Query queries and refetches through the API (which answers from the cache). `Web.Bff` and Identity move
+their per-pod state (Data Protection keys, refresh single-flight, rate-limit counters) to the Coordination Redis so they
+can run on several pods.
+
+---
+
+## Contents
+
+1. [Decisions](#1-decisions)
+2. [Where we start from](#2-where-we-start-from)
+3. [Architecture](#3-architecture)
+4. [Redis: roles, configuration and BB.Redis](#4-redis-roles-configuration-and-bbredis)
+5. [Caching: BB.Caching](#5-caching-bbcaching)
+6. [Realtime: the Notification service](#6-realtime-the-notification-service)
+7. [Frontend realtime client](#7-frontend-realtime-client)
+8. [Web.Bff and Identity on shared state](#8-webbff-and-identity-on-shared-state)
+9. [Many pods: rules and failure behaviour](#9-many-pods-rules-and-failure-behaviour)
+10. [Security requirements](#10-security-requirements)
+11. [Phases and deliverables](#11-phases-and-deliverables)
+12. [Still open](#12-still-open)
+13. [Out of scope](#13-out-of-scope)
+
+---
+
+## 1. Decisions
+
+Agreed with the user on 2026-12-08 / 2026-12-09.
+
+| # | Decision | Why |
+|---|---|---|
+| D1 | The **main cache lives inside each service** (around its read stores), not in the gateway. | The service enforces permissions (`RequirePermission`), knows exactly when its data changes (invalidate after commit), and service-to-service reads never pass through `Web.Bff`. A gateway cache would bypass the permission check. |
+| D2 | Gateway output cache in `Web.Bff` is **not in v1**; later, opt-in per route, for shared lookup data only. | Only safe for responses identical for every allowed user, and it needs the route's permission declared again in the BFF. |
+| D3 | `BB.Caching` exposes **Microsoft `HybridCache`** to code; the implementation is **FusionCache** (MIT) with the Redis L2 and the **Redis backplane**. | Plain `HybridCache` has no backplane: after a write on one pod, the L1 copies on the other pods stay stale until they expire. FusionCache also gives fail-safe (serve the last value when Redis or Oracle fails) and stampede protection. Code depends only on `HybridCache`, so the implementation can be swapped. |
+| D4 | Realtime lives in a separate **`Platform/Notification`** service: the realtime + notification platform, away from the business services. | Long-lived connections scale differently from HTTP; a BFF deploy must not drop every connection; devices may later need a different auth and protocol. |
+| D5 | Business services **never reference SignalR**. They publish thin realtime messages through their **outbox** to `notification.realtime.v1`; Notification consumes that one topic. | The message commits in the same transaction as the change; Notification does not need to know every service's integration events; a new service gets realtime without SignalR code. |
+| D6 | Realtime messages are **thin** ("warehouse 42 changed, kind Updated"). The client invalidates and refetches through the API. | No data that needs a permission leaks through the hub; ordering problems disappear; cache and realtime work together. Fat payloads only later, for high-rate device data. |
+| D7 | Between services, realtime **stays Kafka**. SignalR is only for clients (browsers, later devices). Redis pub/sub is never used for service-to-service events. | Kafka is durable and replayable; Redis pub/sub drops messages when nobody listens. |
+| D8 | **WebSockets only** with `skipNegotiation` in the browser: **no sticky sessions**. | Kubernetes Services and ingresses balance per connection; negotiation + a second request could land on another pod. |
+| D9 | Redis has **two roles**, two connection strings: `Redis:Cache` (evictable, no persistence) and `Redis:Coordination` (`noeviction`, AOF persistence: backplanes, Data Protection keys, refresh locks, rate-limit counters). Development points both at one container; production can split them by configuration only. | Data Protection keys in an evicting Redis would sign everybody out under memory pressure. The split follows *behaviour*, not *user*. |
+| D10 | **Redis is never part of readiness.** Every Redis outage degrades, nothing fails closed except the BFF refresh path (§8). | If readiness depended on Redis, a Redis failover would take every pod out of the load balancer at once. |
+| D11 | In production the ingress routes **`/hubs/*` straight to Notification**; everything else goes to `Web.Bff`. In development `Web.Bff` proxies `/hubs/*` with YARP. | BFF pods do not hold thousands of long connections, and BFF deploys do not cut realtime. Same origin either way. |
+| D12 | Subscriptions are **permission-checked**: each service declares its realtime topics and the permission(s) needed (a manifest, like the permissions manifest); the hub checks `PermissionCache` before adding a connection to a group. | Same model as permissions; fail closed. |
+| D13 | No multi-tenancy (now or expected): keys and groups have no tenant part. | User decision. |
+| D14 | Production Redis HA: **Sentinel** (1 primary, 2 replicas, 3 sentinels, pod anti-affinity). `BB.Redis` supports Sentinel connection strings from day one. | Simpler than Redis Cluster for pub/sub-heavy use (classic pub/sub in Cluster is broadcast to every node). |
+| D15 | Development uses **Valkey** (BSD, Redis protocol). The production server (Valkey or Redis) is still open (§12). | Redis 7.4+ changed its license; our code is identical for both. |
+| D16 | Devices (cameras, gate barriers) are **out of v1**. They are commands with acknowledgement, not notifications, and need their own discussion. | Opening a gate needs ack, timeout, idempotency, permission and audit. |
+
+---
+
+## 2. Where we start from
+
+Code baseline `main @ 3913588`.
+
+- `Web.Bff` is a YARP gateway only (no data logic); `BFF/Web.Bff/Caching/` is an empty placeholder.
+- Per-pod state that breaks with several pods (see PLATFORM-CHALLENGES.md "State inside a pod"):
+  - `Web.Bff/Auth/RefreshCoordinator.cs`: single-flight refresh in a `ConcurrentDictionary` (its remarks already say
+    several instances need a shared store).
+  - `Web.Bff/Auth/BffAuthServiceCollectionExtensions.cs`: `AddDataProtection().SetApplicationName("Company.Web.Bff")`
+    with the default (per-pod) key ring. Identity's `company.identity` sign-in cookie
+    (`Identity.Api/OpenIdConnect/SessionCookie.cs`) also uses the default key ring.
+  - `Web.Bff/RateLimiting/AuthRateLimiting.cs`: fixed-window limiters per pod.
+  - `Audit.Infrastructure/Persistence/ReadModels/AuditRecordReadStore.cs`: `IMemoryCache` for `/facets` (5 minutes),
+    different per pod.
+- Each service checks permissions itself with `Platform.Authorization.Client` (`PermissionCache` from the compacted
+  `authz.effective-permissions.v1` topic). `Web.Bff` has the same cache (for `/bff/auth/me`).
+- Messaging: `BB.Messaging` (outbox `AddKafkaOutbox<TDbContext>`, `KafkaInboxConsumer`), Confluent.Kafka directly.
+  `Platform.Audit.Client` is the pattern for a platform client that writes to the calling service's outbox.
+- Reference slices: Inventory warehouses (`Inventory.Application/Features/Warehouses`,
+  `Inventory.Infrastructure/Persistence/ReadModels/WarehouseReadStore.cs`) and the Sales copy
+  (`Sales.Application/IntegrationEventHandlers/Inventory/WarehouseEventsHandler.cs`,
+  `Sales.Infrastructure/Persistence/ReadModels/WarehouseReadStore.cs`).
+- `BB.Observability` request logging writes the path only, never the query string (`RequestLoggingMiddleware.cs`), so
+  the SignalR `access_token` query parameter is not logged by our middleware.
+- Frontend: React Query (`shared/api/queryClient.ts`, default `staleTime` 30 s), access token from
+  `shared/auth/tokenStorage.ts` with refresh in `shared/api/httpClient.ts` (`accessToken()`, single refresh at a time).
+- `Platform/Notification/` contains only a README ("Same shape as Authorization: Service + Contracts + Client package").
+- Used development ports: 5016 (Web.Bff), 5061 (Identity), 5063 (AuthZ), 5071 (Inventory), 5087 (Sales), 5097, 5133.
+  **Notification.Api: 5065.**
+- Central package versions in `backend/Directory.Packages.props`; SDK pinned in `backend/global.json`.
+
+---
+
+## 3. Architecture
+
+```
+                         ┌──────────── Kubernetes ingress (prod) / Web.Bff YARP (dev) ───────────┐
+ Browser ── /api/* ────▶ │ Web.Bff pods ── YARP ──▶ Inventory pods ──┐                            │
+         ── /hubs/* ───▶ │ Notification pods (SignalR hub)            │                            │
+                         └───────────────────────────────────────────┼────────────────────────────┘
+                                                                     │
+ Inventory pod:  read  → HybridCache (L1 memory → L2 Redis:Cache → Oracle)
+                 write → Oracle commit (+ outbox rows) → RemoveByTag("inventory:warehouses")
+                                                     │        └─ FusionCache backplane (Redis:Coordination)
+                                                     │           evicts L1 on every Inventory pod
+                                                     ▼
+                         Kafka: inventory.warehouses.v1 (integration)   notification.realtime.v1 (realtime)
+                                     │                                              │
+                         Sales consumer (inbox) → SALES.WAREHOUSES      Notification consumer group (1 pod per partition)
+                           → RemoveByTag("sales:warehouses")              → hub group "inventory.warehouses"
+                                                                            → SignalR Redis backplane (Redis:Coordination)
+                                                                            → every Notification pod → its clients
+ Browser: "changed" → queryClient.invalidateQueries(...) → GET /api/... → answered from the service cache
+```
+
+Rules that follow from it:
+
+- A business service talks to Redis only through `BB.Caching` (and never through SignalR).
+- Notification is stateless in v1 (no Oracle schema): the hub, the consumer, the topic manifests in memory and the
+  permission cache.
+- Every message to clients is "go and refetch": losing one is never a correctness problem, only a freshness one, and
+  reconnect / `resync` covers it (§6, §7).
+
+---
+
+## 4. Redis: roles, configuration and BB.Redis
+
+### Roles
+
+| Role | Holds | Server settings | Loss of data means |
+|---|---|---|---|
+| **Cache** (`Redis:Cache`) | `BB.Caching` L2 entries | `maxmemory` set, `maxmemory-policy allkeys-lru`, no persistence | slower reads until warm again |
+| **Coordination** (`Redis:Coordination`) | FusionCache backplane, SignalR backplane (pub/sub), Data Protection key rings, BFF refresh locks/results/revocations, rate-limit counters | `maxmemory-policy noeviction`, `appendonly yes` | Data Protection keys lost → everyone signs in again; must not happen in normal operation |
+
+Every key written to either role has a TTL, **except** Data Protection key rings.
+
+### Configuration
+
+```json
+"Redis": {
+  "Environment": "dev",
+  "Cache":        { "ConnectionString": "localhost:6379" },
+  "Coordination": { "ConnectionString": "localhost:6379" }
+}
+```
+
+- Connection strings are StackExchange.Redis strings. Sentinel:
+  `sentinel-0:26379,sentinel-1:26379,sentinel-2:26379,serviceName=company-redis,password=...,ssl=true`.
+- Required outside Development: both connection strings, `Environment`, a password; TLS where the cluster provides it.
+- **Key and channel prefix**: `{Environment}:` on every key and every pub/sub channel (pub/sub ignores database numbers,
+  so prefixes are the only isolation). Shapes:
+  - cache: `{env}:cache:{service}:{entity}:v{n}:{id}` (e.g. `dev:cache:inventory:warehouse:v1:6f0c...`)
+  - tags: `{service}:{entities}` (e.g. `inventory:warehouses`)
+  - FusionCache backplane channel: `{env}:fusion:{service}`
+  - SignalR backplane: `ChannelPrefix = {env}:signalr`
+  - Data Protection: `{env}:dp:{app}` (`web-bff`, `identity`)
+  - BFF: `{env}:bff:refresh:*`, `{env}:bff:revoked:*`, `{env}:ratelimit:{policy}:{partition}:{window}`
+
+### `BB.Redis` (new building block)
+
+- `AddPlatformRedis(configuration)`: binds and validates `RedisOptions` (fail at startup outside Development when
+  missing), registers **one `IConnectionMultiplexer` per role** (singletons, `AbortOnConnectFail = false` so a pod starts
+  while Redis is down), exposes them as `IRedisConnections { Cache, Coordination }` plus the prefix helper.
+- Logs (through `ILogger`, `BB.Observability` conventions) connection failed / restored / failover events once per
+  transition, never per command.
+- Health check `redis` (PING on both roles) registered **without** the readiness tag: visible in a details endpoint
+  and logs, never in `/health/ready` (D10).
+- No business code references `BB.Redis` directly: only `BB.Caching`, Notification, `Web.Bff` and Identity.
+
+### Development
+
+`backend/docker-compose.redis.yml`: one Valkey container `company-redis` (port 6379, `appendonly yes`, a password from
+the compose file for dev), and RedisInsight (`company-redisinsight`, port 5540) to browse keys. One container serves both
+roles in development; its eviction policy is `noeviction` so Data Protection keys are safe, and cache entries still
+expire by TTL. Pin exact image tags at implementation time and record them in "As built".
+
+### Production (Kubernetes) notes
+
+- Sentinel topology (D14) with anti-affinity; a Coordination instance separate from the Cache instance is recommended
+  and is a configuration change only.
+- Redis ACL users per role (cache user cannot touch `dp:` keys). TLS in transit.
+- Connection budget: each pod opens one multiplexer per role (+ SignalR's own in Notification), so
+  `pods × ~2–3` connections; set `maxclients` with headroom.
+
+---
+
+## 5. Caching: BB.Caching
+
+### Use in a service
+
+```csharp
+builder.Services.AddPlatformCaching(builder.Configuration, serviceName: "inventory");
+```
+
+Registers FusionCache with: memory L1, `IDistributedCache` L2 on `Redis:Cache`
+(`Microsoft.Extensions.Caching.StackExchangeRedis`), System.Text.Json serializer, the Redis backplane on
+`Redis:Coordination` (channel `{env}:fusion:{service}`), and `.AsHybridCache()` so code receives
+**`Microsoft.Extensions.Caching.Hybrid.HybridCache`**.
+
+### Defaults (from configuration section `Caching`, overridable per call)
+
+| Setting | Default | Why |
+|---|---|---|
+| L1 (memory) duration | 60 s | Safety net if a backplane message is lost (pod briefly disconnected from Redis) |
+| L2 (Redis) duration | 10 min | Bounds staleness after a crash between commit and invalidation (§9) |
+| Jitter | up to 10 % | Avoid many keys expiring together across pods |
+| Fail-safe | on, max 1 h, throttle 30 s | Serve the last value when Oracle or Redis fails instead of piling load onto Oracle |
+| Factory timeouts | soft 1 s (when a stale value exists), hard 5 s | Keep latency bounded |
+| Backplane auto-recovery | on | Re-send invalidations after a Redis reconnect |
+
+### Rules
+
+1. **Where:** reads are cached in Infrastructure, as a decorator of the read store (e.g.
+   `CachedWarehouseReadStore : IWarehouseReadStore` around `WarehouseReadStore`). Check the folder against
+   `SCAFFOLD-REVIEW.md` before creating it; if it has no place for it, use `Infrastructure/Caching/` and note it.
+2. **Invalidation after commit:** command handlers call a small port `ICacheInvalidator.InvalidateAsync(params string[]
+   tags)` (defined in `BB.Application`, implemented in `BB.Caching` with `HybridCache.RemoveByTagAsync`) **after** the
+   unit of work committed, never before. Projections invalidate in the inbox handler after their save.
+3. **Keys** contain a schema version (`v1`): bump it when the cached DTO shape changes, so old and new pods during a
+   rolling deploy never read each other's entries.
+4. **What to cache:** by-id reads and *small, bounded* lists (lookups like warehouses). Do not cache paged/searched
+   lists of large tables in v1. Never cache per-user data without the user id in the key, and never cache tokens or
+   secrets.
+5. **Permissions:** the endpoint's `RequirePermission` runs before the handler, so a cached value is only served to
+   callers allowed to read it. Data whose content depends on the caller's permissions (row filtering) is not cached in v1.
+6. Redis is never the source of truth: on any Redis error the factory (Oracle) runs; on Oracle errors fail-safe answers
+   with the last value if one exists.
+7. Logging: cache hits are not logged; factory errors and fail-safe activations are logged as Warning (once per key
+   per throttle window).
+
+### First use cases (phase C2)
+
+| Service | Cached | Tag | Invalidated by |
+|---|---|---|---|
+| Inventory | warehouse by id, warehouse list | `inventory:warehouses` | create / update / delete command handlers, republish |
+| Sales | warehouse list (the copy) | `sales:warehouses` | `WarehouseEventsHandler` after save |
+| Audit | `/facets` (replace `IMemoryCache`) | `audit:facets` | TTL 5 min only (as today), now shared across pods |
+
+---
+
+## 6. Realtime: the Notification service
+
+### Projects (`backend/Platform/Notification/`)
+
+Same shape as Authorization/Audit, created only as far as v1 needs (no Domain/Infrastructure persistence yet):
+
+- `Notification.Api`: host, `NotificationHub`, the Kafka consumer, port **5065**, `Dockerfile` like the others.
+- `Notification.Contracts`: `RealtimeTopics` (Kafka topic names), `RealtimeChange` message, `RealtimeTopicManifest`.
+- `Platform.Notification.Client`: what business services reference.
+- `Notification.slnf`, tests project(s) under `tests/`, `deploy/` placeholders like the other services.
+- Adopts `BB.Observability` (`AddPlatformObservability("notification")`), `BB.Security`, `Platform.Authorization.Client`
+  (permission cache only; declares no permissions in v1).
+
+### Kafka topics (added to `docker-compose.kafka.yml` kafka-init)
+
+| Topic | Key | Config | Content |
+|---|---|---|---|
+| `notification.realtime.v1` | `{realtimeTopic}/{entityId}` | 3 partitions, delete, short retention (e.g. 1 h) | `RealtimeChange` |
+| `notification.realtime-topics.v1` | service name | 3 partitions, compacted | `RealtimeTopicManifest` |
+
+### Message
+
+```csharp
+public sealed record RealtimeChange(
+    string Topic,          // "inventory.warehouses"
+    string EntityType,     // "Warehouse"
+    string? EntityId,      // "6f0c..." (null = the whole topic changed, e.g. republish)
+    string Kind,           // "Created" | "Updated" | "Deleted" | "Changed"
+    Guid? UserId,          // set = only this user's connections (Clients.User), null = the topic group
+    DateTimeOffset OccurredAt);
+```
+
+No business fields. Trace context travels in the Kafka headers as everywhere else (LOGGING-PLAN §7).
+
+### Client package (`Platform.Notification.Client`)
+
+```csharp
+services.AddPlatformRealtime(configuration, serviceName: "inventory", topics => topics
+    .Topic("inventory.warehouses", InventoryPermissions.WarehousesView, InventoryPermissions.WarehousesManage));
+
+// in a command handler, before the commit (same transaction as the change, through the outbox):
+await realtime.ChangedAsync("inventory.warehouses", "Warehouse", id.ToString(), RealtimeKind.Updated, ct);
+```
+
+- `IRealtimeNotifier` writes a `RealtimeChange` row to the calling service's outbox (like `AuditOutboxWriter`), so it
+  commits or rolls back with the change.
+- A hosted service publishes the topic manifest to `notification.realtime-topics.v1` at startup (like
+  `ManifestPublisher`). Several permissions on a topic mean "any of them" (same as `RequirePermission`).
+- Topic names: `{service}.{entities}`, lower case, validated at registration.
+
+### Hub
+
+- Path `/hubs/notification`, class `NotificationHub`, `[Authorize]`.
+- Authentication: `BB.Security` JWT bearer, plus reading `access_token` from the query string **only** for requests
+  under `/hubs/` (WebSockets cannot send headers). `IUserIdProvider` = the token's `sub`.
+- `HttpConnectionDispatcherOptions.CloseOnAuthenticationExpiration = true`: the connection closes when the access token
+  expires (15 min) and the client reconnects with a fresh token, which also re-checks permissions.
+- Transports: WebSockets only. `KeepAliveInterval` 15 s, `ClientTimeoutInterval` 30 s.
+- Methods (client → server):
+  - `Subscribe(topic)` → `{ status: "ok" | "forbidden" | "unknown" }`. Unknown topic (no manifest declares it) or
+    missing permission → not added. Adds the connection to group `topic`.
+  - `Unsubscribe(topic)`.
+  - Nothing else in v1: business commands stay HTTP APIs (validation, audit, idempotency).
+- Events (server → client): `changed` (a `RealtimeChange` without `UserId`), `resync` (no payload).
+- Every connection is also in the user's group automatically (SignalR `Clients.User`).
+
+### Kafka → hub
+
+- One `BackgroundService` consumer, **one consumer group** `notification-realtime` for all Notification pods, so each
+  message is sent once; partitions cap active consumers (3) and that is fine because forwarding is cheap.
+- `UserId` set → `Clients.User(userId)`, else `Clients.Group(topic)`; commit the offset after sending. No inbox table:
+  duplicates are harmless (invalidation is idempotent).
+- Messages older than a limit (e.g. 2 min, configurable) are skipped with a debug log (a backlog after an outage must not
+  flood clients; they get `resync` anyway).
+- A second consumer reads the whole compacted manifest topic into memory (like the permission snapshot consumer) and
+  makes the service ready once caught up.
+
+### SignalR backplane
+
+- `AddSignalR().AddStackExchangeRedis(...)` on `Redis:Coordination`, `ChannelPrefix = "{env}:signalr"`. A pod subscribes
+  only to the group/user channels of its own connections.
+- **`resync`:** when a pod's backplane connection is restored after a failure, it sends `resync` to **its own local
+  connections only** (local connection registry maintained in `OnConnectedAsync` / `OnDisconnectedAsync`), not
+  `Clients.All` (that would make every client on every pod refetch at once).
+- Shutdown: honour `SIGTERM` (Kestrel closes connections, clients reconnect elsewhere with jitter). The pod spec later
+  needs `terminationGracePeriodSeconds` ≥ 30 and a `preStop` delay so the endpoint leaves the Service first.
+
+### Readiness
+
+`/health/ready` = permission cache warm + manifest topic caught up. Not Redis (D10), not the realtime topic consumer.
+
+### Routing
+
+- Development: `Web.Bff` YARP route `notification-hubs`: `/hubs/{**catch-all}` → cluster `notification`
+  (`http://localhost:5065` in Development, `http://notification-api:8080/` otherwise), `AuthorizationPolicy: anonymous`
+  (the hub authenticates itself; the BFF's bearer check cannot see a query-string token). YARP proxies WebSockets.
+- Production: ingress rule `/hubs` → Notification Service directly (D11); idle/read timeout ≥ 60 s (more than twice the
+  keep-alive). Documented in `backend/README.md` until Helm charts exist.
+
+---
+
+## 7. Frontend realtime client
+
+- Package `@microsoft/signalr` (pin the version).
+- `shared/realtime/`: connection factory, `RealtimeProvider` (in `app/providers`, inside the auth and query providers),
+  hooks. Place files according to the frontend structure rules (eslint boundaries) and the existing generators.
+- Connection: `withUrl('/hubs/notification', { transport: WebSockets, skipNegotiation: true, accessTokenFactory })`
+  where `accessTokenFactory` reuses the refresh-aware `accessToken()` from `shared/api/httpClient.ts` (export it; never a
+  second refresh path). Start only when signed in; stop on sign-out.
+- Reconnect policy: retry forever with exponential backoff (1 s → 30 s cap) **plus random jitter**, so a pod shutdown
+  does not cause a reconnect storm.
+- `useRealtimeTopic(topic, queryKeys)`: ref-counted subscription per topic (several components share one); on `changed`
+  for that topic → `queryClient.invalidateQueries` for the given keys.
+- On `onreconnected`: **re-subscribe every active topic** (groups are per connection and were lost) and invalidate all
+  active queries. On `resync`: invalidate all active queries.
+- First use: the warehouses drop-down in the customer form (Sales) and the Inventory warehouses list update without a
+  refresh when another user (or tab) adds, edits or deletes a warehouse.
+- `staleTime` policy: queries covered by a realtime topic may use a longer `staleTime` (e.g. 5 min); everything else
+  keeps the 30 s default.
+- Vite dev server proxy for `/hubs` with `ws: true` (to `Web.Bff`), next to the existing `/api` proxy.
+- Tests (Vitest): ref-counting, resubscribe on reconnect, invalidation on `changed` / `resync`, no connection when
+  signed out. MSW does not proxy WebSockets: mock the connection factory.
+
+---
+
+## 8. Web.Bff and Identity on shared state
+
+Replaces phase 4 of the Astra review plan's storage choice (Oracle `BFFSESSION`) with the Coordination Redis; its
+acceptance cases still apply (§11, C5/C6).
+
+### Data Protection key rings
+
+- `Web.Bff`: `PersistKeysToStackExchangeRedis(coordination, "{env}:dp:web-bff")`, application name unchanged
+  (`Company.Web.Bff`), purposes and cookie names unchanged.
+- Identity: its own ring `{env}:dp:identity` (never shared with the BFF).
+- Outside Development, keys are encrypted at rest (`ProtectKeysWithCertificate`, certificate from a Kubernetes secret);
+  configuration is required, startup fails without it.
+- Switching to the shared ring invalidates existing development cookies once (sign in again). Note it in the README.
+
+### Refresh single-flight across pods (`RefreshCoordinator`)
+
+Requirements (same behaviour as today, now across pods):
+
+1. Same refresh token presented on two pods at the same time → **exactly one** call to Identity; both callers get the
+   same new tokens.
+2. Within `RefreshSharingWindow` after a successful refresh, the same old token gets the same result (two tabs, retry).
+3. Sign-out revokes the whole chain: an older cookie can neither pick up a shared result nor refresh.
+4. The refresh token itself is never stored; keys use the existing SHA-256 fingerprint; shared results are encrypted with
+   a dedicated Data Protection purpose.
+
+Design outline (implementer may refine, must keep the requirements and document the result):
+
+- Claim: `SET {env}:bff:refresh:{fp}:lock {ownerId} NX PX {lockTtl}`.
+- Owner: check revocation, call Identity, store the encrypted result at `{env}:bff:refresh:{fp}:result` with TTL
+  `RefreshSharingWindow`, link `{fp-of-new-token}` → `{fp}` for the chain, notify waiters (pub/sub on
+  `{env}:bff:refresh-done` or short polling).
+- Waiters: wait for the result up to a bound; if the owner died after Identity consumed the token and no result appeared,
+  answer **401 (session over)**, never retry Identity with a consumed token.
+- Sign-out: write `{env}:bff:revoked:{fp}` for every fingerprint in the chain (TTL = refresh cookie lifetime), delete
+  shared results, then revoke at Identity as today.
+- Redis unavailable: refresh answers **503** (retryable). The frontend already treats 503 as retryable; check it.
+
+### Rate limiting
+
+- Fixed windows as today, counters in Redis (`INCR` + `PEXPIRE` in one Lua script) under
+  `{env}:ratelimit:{policy}:{partition}:{window}`; the limit applies across all pods.
+- Use a maintained library if one fits ASP.NET Core `RateLimiter` on .NET 10 cleanly; otherwise a small
+  `RateLimiter`/`PartitionedRateLimiter` implementation in `Web.Bff/RateLimiting/`.
+- Redis unavailable: fall back to the current in-memory limiter per pod (log once), never fail open completely.
+
+---
+
+## 9. Many pods: rules and failure behaviour
+
+| Situation | What happens | Bound / mitigation |
+|---|---|---|
+| Write on pod A, L1 copies on pods B, C | FusionCache backplane evicts them | If the message is lost: L1 duration (60 s) |
+| Pod dies after commit, before invalidation | L2 keeps the old value | L2 duration (10 min). Realtime message is in the outbox, so clients still refetch (and may read the stale cache until TTL; acceptable for v1, see §12) |
+| Pod B reads old value from Oracle just before A's commit and writes it to the cache after A's invalidation | Stale entry | L2 duration; do not cache data where this matters |
+| Cold key requested on 10 pods at once | ≤ 1 factory call per pod | Acceptable; per-key distributed lock only for expensive queries (later) |
+| Rolling deploy changes a cached DTO | Old and new pods share L2 | Version in the key (`v2`) |
+| Redis (cache role) down | Every read goes to Oracle | Fail-safe serves last values; no pool increase; watch the Oracle connection budget |
+| Redis (coordination role) down | Backplanes stop; refresh → 503; rate limits per pod; DP keys already loaded keep working | On restore: FusionCache auto-recovery, Notification `resync`, clients refetch |
+| Redis Sentinel failover | Seconds of errors | Same as above; `AbortOnConnectFail = false` |
+| Notification pod stops | Its clients reconnect to other pods | Jittered backoff; resubscribe; invalidate on reconnect |
+| Scale out Notification | Existing connections stay where they are | Known; autoscaling on connections per pod needs metrics (later) |
+| Kafka consumer pods > partitions | Extra pods do not consume | They still serve connections; forwarding is cheap |
+| User loses a permission while connected | Stays in the group until the token expires (≤ 15 min) | Messages are thin; data is refetched through permission-checked APIs |
+| Two tabs refresh on two BFF pods | One Identity call, shared result | §8 |
+| BFF rolling deploy | Cookies still readable | Shared Data Protection ring |
+
+---
+
+## 10. Security requirements
+
+- Redis: password (ACL users per role in production), TLS in production, never exposed outside the cluster.
+- Never cache or publish tokens, passwords, or secrets. Cache keys and realtime messages contain ids, never personal data
+  (names, emails, phone numbers).
+- Shared refresh results are encrypted (Data Protection purpose); refresh tokens appear only as fingerprints.
+- Data Protection key rings encrypted at rest outside Development.
+- Hub: authenticated only; subscriptions fail closed (unknown topic or missing permission → not added); the query-string
+  token is accepted only under `/hubs/`; no business commands over the hub.
+- The ingress / YARP route for `/hubs` must not log query strings.
+
+---
+
+## 11. Phases and deliverables
+
+Each phase runs in **its own session**, one at a time, on branch `feature/caching-realtime` (one writer at a time).
+Each phase ends with a green build (0 warnings), green tests, a demo, an **"As built"** note under the phase (what was
+done, versions pinned, deviations, test counts) and the status line at the top of this document updated. Run .NET
+commands from `backend/` (SDK in `global.json`). Follow `SCAFFOLD-REVIEW.md` for folder placement and the existing
+reference slices for layering. Commit per phase; do not push unless the user asks.
+
+### Phase C0: This plan
+
+- **Deliverables:** this document. **Done** 2026-12-09.
+
+### Phase C1: Redis and BB.Redis
+
+- **Deliverables:**
+  - `backend/docker-compose.redis.yml` (Valkey + RedisInsight, §4 Development); `backend/README.md` section (start,
+    stop, password, RedisInsight URL, the two roles).
+  - `BuildingBlocks/BB.Redis` (§4): options + validation, two multiplexers, prefix helper, connection event logging,
+    `redis` health check (not readiness). Added to `Company.sln` and the relevant `.slnf` files.
+  - `Redis` section in `appsettings.Development.json` of the services that will use it in later phases (Inventory,
+    Sales, Audit, Web.Bff, Identity) — config only, no use yet.
+  - Packages in `Directory.Packages.props` (`StackExchange.Redis`, Testcontainers for Redis if adopted for tests).
+- **Tests:** options validation (Development vs other environments), prefix shapes, a pod starts with Redis stopped
+  (`AbortOnConnectFail = false`), health check reports down without affecting `/health/ready`.
+- **Demo:** `docker compose -f docker-compose.redis.yml up -d`; RedisInsight shows the server; a service with
+  `AddPlatformRedis` starts and logs "connected"; stopping Redis logs one failure, restarting logs one restore.
+
+### Phase C2: BB.Caching and the first cached reads
+
+- **Deliverables:**
+  - `BuildingBlocks/BB.Caching` (§5): `AddPlatformCaching`, FusionCache + L2 + backplane + `AsHybridCache()`,
+    defaults from `Caching` configuration, `ICacheInvalidator` port in `BB.Application` and its implementation.
+  - Inventory: cached warehouse by id + list, invalidation in the command handlers (and republish).
+  - Sales: cached warehouse list, invalidation in `WarehouseEventsHandler`.
+  - Audit: `/facets` moved from `IMemoryCache` to `HybridCache`.
+  - Architecture test: business layers do not reference `BB.Redis` / StackExchange.Redis directly.
+- **Tests:** hit/miss, invalidation after commit (not on rollback), tag invalidation, key versioning, fail-safe when the
+  factory throws, Redis down → reads still served from Oracle. Integration test with **two hosts** sharing one Redis: a
+  write on host A evicts host B's L1.
+- **Demo:** two Inventory instances (5071 and a second port); list warehouses on both (second call served from cache:
+  visible in logs/RedisInsight), edit on one, the other returns the new value immediately; stop Redis, the list still
+  works.
+
+### Phase C3: Notification service (realtime backend)
+
+- **Deliverables:**
+  - `Platform/Notification` projects (§6), `Notification.slnf`, Dockerfile, README update, port 5065.
+  - `Platform.Notification.Client`: `AddPlatformRealtime`, `IRealtimeNotifier` (outbox), manifest publisher.
+  - Kafka topics in `docker-compose.kafka.yml`.
+  - Hub with auth, `CloseOnAuthenticationExpiration`, `Subscribe`/`Unsubscribe`, permission check against manifests +
+    `PermissionCache`, user groups, Redis backplane, local connection registry and `resync`.
+  - Kafka → hub consumer (one group), age limit.
+  - Inventory adopts the client: warehouse create/update/delete/republish emit `inventory.warehouses` changes. Sales
+    emits `sales.warehouses` from the projection handler (so screens reading the Sales copy refresh after it updated).
+  - `Web.Bff` YARP route `/hubs/{**catch-all}` (§6 Routing); `backend/README.md`: run steps and the production ingress
+    note.
+- **Tests:** subscribe allowed / forbidden / unknown topic; token in query string accepted only under `/hubs/`;
+  consumer sends to group vs user; old messages skipped; `resync` goes to local connections only; outbox row written in
+  the same transaction (rolled back with it). Integration: **two Notification hosts on one Redis**, client on host A
+  receives a message consumed by host B.
+- **Demo:** a small .NET or browser console client connected through `Web.Bff` to one of two Notification instances
+  receives `changed` when a warehouse is edited in Inventory.
+
+### Phase C4: Frontend realtime
+
+- **Deliverables:** §7: `@microsoft/signalr`, `shared/realtime`, `RealtimeProvider`, `useRealtimeTopic`, reconnect
+  policy with jitter, resubscribe + invalidate on reconnect, `resync`, Vite `/hubs` proxy, warehouses screens wired,
+  `staleTime` policy. Frontend README/docs updated.
+- **Tests:** §7 Vitest cases; typecheck and lint clean.
+- **Demo:** two browsers (two users with the right permissions): adding a warehouse in Inventory appears in the other
+  browser's customer-form drop-down without a refresh; a user without `Inventory.Warehouses.View` gets `forbidden` and
+  no messages; stopping one Notification instance → the browser reconnects to the other and keeps receiving.
+
+### Phase C5: Web.Bff and Identity on shared state
+
+- **Deliverables:** §8: shared Data Protection rings (BFF, Identity) with at-rest protection outside Development;
+  distributed `RefreshCoordinator`; Redis-backed rate limiting with local fallback; README notes (one-time re-sign-in).
+- **Tests:** two `Web.Bff` hosts on one Redis: cookie issued by A read by B; concurrent refresh with the same cookie on
+  A and B → exactly one Identity call (fake Identity counts calls), both get the same tokens; sign-out racing a refresh
+  → neither old nor new cookie can refresh on either host; owner dies mid-flight → 401 not a second Identity call; Redis
+  down → refresh 503, rate limiting falls back; rate limit counted across both hosts. Frontend tests for 401/503 refresh
+  handling still green.
+- **Demo:** two BFF instances behind one origin (see C6 setup), sign in on one, refresh and use the app through the
+  other, sign out; two tabs refreshing at once stay signed in.
+
+### Phase C6: Many-pod verification
+
+- **Deliverables:** `backend/docker-compose.multipod.yml` (or a script) running **2–3 instances** each of Inventory,
+  Sales, Notification and `Web.Bff` from their Dockerfiles behind an nginx that load-balances round-robin and routes
+  `/hubs` straight to Notification (emulating the production ingress, WebSocket upgrade, read timeout); a runbook
+  section; results recorded in "As built".
+- **Checks:** sign-in and refresh across pods; cache coherence across Inventory pods; realtime to clients on different
+  Notification pods; stop one pod of each kind during use; restart Redis (cache and backplane recover, clients
+  `resync`); rolling restart of each deployment with the app in use. Record what the user saw and recovery times.
+- **Out of this phase:** load testing and the other multi-pod items of the review (outbox ownership, background jobs,
+  migrations as a job, Oracle budget, readiness on Oracle) — they resume with the review rounds after this plan.
+
+---
+
+## 12. Still open
+
+- **Production Redis server:** Valkey (BSD) or Redis (RSAL/SSPL/AGPL) — decide with whoever runs the cluster and legal.
+  Self-hosted in Kubernetes (operator / chart) or managed.
+- **Cache vs coordination instances in production:** recommended separate; confirm sizing.
+- **Data Protection key ring storage:** Coordination Redis with AOF (this plan) vs a Kubernetes-mounted volume or Oracle,
+  if operations does not want durable data in Redis.
+- **Realtime after a crash between commit and invalidation:** the client may refetch a stale cached value; if a screen
+  needs stronger freshness, invalidate from the service's own integration event as well (later).
+- **Guaranteed notifications (inbox):** persisted per-user notifications in Notification (Oracle schema), unread count,
+  fetch missed since last seen.
+- **Devices** (cameras, gate barriers): commands with acknowledgement, timeout, idempotency, permission and audit; likely
+  an edge agent at the site speaking the vendors' protocols and connecting out to the platform (SignalR .NET client or
+  MQTT). Needs its own discussion and plan.
+- **Autoscaling Notification** on connections per pod (needs a metrics pipeline).
+- **Gateway output cache** for shared lookup routes (D2).
+- **Hub subscriptions after a permission is revoked**: re-evaluate groups on permission snapshot changes instead of
+  waiting for token expiry.
+
+---
+
+## 13. Out of scope
+
+- Email / SMS / push channels of the Notification service.
+- Client-to-client messaging, presence, chat.
+- Azure SignalR Service or any hosted realtime service.
+- Caching in the browser beyond React Query (service workers, offline).
+- The other items of PLATFORM-CHALLENGES.md and the Astra review (they resume after this plan).
