@@ -16,10 +16,15 @@ A third example shows **asynchronous messaging between services with Kafka**:
   of the warehouses and offers it as the **Default warehouse** drop-down in the customer form. Add a warehouse in
   Inventory and it appears in Sales within about a second, without Sales ever calling Inventory.
 
+On top of them the platform has its own sign-in (our own tokens), permission-based authorization with an admin
+console, an audit trail of every data change and security event, and technical logs in Elasticsearch + Kibana with an
+error reference the user can send to support. The full list is in [Features](#features).
+
 ---
 
 ## Contents
 
+- [Features](#features)
 - [Architecture](#architecture)
 - [Tech stack](#tech-stack)
 - [Repository layout](#repository-layout)
@@ -34,6 +39,66 @@ A third example shows **asynchronous messaging between services with Kafka**:
 - [Adding new work](#adding-new-work)
 - [Project status](#project-status)
 - [More documentation](#more-documentation)
+
+---
+
+## Features
+
+Everything below is built, merged into `main` and covered by tests. Design notes for the bigger pieces are in
+[docs/AUTH-PLAN.md](docs/AUTH-PLAN.md), [docs/AUDIT-PLAN.md](docs/AUDIT-PLAN.md) and
+[docs/LOGGING-PLAN.md](docs/LOGGING-PLAN.md).
+
+### Business services
+
+| Service | Feature |
+|---|---|
+| **Sales** (`Sales.Api`) | **Customers**: name, email, phone, default warehouse. List with search and paging, create, update, delete. Unique email (`409` with a field error). Keeps its own copy of Inventory's warehouses, fed by Kafka (`GET /api/sales/warehouses`); a warehouse deleted in Inventory stays as inactive and is marked "deleted in Inventory". |
+| **Inventory** (`Inventory.Api`) | **Warehouses**: code, name, location. Full CRUD with search and paging. Publishes `WarehouseCreated` / `Updated` / `Deleted` to Kafka through its outbox; `POST /warehouses/republish` re-sends every warehouse. |
+| **Payments** | Scaffold only (layers in place, no features yet). |
+
+### Platform services
+
+| Service | Feature |
+|---|---|
+| **Gateway** (`Web.Bff`, YARP) | Single entry point: routes `/api/sales`, `/api/inventory`, `/api/identity`, `/api/authz`, `/api/audit` and Identity's sign-in pages. Checks the access token on every `/api/*` call. Sign-in endpoints for the SPA (`/bff/auth/login`, `/token`, `/refresh`, `/logout`, `/me`) with the refresh token in an HttpOnly cookie. Per-IP rate limits on sign-in. One Swagger page for every service. Receives browser errors of signed-in users (`POST /bff/client-errors`). |
+| **Identity** (`Identity.Api`) | Users and our own OpenID Connect server (OpenIddict on Oracle): authorization code + PKCE, one-time refresh tokens, revoke, discovery and JWKS. Login page support: lockout after failed attempts, forced password change on first sign-in. Users admin API: create, edit, disable / enable, reset password, unlock, list and end sessions. Publishes user lifecycle events and security events (`SignInSucceeded`, `SignInFailed`, `UserLockedOut`, `PasswordChanged`, `SessionRevoked`). |
+| **Authorization** (`AuthZ.Api`) | Permission catalog built from the manifests every service publishes (Arabic and English names; removed permissions are marked deprecated). Roles made of permissions, roles given to users (never permissions directly), read-only system role **Platform Administrator**. Publishes every user's effective permissions to a compacted topic, so services and the gateway apply a change within about a second, without a new sign-in. |
+| **Audit** (`Audit.Api`) | Append-only store of **data changes** (who changed which record, from which value to which value) from every service, and of Identity's **security events**. Search with filters and keyset paging, one record's details, history of one record, everything done in one request (by correlation / trace id), filter values, user picker. Retention job (2 years by default, deleted in batches). |
+| Files, MasterData, Notification, Scheduler, Workflow | Folders reserved, nothing built yet. |
+
+### Building blocks (shared libraries)
+
+| Library | What it gives every service |
+|---|---|
+| `BB.Domain` | `Entity`, `AggregateRoot`, `ValueObject`, strongly typed ids, `Result` / `Error` (errors are values), domain events, specifications, business rules. |
+| `BB.Application` | Ports used by use cases: `IOutbox` (publish an integration event in the same transaction), `ICurrentUser`. |
+| `BB.Web` | `Result` → RFC 7807 Problem Details (`400` / `404` / `409` with per-field errors); OpenAPI + Swagger setup and forwarded headers behind the gateway. |
+| `BB.Messaging` | Kafka producer, transactional **outbox** (table, save interceptor, background publisher with retry) and **inbox** consumer base (exactly-once processing by message id). Carries the W3C trace context through Kafka. |
+| `BB.Security` | Validates our JWT against Identity's keys (`AddPlatformAuthentication`), `ICurrentUser` from the token. |
+| `BB.Observability` | Technical logging for every service and the gateway: `ILogger<T>` lines as ECS JSON (Serilog inside only), direct to Elasticsearch in development and stdout in production; one request line per call; **error id** (`7K3Q-9XMA`) on every unexpected failure, returned in the `500` answer; trace ids across HTTP, Kafka and background jobs; browser error documents (`web-frontend`). |
+| `Platform.Authorization.Client` | Publishes the service's permission manifest, keeps every user's permissions in memory, `.RequirePermission(...)` on endpoints (a service with an unprotected endpoint refuses to start), `/health/ready`. |
+| `Platform.Audit.Client` | EF Core interceptor that records changes of entities marked `IsAuditable(...)` into the service's outbox, in the same transaction as the change (`IsNotAudited()` keeps secrets out). Used by Sales (Customer), Inventory (Warehouse), Authorization (Role, user access) and Identity (User). |
+| `BB.Infrastructure` | Empty, reserved for shared infrastructure code. |
+
+### Frontend (React)
+
+| Area | Feature |
+|---|---|
+| Shell | Layout with topbar, sidebar and mobile drawer; Arabic by default (RTL) and English; error pages; modules and routes guarded by permissions (`<Can>`, route and sidebar permissions). |
+| Sign-in | Login page (lockout, rate-limit and forced password change messages), silent token refresh, sign-out, "no access yet" page for users with no permissions. |
+| Sales / Inventory | Customers and Warehouses screens: table, search, paging, create / edit dialogs (Zod validation, server field errors), delete, and a **History** link to the audit trail of the record. |
+| Administration | Overview, Users, Sessions, Roles (permissions grouped by service), User roles, User permissions (with their source role), Permission catalog. |
+| Audit | Audit log (filters, details panel with old / new values, "everything in this request"), Security events, History of one record. |
+| Errors | Every API call sends a W3C `traceparent`. A `5xx` shows a **reference number** with a copy button; a JavaScript crash of a signed-in user is reported to the gateway and shows its own reference. |
+| Tooling | Typed API clients generated from each service's OpenAPI (orval + React Query); plop generators for modules and features; Vitest + MSW tests. |
+
+### Infrastructure (local development, Docker)
+
+| Piece | Feature |
+|---|---|
+| Oracle Free 23 | One schema per service: `SALES`, `INVENTORY`, `IDENTITY`, `AUTHZ`, `AUDITLOG`. EF migrations applied on startup in Development. |
+| Kafka 4.1 (KRaft) + Kafka UI | Topics for warehouses, users, security events, audit entries, permission manifests and effective permissions (compacted). |
+| Elasticsearch + Kibana 9.6.0 | Security on, ILM retention (14 days in development), one data stream per service, saved searches **Errors**, **Error by id**, **Request story**, **Slow requests**, **Kafka consumer failures**, **Browser errors**. A Filebeat sample for production shipping. |
 
 ---
 
@@ -75,6 +140,12 @@ Key ideas:
 - **Every API call carries our own token.**
   - `/api/*` needs a valid access token, checked by the gateway and again by each service (`BB.Security`); no token → `401`.
   - It also adds the `X-Gateway` and `X-Upstream-Service` response headers, so you can see the hop in the browser's Network tab.
+- **Every change is audited, every failure has a reference.**
+  - Changes of auditable entities and Identity's security events reach the Audit service through the outbox and Kafka.
+    See [Audit trail](#audit-trail).
+  - Technical logs go to Elasticsearch; one trace id follows a user action from the browser to every consumer, and an
+    unexpected failure shows the user an error id that support finds in Kibana. See
+    [Technical logs and error reference](#technical-logs-and-error-reference).
 - **Domain-Driven Design inside each service.**
   - Each service has Domain, Application, Infrastructure, Api and Contracts layers, with strict reference rules.
 - **Contract-first frontend.**
@@ -94,7 +165,9 @@ Key ideas:
 | Messaging | Apache Kafka 4.1 in Docker (KRaft, no ZooKeeper), Confluent.Kafka client, outbox + inbox in `BB.Messaging` |
 | Kafka tooling | Kafka UI (`ghcr.io/kafbat/kafka-ui`) to browse topics, messages and consumer lag |
 | API docs | Microsoft.AspNetCore.OpenApi + Swagger UI |
-| Errors | RFC 7807 Problem Details (`400` / `404` / `409` with per-field errors) |
+| Errors | RFC 7807 Problem Details (`400` / `404` / `409` with per-field errors; `5xx` with an `errorId` and `traceId`) |
+| Identity | OpenIddict (OpenID Connect server, code + PKCE) in `Identity.Api`, JWT bearer validation in `BB.Security` |
+| Technical logs | `ILogger<T>` in code, Serilog + ECS formatting inside `BB.Observability`, Elasticsearch + Kibana 9.6.0 in Docker, Filebeat for production |
 | Frontend | React 19, TypeScript, Vite |
 | Data fetching | TanStack Query + orval-generated clients |
 | Forms | react-hook-form + Zod |
@@ -112,11 +185,11 @@ Company/
 │   ├── BuildingBlocks/          shared technical libraries (BB.*); never reference a service
 │   │   ├── BB.Domain            Entity, AggregateRoot, ValueObject, Result, Error, domain events
 │   │   ├── BB.Web               Result → ProblemDetails, OpenAPI + Swagger setup
-│   │   ├── BB.Messaging         Kafka: producer, outbox (table + publisher), inbox consumer base
+│   │   ├── BB.Messaging         Kafka: producer, outbox (table + publisher), inbox consumer base, trace propagation
 │   │   ├── BB.Application       ports shared by use cases (IOutbox, ICurrentUser)
 │   │   ├── BB.Security          JWT validation against Identity (AddPlatformAuthentication), ICurrentUser implementation
-│   │   └── BB.Infrastructure, BB.Observability
-│   │                            (empty projects reserved for shared code)
+│   │   ├── BB.Observability     technical logs (ECS, Elasticsearch), request lines, error id, browser errors
+│   │   └── BB.Infrastructure    (empty project reserved for shared code)
 │   ├── Services/                business services
 │   │   ├── Sales/               src/ (Domain, Application, Infrastructure, Api, Contracts), tests/, docs/, deploy/
 │   │   ├── Inventory/
@@ -124,12 +197,14 @@ Company/
 │   ├── Platform/                cross-cutting platform services
 │   │   ├── Identity/            Identity.*: users, sign-in, our own OpenID Connect tokens
 │   │   ├── Authorization/       AuthZ.* + Platform.Authorization.Client
-│   │   ├── Audit/               Audit.* + Platform.Audit.Client
+│   │   ├── Audit/               Audit.*: audit trail store and API + Platform.Audit.Client (change capture)
 │   │   └── Files, MasterData, Notification, Scheduler, Workflow   (placeholders)
 │   ├── BFF/Web.Bff/             API gateway (YARP) + sign-in endpoints /bff/auth (Auth/, RateLimiting/)
 │   ├── Tests/                   solution-wide architecture tests
 │   ├── *.slnf                   one solution filter per service
 │   ├── docker-compose.kafka.yml Kafka broker + topic creation + Kafka UI
+│   ├── docker-compose.observability.yml  Elasticsearch + Kibana + setup job
+│   ├── observability/           ILM, templates, roles, Kibana saved searches, Filebeat sample
 │   ├── Directory.Build.props    shared build settings
 │   └── Directory.Packages.props central NuGet versions
 ├── frontend/                    React application
@@ -140,6 +215,7 @@ Company/
 │   └── orval.config.ts          OpenAPI → TypeScript client generation
 ├── docs/architecture.svg       architecture diagram used in this README
 ├── docs/auth-architecture.svg  authentication & authorization diagram
+├── docs/*-PLAN.md               design and as-built notes: AUTH-PLAN, AUDIT-PLAN, LOGGING-PLAN
 └── SCAFFOLD-REVIEW.md           full backend tree and project references
 ```
 
@@ -149,13 +225,13 @@ Company/
 
 | Service | Port (dev) | Gateway route | Database schema | Status |
 |---|---|---|---|---|
-| `Web.Bff` (gateway) | 5016 | — | — | Running: routes Sales, Inventory, Identity and Authorization (`/api/*` needs a token), sign-in endpoints `/bff/auth/*` (`/me` returns the user's permissions from its own snapshot cache), combined Swagger page |
+| `Web.Bff` (gateway) | 5016 | — | — | Running: routes Sales, Inventory, Identity, Authorization and Audit (`/api/*` needs a token), sign-in endpoints `/bff/auth/*` (`/me` returns the user's permissions from its own snapshot cache), browser errors `/bff/client-errors`, combined Swagger page |
 | `Sales.Api` | 5087 | `/api/sales/*` | `SALES` | Working: Customers CRUD; **consumes** warehouse events from Kafka; every endpoint needs a token and a permission |
 | `Inventory.Api` | 5071 | `/api/inventory/*` | `INVENTORY` | Working: Warehouses CRUD; **publishes** warehouse events to Kafka; every endpoint needs a token and a permission |
 | `Identity.Api` | 5061 | `/api/identity/*`, `/identity/connect/authorize`, `/identity/account/*` | `IDENTITY` | Working ([docs/AUTH-PLAN.md](docs/AUTH-PLAN.md) phases 1-3): users, local sign-in, OpenID Connect server (code + PKCE, refresh, revoke); the SPA signs in through it; **publishes** user and security events; `/users` API needs `Identity.*` permissions |
 | `Payments.Api` | — | — | — | Scaffolded |
 | `AuthZ.Api` (Authorization) | 5063 | `/api/authz/*` | `AUTHZ` | Working (auth plan phase 3): permission catalog from the services' manifests, roles, user roles; **consumes** user events and manifests, **publishes** every user's effective permissions |
-| `Audit.Api` | — | — | — | Scaffolded |
+| `Audit.Api` | 5097 | `/api/audit/*` | `AUDITLOG` | Working ([docs/AUDIT-PLAN.md](docs/AUDIT-PLAN.md) phases A-D): **consumes** audit entries from every service, Identity's security and user events; search, record details, entity history; retention job |
 | Files, MasterData, Notification, Scheduler, Workflow | — | — | — | Folders reserved |
 
 ### Ports at a glance (local development)
@@ -168,11 +244,14 @@ Company/
 | 5071 | `Inventory.Api` | `dotnet run` |
 | 5061 | `Identity.Api` | `dotnet run` |
 | 5063 | `AuthZ.Api` (Authorization) | `dotnet run` |
+| 5097 | `Audit.Api` | `dotnet run` |
 | 1521 | Oracle Free 23 (`FREEPDB1`) | Docker container `company-oracle` |
 | **9092** | **Kafka broker**, for the services on the host (`Kafka:BootstrapServers = localhost:9092`) | Docker container `company-kafka` |
 | 19092 | Kafka broker, for containers on the compose network (`kafka:19092`, used by Kafka UI) | same container, not published |
 | 9093 | Kafka KRaft controller (internal) | same container, not published |
 | **8080** | **Kafka UI**: http://localhost:8080 | Docker container `company-kafka-ui` |
+| 9200 | Elasticsearch (bound to `127.0.0.1`) | Docker container `company-elasticsearch` |
+| **5601** | **Kibana**: http://localhost:5601 | Docker container `company-kibana` |
 
 ---
 
@@ -248,7 +327,7 @@ Example: saving a new customer.
    - `CustomersPage` calls `useCreateCustomerMutation()`.
    - The mutation calls the generated `createCustomer()`, which uses `httpClient.httpRequest`. The client adds:
      - the `/api` prefix
-     - `X-Correlation-Id`
+     - a W3C `traceparent` (the trace id that joins every log line of this action)
      - the bearer token (refreshed first through `/bff/auth/refresh` when it is about to expire)
      - JSON headers
    - In development, the Vite dev server proxies `/api/*` to `Web.Bff` on `:5016`.
@@ -262,10 +341,12 @@ Example: saving a new customer.
    - `CustomerEndpoints.CreateCustomer` maps the request to a `CreateCustomerCommand`.
    - `CreateCustomerCommandHandler` runs `Customer.Create(...)`, which applies the domain rules.
    - The handler checks that the email is unique and adds the customer through the repository.
-   - `UnitOfWork.SaveChangesAsync` runs the `INSERT` into `SALES.CUSTOMERS`.
+   - `UnitOfWork.SaveChangesAsync` runs the `INSERT` into `SALES.CUSTOMERS` and, in the same transaction, an audit
+     entry in `SALES.OUTBOX_MESSAGES` (`Platform.Audit.Client`), which reaches the Audit service through Kafka.
 4. **Response:**
    - On success: `201 Created` with a `CustomerDto`. The frontend invalidates the customers list, which refetches.
    - On failure: `400` or `409` Problem Details. The frontend maps them to messages under each form field.
+   - On an unexpected failure: `500` with an `errorId`; the form shows "reference number" with that id.
 
 ---
 
@@ -298,10 +379,11 @@ sequenceDiagram
 | Topic | Producer | Events | Key | Consumer group |
 |---|---|---|---|---|
 | `inventory.warehouses.v1` (3 partitions) | `Inventory.Api` | `WarehouseCreated`, `WarehouseUpdated`, `WarehouseDeleted` | warehouse id | `sales-service` (`Sales.Api`) |
-| `identity.users.v1` (3 partitions) | `Identity.Api` | `UserRegistered`, `UserUpdated`, `UserDeactivated`, `UserReactivated` | user id | `authz-service` (`AuthZ.Api`) |
+| `identity.users.v1` (3 partitions) | `Identity.Api` | `UserRegistered`, `UserUpdated`, `UserDeactivated`, `UserReactivated` | user id | `authz-service` (`AuthZ.Api`), `audit-service` (`Audit.Api`) |
 | `authz.permission-manifests.v1` (3 partitions, **compacted**) | every service (`Platform.Authorization.Client`) | `PermissionsManifest` | service name | `authz-service` (`AuthZ.Api`) |
 | `authz.effective-permissions.v1` (3 partitions, **compacted**) | `AuthZ.Api` | `EffectivePermissionsSnapshot` | user id | every service and `Web.Bff`, each reading it whole from the beginning (no committed group) |
-| `identity.security-events.v1` (3 partitions) | `Identity.Api` | `SignInSucceeded`, `SignInFailed`, `UserLockedOut`, `PasswordChanged`, `SessionRevoked` | user id | none yet (Audit, phase 5) |
+| `identity.security-events.v1` (3 partitions) | `Identity.Api` | `SignInSucceeded`, `SignInFailed`, `UserLockedOut`, `PasswordChanged`, `SessionRevoked` | user id | `audit-service` (`Audit.Api`) |
+| `audit.entries.v1` (3 partitions) | every audited service (`Platform.Audit.Client`, through its outbox) | `AuditEntryRecorded` | `{Service}/{EntityType}/{EntityId}` | `audit-service` (`Audit.Api`) |
 
 How it stays reliable:
 
@@ -355,6 +437,7 @@ docker run -d --name company-oracle -p 1521:1521 \
 docker exec company-oracle createAppUser INVENTORY InventoryDev123 FREEPDB1
 docker exec company-oracle createAppUser IDENTITY IdentityDev123 FREEPDB1
 docker exec company-oracle createAppUser AUTHZ AuthzDev123 FREEPDB1
+docker exec company-oracle createAppUser AUDITLOG AuditDev123 FREEPDB1   # AUDIT is a reserved word in Oracle
 ```
 
 > These passwords are throwaway local values. They match the `appsettings.Development.json` files.
@@ -369,10 +452,22 @@ docker compose -f docker-compose.kafka.yml up -d
 ```
 
 This starts the broker on **localhost:9092**, creates the topics (`inventory.warehouses.v1`, `identity.users.v1`,
-`identity.security-events.v1`, and the compacted `authz.permission-manifests.v1` and `authz.effective-permissions.v1`,
-3 partitions each), and opens
+`identity.security-events.v1`, `audit.entries.v1`, and the compacted `authz.permission-manifests.v1` and
+`authz.effective-permissions.v1`, 3 partitions each), and opens
 **Kafka UI on http://localhost:8080**. `docker compose -f docker-compose.kafka.yml down` removes them, including
 the topic's messages (see the republish note below).
+
+### 2b. Start Elasticsearch and Kibana (technical logs)
+
+From the `backend/` folder:
+
+```bash
+docker compose -f docker-compose.observability.yml up -d
+```
+
+Kibana: **http://localhost:5601** (`elastic` / `ElasticDev123`, local throwaway value), Discover → data view
+**Company logs**. It needs about 3 GB more memory; the services keep working without it (they still log to their
+console). Details, accounts and the `vm.max_map_count` fix: [backend/README.md](backend/README.md#technical-logs-elasticsearch--kibana).
 
 ### 3. Build and run the backend
 
@@ -386,6 +481,7 @@ dotnet run --project Services/Sales/src/Sales.Api --launch-profile http         
 dotnet run --project Services/Inventory/src/Inventory.Api --launch-profile http  # :5071, applies migrations, starts the outbox publisher
 dotnet run --project Platform/Identity/src/Identity.Api --launch-profile http    # :5061, applies migrations, seeds admin + web-bff client
 dotnet run --project Platform/Authorization/src/AuthZ.Api                        # :5063, applies migrations, seeds the Platform Administrator role
+dotnet run --project Platform/Audit/src/Audit.Api                                # :5097, applies migrations, consumes audit entries and Identity's events
 dotnet run --project BFF/Web.Bff --launch-profile http                           # :5016 gateway + /bff/auth
 ```
 
@@ -393,7 +489,8 @@ Identity must be running to sign in; Sales, Inventory and Web.Bff read its signi
 (`Authentication:Authority`) when the first token arrives.
 
 Health checks: `http://localhost:5016/health`, `http://localhost:5087/health`, `http://localhost:5071/health`,
-`http://localhost:5061/health`, `http://localhost:5063/health`. Each of them except Identity also has `/health/ready`:
+`http://localhost:5061/health`, `http://localhost:5063/health`, `http://localhost:5097/health`. Each of them except
+Identity also has `/health/ready`:
 `200` once it has read every user's permissions from Kafka; before that its endpoints answer `403`.
 
 First time only (or after `docker compose … down`): send the existing warehouses to Sales with
@@ -414,7 +511,10 @@ Open http://localhost:5173: you land on the login page. Sign in as `admin` (firs
 - http://localhost:5173/inventory/warehouses
 - http://localhost:5173/authz-admin/overview (**Administration**: users, sessions, roles, user roles, permissions; see
   [Admin console](#admin-console-auth-plan-phase-4))
+- http://localhost:5173/audit/log (**Audit**: data changes, security events, history of a record; see
+  [Audit trail](#audit-trail))
 - http://localhost:8080 (Kafka UI)
+- http://localhost:5601 (Kibana: technical logs)
 
 Try the Kafka example: add a warehouse in **Inventory → Warehouses**, then open **Sales → Customers → New customer**:
 the new warehouse is in the **Default warehouse** drop-down.
@@ -508,6 +608,47 @@ Try it: as `admin`, create a user in **Users**, create a role in **Roles** (for 
 password). Remove the role while they are signed in: their next action shows they lost access, within about a second.
 The Overview lists services whose manifest has not arrived, compared with `AuthZ:Catalog:ExpectedServices`.
 
+### Audit trail
+
+`Audit.Api` (:5097, schema `AUDITLOG`) records **who changed what, when, and from which value to which value**, plus
+Identity's security events. Design: [docs/AUDIT-PLAN.md](docs/AUDIT-PLAN.md).
+
+- **Capture is automatic.** A service marks an entity in its EF Core configuration (`builder.IsAuditable(label: c => c.Name)`);
+  `Platform.Audit.Client` builds one entry per changed entity on `SaveChanges` and puts it in the service's outbox, in
+  the same transaction. A rolled-back change leaves no record; a committed one always reaches Audit
+  (outbox → `audit.entries.v1` → inbox). Audited today: Customer, Warehouse, Role, user access (roles of a user), User.
+  Credentials are `IsNotAudited()`.
+- **Actor:** the signed-in user (name copied at that moment), or `System` for Kafka consumers and background jobs.
+- **Correlation id** = the request's trace id, so "everything done in one request" is one search, and it matches the
+  technical logs in Kibana.
+- **Append-only:** no update or delete endpoint; only the retention job deletes (`Audit:Retention:Days`, 730 by default).
+
+| Screen | URL | Permission |
+|---|---|---|
+| Audit log (filters, details with old / new values) | `/audit/log` | `Audit.Records.View` |
+| Security events (sign-ins, failures with reason, lockouts, password changes, ended sessions) | `/audit/security-events` | `Audit.SecurityEvents.View` |
+| History of one record (also the **History** action in Customers and Warehouses) | `/audit/history/:service/:entityType/:entityId` | `Audit.Records.View` |
+
+The Platform Administrator role has both permissions. A user with only one of them never receives the other category.
+
+### Technical logs and error reference
+
+Technical logs go to **Elasticsearch** and are read in **Kibana** (no logs screen in our dashboard). Design:
+[docs/LOGGING-PLAN.md](docs/LOGGING-PLAN.md); commands and runbook: [backend/README.md](backend/README.md#technical-logs-elasticsearch--kibana).
+
+- Code logs with `ILogger<T>` only. `AddPlatformObservability("<service>")` + `UsePlatformObservability()` in each
+  `Program.cs` write ECS JSON documents, one data stream per service (`logs-company.sales-development`, ...). Development
+  sends them straight to Elasticsearch; production writes them to stdout and Filebeat ships them
+  (`backend/observability/filebeat`).
+- **One trace:** the browser starts a W3C `traceparent` on every call; the gateway, the service, the outbox, Kafka,
+  the consumers and background jobs keep it. Kibana's **Request story** shows every line of one user action.
+- **Error id:** an unexpected failure (`500`, gateway `502` / `503` / `504`, consumer or job failure) gets a short id like
+  `7K3Q-9XMA`, logged once with the exception and returned as `errorId`. The SPA shows it as "رقم المرجع" with a copy
+  button; support pastes it into Kibana's **Error by id**. `4xx` answers are not errors and get no id.
+- **Browser errors** of signed-in users (render crashes, uncaught errors, failed chunk loads) are sent to
+  `POST /bff/client-errors` and stored as `web-frontend` documents with a reference made in the browser.
+- **Never logged:** bodies, tokens, cookies, passwords; the user is identified by `user.id` only.
+
 ---
 
 ## API documentation (Swagger)
@@ -521,7 +662,8 @@ Swagger UI is available in the Development environment only.
 | http://localhost:5016/api/inventory/swagger | Inventory, through the gateway |
 | http://localhost:5016/api/identity/swagger | Identity, through the gateway |
 | http://localhost:5016/api/authz/swagger | Authorization, through the gateway |
-| http://localhost:5087/swagger, http://localhost:5071/swagger, http://localhost:5061/swagger, http://localhost:5063/swagger | Each service directly |
+| http://localhost:5016/api/audit/swagger | Audit, through the gateway |
+| http://localhost:5087/swagger, http://localhost:5071/swagger, http://localhost:5061/swagger, http://localhost:5063/swagger, http://localhost:5097/swagger | Each service directly |
 | `<service>/openapi/v1.json` | Raw OpenAPI document (used by orval) |
 
 "Try it out" on the gateway pages sends real requests through `Web.Bff`. The documents are public, but the API calls
@@ -591,17 +733,22 @@ npm run build                # production build to dist/
 
 ## Project status
 
-- **Working:**
+- **Working** (details in [Features](#features)):
   - Sales → Customers and Inventory → Warehouses, from React through the gateway, the services and Oracle.
-  - Swagger for both services.
+  - Swagger for every service, one page through the gateway.
   - Kafka messaging Inventory → Sales (warehouse events) with outbox/inbox, visible in the customer form's drop-down.
   - Sign-in with our own Identity service: login page, code + PKCE through `Web.Bff`, silent refresh, sign-out; every
     API call needs a valid token (auth plan phases 1-2).
   - Authorization: permission catalog, roles, user roles; every endpoint requires a permission, changes apply within
     about a second (auth plan phase 3).
-- **Not wired yet:**
-  - **Admin console** (users, roles, user roles screens): auth plan phase 4. Until then, use Swagger.
-  - **Other services:** Payments, Audit and the remaining platform services are scaffolds.
+  - Admin console: users, sessions, roles, user roles, user permissions, permission catalog (auth plan phase 4).
+  - Audit trail: data changes from every service and security events, audit screens, retention (audit plan A-D).
+  - Technical logs in Elasticsearch + Kibana, error reference end to end, one trace across Kafka, browser errors
+    (logging plan L0-L5).
+- **Not built yet:**
+  - **Corporate SSO** (OIDC / SAML, users created on first sign-in): auth plan phase 6.
+  - **Other services:** Payments is a scaffold; Files, MasterData, Notification, Scheduler and Workflow are reserved folders.
+  - Open items of each plan: [AUDIT-PLAN §14](docs/AUDIT-PLAN.md#14-still-open), [LOGGING-PLAN §14](docs/LOGGING-PLAN.md#14-still-open).
   - **Docker images and containers:**
     - The gateway's base config targets `http://sales-api:8080` / `http://inventory-api:8080`.
     - `appsettings.Development.json` points it at `localhost`.
@@ -613,6 +760,9 @@ npm run build                # production build to dist/
 
 ## More documentation
 
-- [`backend/README.md`](backend/README.md): backend rules, solution filters, how to run the reference examples, Kafka example details
+- [`docs/AUTH-PLAN.md`](docs/AUTH-PLAN.md): sign-in and authorization design, phases, handover
+- [`docs/AUDIT-PLAN.md`](docs/AUDIT-PLAN.md): audit trail design and as-built notes
+- [`docs/LOGGING-PLAN.md`](docs/LOGGING-PLAN.md): technical logging design, error id, runbook
+- [`backend/README.md`](backend/README.md): backend rules, solution filters, how to run the reference examples, Kafka example details, Elasticsearch + Kibana, runbook "find an error by its reference"
 - [`frontend/README.md`](frontend/README.md): frontend scripts, decisions, open items
 - [`SCAFFOLD-REVIEW.md`](SCAFFOLD-REVIEW.md): full backend project tree and references
