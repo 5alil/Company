@@ -1,0 +1,12 @@
+# Audit API on the shared chart (backend/deploy/helm/platform-service).
+service: audit-api
+image:
+  repository: registry.example.com/company/audit-api
+kafka:
+  user: audit-api
+migrations:
+  enabled: true
+# Secret keys: ConnectionStrings__AuditDb, Redis__Configuration, Redis__Password, plus the observability settings.
+envFromSecrets: [audit-api-settings]
+env:
+  Database__MaxPoolSize: "20"

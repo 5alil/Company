@@ -1,0 +1,52 @@
+{{- if .Values.migrations.enabled }}
+# Round-2 A-09: brings the service's schema up to date once per release, before Helm touches the Deployment. A failed
+# migration fails the release and leaves the running pods alone.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "platform-service.name" . }}-migrate
+  labels:
+    {{- include "platform-service.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ .Values.migrations.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.migrations.activeDeadlineSeconds }}
+  template:
+    metadata:
+      # Not the Deployment's selector labels: the Service and the disruption budget must never pick up this pod.
+      labels:
+        app.kubernetes.io/name: {{ include "platform-service.name" . }}-migrate
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: migration
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "platform-service.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: migrate
+          image: {{ include "platform-service.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["--migrate"]
+          env:
+            {{- include "platform-service.env" . | nindent 12 }}
+          {{- with (include "platform-service.envFrom" .) }}
+          envFrom:
+            {{- . | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- include "platform-service.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            {{- include "platform-service.volumeMounts" . | nindent 12 }}
+      volumes:
+        {{- include "platform-service.volumes" . | nindent 8 }}
+{{- end }}

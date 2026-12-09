@@ -1,4 +1,5 @@
 using BB.Caching;
+using BB.Infrastructure.Persistence;
 using BB.Messaging;
 using BB.Messaging.Outbox;
 using Microsoft.EntityFrameworkCore;
@@ -30,13 +31,16 @@ public static class DependencyInjection
 
     public static IServiceCollection AddSalesInfrastructure(this IServiceCollection services, IConfiguration configuration)
     {
-        var connectionString = configuration.GetConnectionString(ConnectionStringName)
-            ?? throw new InvalidOperationException($"Connection string '{ConnectionStringName}' is not configured.");
+        var connectionString = configuration.GetPlatformConnectionString(ConnectionStringName);
+        var database = configuration.GetDatabaseOptions();
 
+        // Readiness fails while this pod cannot reach Oracle (round-2 A-06).
+        services.AddPlatformDatabaseReadiness<SalesDbContext>(configuration);
         services.AddDbContext<SalesDbContext>((sp, options) => options
             .UseOracle(connectionString, oracle =>
             {
                 oracle.MigrationsHistoryTable("__EFMigrationsHistory", SalesDbContext.Schema);
+                oracle.CommandTimeout(database.CommandTimeoutSeconds());
                 oracle.UseOracleSQLCompatibility(OracleSQLCompatibility.DatabaseVersion23);
             })
             // Audit entries of changed customers go into the outbox of the same save (before the outbox interceptor looks

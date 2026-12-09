@@ -77,6 +77,16 @@ export class NetworkError extends Error {
 
 export const isApiError = (error: unknown): error is ApiError => error instanceof ApiError;
 
+/** Error code of a save refused because the record changed since it was read (round-2 B-01). */
+export const CONCURRENCY_CONFLICT_CODE = 'Concurrency.Conflict';
+
+/**
+ * 409 because someone else saved the record after this form loaded it (the `version` sent is no longer current). The
+ * answer is to reload the record, not to fix a field.
+ */
+export const isConcurrencyConflict = (error: unknown): boolean =>
+  isApiError(error) && error.status === 409 && (error.problem.codes ?? []).includes(CONCURRENCY_CONFLICT_CODE);
+
 export async function toApiError(response: Response, sentTraceId: string | null): Promise<ApiError> {
   let problem: ProblemDetails = { status: response.status, title: response.statusText || undefined };
   const contentType = response.headers.get('content-type') ?? '';

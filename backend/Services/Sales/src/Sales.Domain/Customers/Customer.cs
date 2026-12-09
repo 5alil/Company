@@ -6,7 +6,7 @@ using Sales.Domain.Warehouses;
 namespace Sales.Domain.Customers;
 
 /// <summary>Aggregate Root of the Customers aggregate. Orders reference a customer by <see cref="CustomerId"/>.</summary>
-public sealed partial class Customer : AggregateRoot<CustomerId>
+public sealed partial class Customer : AggregateRoot<CustomerId>, IVersioned
 {
     private Customer(CustomerId id, string name, Email email, string phone, WarehouseId? defaultWarehouseId, DateTime createdAtUtc)
         : base(id)
@@ -30,6 +30,9 @@ public sealed partial class Customer : AggregateRoot<CustomerId>
     public DateTime CreatedAtUtc { get; private init; }
 
     public DateTime? UpdatedAtUtc { get; private set; }
+
+    /// <summary>Optimistic-concurrency version (round-2 B-01): 1 when created, +1 with every change a user makes.</summary>
+    public long Version { get; private set; } = 1;
 
     /// <param name="defaultWarehouseId">Must be an active warehouse; the use case checks that (it needs the repository).</param>
     public static Result<Customer> Create(string? name, string? email, string? phone, WarehouseId? defaultWarehouseId, DateTime nowUtc)
@@ -55,6 +58,7 @@ public sealed partial class Customer : AggregateRoot<CustomerId>
         (Name, Email, Phone) = validated.Value;
         DefaultWarehouseId = defaultWarehouseId;
         UpdatedAtUtc = nowUtc;
+        Version++;
         return Result.Success();
     }
 

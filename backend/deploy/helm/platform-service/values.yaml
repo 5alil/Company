@@ -1,0 +1,104 @@
+# Defaults for every service. A service's own values file (<service>/deploy/helm/values.yaml) sets at least
+# `service`, `image.repository`, `kafka.user` and, for a service with a schema, `migrations.enabled`.
+
+# Short name, e.g. sales-api. Used for the resource names and the `app.kubernetes.io/name` label.
+service: ""
+
+image:
+  repository: ""
+  # Defaults to the chart's appVersion. Pin a digest in production: tag@sha256:...
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# ASPNETCORE_ENVIRONMENT. Anything but Development turns on the production checks (Kafka security, trusted proxies,
+# Redis passwords) and turns off migrate-on-start.
+environment: Production
+
+# Ignored while autoscaling is on. At least 2, so one pod can be drained or lost without an outage.
+replicas: 2
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 70
+
+# Only used when replicas > 1 or autoscaling is on.
+podDisruptionBudget:
+  maxUnavailable: 1
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 512Mi
+
+containerPort: 8080
+
+# The image's unprivileged user: 1654 ("app") in the .NET images; 101 in the frontend's nginx-unprivileged image.
+runAsUser: 1654
+
+probes:
+  # GET /health/ready: Oracle answers, the permission cache is loaded and fresh (round-2 A-06). A pod that fails it is
+  # taken out of the Service, not restarted. failureThreshold x periodSeconds (30 s) rides out a short Oracle blip.
+  readiness:
+    path: /health/ready
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+  # GET /health: the process answers. Never checks a dependency, so an Oracle or Kafka outage restarts nothing.
+  liveness:
+    path: /health
+    periodSeconds: 20
+    timeoutSeconds: 5
+    failureThreshold: 3
+  # Gives the first start (permission snapshot, Kafka join) up to 150 s before liveness counts.
+  startup:
+    path: /health
+    periodSeconds: 5
+    failureThreshold: 30
+
+# Plain settings, as environment variables (configuration keys with "__" for ":"), e.g. Database__MaxPoolSize: "20".
+env: {}
+
+# Secrets with settings as environment variables, one key per setting: ConnectionStrings__SalesDb,
+# Redis__Password, DataProtection__CertificatePassword, ... Created outside the chart (sealed secrets, external secrets
+# operator, vault), so the migration Job, which runs before the release's own resources, can read them too.
+envFromSecrets: []
+
+# Extra volumes (certificates, ...) and where they go.
+volumes: []
+volumeMounts: []
+
+# Kafka through Strimzi (round-2 A-04): SCRAM-SHA-512 over TLS. The user and its ACLs are in
+# backend/deploy/kafka/kafka-users.yaml; Strimzi writes its password to a Secret named after the user.
+kafka:
+  enabled: true
+  bootstrapServers: company-kafka-kafka-bootstrap.kafka.svc:9093
+  # KafkaUser name; also the Secret that holds its password (key "password").
+  user: ""
+  # Strimzi's cluster CA certificate Secret (key "ca.crt"), mounted to check the brokers' certificates.
+  clusterCaSecret: company-kafka-cluster-ca-cert
+
+# Schema migrations (round-2 A-09): `dotnet <Api>.dll --migrate` as a pre-install/pre-upgrade Job, once per release,
+# before any new pod starts. Old pods keep running on the new schema until they are replaced, so a migration must stay
+# backward compatible for one release (add, then drop a release later).
+migrations:
+  enabled: false
+  activeDeadlineSeconds: 600
+  backoffLimit: 1
+
+ingress:
+  enabled: false
+  className: nginx
+  annotations: {}
+  hosts: []
+  #  - host: app.example.com
+  #    paths: [/api, /bff, /identity]
+  tls: []
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

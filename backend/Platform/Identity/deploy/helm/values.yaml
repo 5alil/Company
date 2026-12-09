@@ -1,0 +1,22 @@
+# Identity API on the shared chart (backend/deploy/helm/platform-service).
+service: identity-api
+image:
+  repository: registry.example.com/company/identity-api
+kafka:
+  user: identity-api
+migrations:
+  enabled: true
+# Secret keys: ConnectionStrings__IdentityDb, Redis__Configuration, Redis__Password, the signing/encryption and
+# Data Protection certificate passwords, plus the observability settings. Certificates come in as a volume below.
+envFromSecrets: [identity-api-settings]
+env:
+  Database__MaxPoolSize: "20"
+  DataProtection__CertificatePath: /etc/company-certs/data-protection.pfx
+volumes:
+  - name: certs
+    secret:
+      secretName: identity-api-certs
+volumeMounts:
+  - name: certs
+    mountPath: /etc/company-certs
+    readOnly: true

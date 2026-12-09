@@ -18,5 +18,6 @@ public sealed class InventoryDbContext(DbContextOptions<InventoryDbContext> opti
 
         // OUTBOX_MESSAGES: integration events waiting to be sent to Kafka (BB.Messaging).
         modelBuilder.ApplyConfiguration(new OutboxMessageConfiguration());
+        modelBuilder.ApplyConfiguration(new OutboxLockConfiguration());
     }
 }

@@ -29,6 +29,7 @@ public sealed class AuthZDbContext(DbContextOptions<AuthZDbContext> options) : D
 
         // OUTBOX_MESSAGES: snapshots waiting to be sent to Kafka; INBOX_MESSAGES: manifests and user events already handled.
         modelBuilder.ApplyConfiguration(new OutboxMessageConfiguration());
+        modelBuilder.ApplyConfiguration(new OutboxLockConfiguration());
         modelBuilder.ApplyConfiguration(new InboxMessageConfiguration());
     }
 }

@@ -49,6 +49,8 @@ internal static class TestService
 
         app.MapGet("/customers/{id}", (string id) => TypedResults.Ok(new { id }));
         app.MapGet("/fail", string () => throw new InvalidOperationException("boom"));
+        app.MapPut("/lost-race", string () => throw new Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException("0 rows affected"));
+        app.MapPost("/duplicate", string () => throw new Microsoft.EntityFrameworkCore.DbUpdateException("save failed", new InvalidOperationException("ORA-00001: unique constraint (SALES.UX_CUSTOMERS_EMAIL) violated")));
         app.MapGet("/orders/{id}/fail", string (string id) => throw new InvalidOperationException($"ORA-12541: no listener for order {id}"));
         // Like BB.Web's Result failures: 400 with field errors, 404, 409 problems.
         app.MapPost("/customers", () => TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["Name"] = ["Required"] }));

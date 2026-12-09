@@ -20,4 +20,5 @@ export interface CustomerDto {
   createdAtUtc: string;
   /** @nullable */
   updatedAtUtc: string | null;
+  version: number;
 }

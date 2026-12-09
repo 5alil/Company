@@ -93,7 +93,7 @@ public static class WarehouseEndpoints
     private static async Task<Results<Ok<WarehouseDto>, ProblemHttpResult>> UpdateWarehouse(
         [Description("Warehouse id.")] Guid id, WarehouseRequest request, UpdateWarehouseCommandHandler handler, CancellationToken cancellationToken)
     {
-        var result = await handler.Handle(new UpdateWarehouseCommand(id, request.Code, request.Name, request.Location), cancellationToken);
+        var result = await handler.Handle(new UpdateWarehouseCommand(id, request.Code, request.Name, request.Location, request.Version), cancellationToken);
         return result.IsSuccess ? TypedResults.Ok(result.Value) : result.ToProblem();
     }
 

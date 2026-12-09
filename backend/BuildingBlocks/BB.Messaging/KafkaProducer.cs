@@ -15,13 +15,11 @@ public sealed class KafkaProducer : IDisposable
         var settings = options.Value;
         var config = new ProducerConfig
         {
-            BootstrapServers = settings.BootstrapServers,
-            ClientId = settings.ClientId,
             Acks = Acks.All,
             EnableIdempotence = true,
             // Fail a send after 15 s instead of the 5 min default, so the outbox row records the error and is retried.
             MessageTimeoutMs = 15_000,
-        };
+        }.WithPlatformSettings(settings);
 
         Producer = new ProducerBuilder<string, string>(config)
             .SetErrorHandler((_, error) => logger.LogWarning("Kafka producer: {Reason}", error.Reason))

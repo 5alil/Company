@@ -18,6 +18,13 @@ public static class MessageHeaders
     /// <summary>W3C <c>traceparent</c> (<c>00-&lt;trace id&gt;-&lt;span id&gt;-&lt;flags&gt;</c>): consumers continue this trace.</summary>
     public const string TraceParent = "traceparent";
 
+    /// <summary>Dead-letter headers (round-2 A-03): who gave up on the message, why, and where it came from.</summary>
+    public const string DeadLetterConsumerGroup = "dlq-consumer-group";
+    public const string DeadLetterError = "dlq-error";
+    public const string DeadLetterAttempts = "dlq-attempts";
+    public const string DeadLetterSource = "dlq-source";
+    public const string DeadLetterAtUtc = "dlq-at-utc";
+
     /// <summary>Length of a W3C <c>traceparent</c> of version 00 (the size of the outbox's TRACE_PARENT column).</summary>
     public const int TraceParentLength = 55;
 

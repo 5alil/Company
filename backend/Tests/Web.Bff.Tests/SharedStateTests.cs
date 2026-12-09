@@ -228,8 +228,8 @@ public sealed class SharedStateTests(RedisContainerFixture redis) : IAsyncLifeti
     [Fact]
     public async Task The_rate_limit_is_counted_across_both_pods()
     {
-        await using var a = await StartHostAsync(new Dictionary<string, string?> { ["RateLimiting:SignInFlow:PermitLimit"] = "4" }, "rl");
-        await using var b = await StartHostAsync(new Dictionary<string, string?> { ["RateLimiting:SignInFlow:PermitLimit"] = "4" }, "rl");
+        await using var a = await StartHostAsync(new Dictionary<string, string?> { ["RateLimiting:SignInFlowPerIp:PermitLimit"] = "4" }, "rl");
+        await using var b = await StartHostAsync(new Dictionary<string, string?> { ["RateLimiting:SignInFlowPerIp:PermitLimit"] = "4" }, "rl");
 
         var statuses = new List<HttpStatusCode>();
         foreach (var host in new[] { a, b, a, b, a, b })

@@ -22,7 +22,8 @@ public sealed record AuthorizationRequest(string CodeVerifier, string State, str
 public sealed class AuthCookies(IDataProtectionProvider dataProtection, IOptions<BffAuthOptions> options, TimeProvider time)
 {
     public const string Path = "/bff/auth";
-    private const string SignInCookie = "company.signin";
+    public const string SignInCookieName = "company.signin";
+    private const string SignInCookie = SignInCookieName;
     private const string RefreshCookieName = "company.refresh";
 
     private readonly ITimeLimitedDataProtector signInProtector =

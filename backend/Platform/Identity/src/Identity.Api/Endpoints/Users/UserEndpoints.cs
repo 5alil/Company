@@ -138,7 +138,7 @@ public static class UserEndpoints
 
     private static async Task<Results<Ok<UserDto>, ProblemHttpResult>> UpdateUser(
         [Description("User id.")] Guid id, UpdateUserRequest request, UpdateUserCommandHandler handler, CancellationToken cancellationToken) =>
-        ToOk(await handler.Handle(new UpdateUserCommand(id, request.Email, request.DisplayName), cancellationToken));
+        ToOk(await handler.Handle(new UpdateUserCommand(id, request.Email, request.DisplayName, request.Version), cancellationToken));
 
     private static async Task<Results<Ok<UserDto>, ProblemHttpResult>> DisableUser(
         [Description("User id.")] Guid id, DisableUserCommandHandler handler, CancellationToken cancellationToken) =>

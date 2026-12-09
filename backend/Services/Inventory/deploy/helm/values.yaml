@@ -1,0 +1,12 @@
+# Inventory API on the shared chart (backend/deploy/helm/platform-service).
+service: inventory-api
+image:
+  repository: registry.example.com/company/inventory-api
+kafka:
+  user: inventory-api
+migrations:
+  enabled: true
+# Secret keys: ConnectionStrings__InventoryDb, Redis__Configuration, Redis__Password, plus the observability settings.
+envFromSecrets: [inventory-api-settings]
+env:
+  Database__MaxPoolSize: "20"

@@ -21,4 +21,5 @@ export interface UserDto {
   updatedAtUtc: string | null;
   /** @nullable */
   lastSignInAtUtc: string | null;
+  version: number;
 }

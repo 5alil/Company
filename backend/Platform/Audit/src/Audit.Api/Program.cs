@@ -31,6 +31,14 @@ builder.Services.AddPlatformAuthorization(builder.Configuration, AuditPermission
 
 var app = builder.Build();
 
+// Round-2 A-09: `dotnet Audit.Api.dll --migrate` brings the AUDIT schema up to date and exits. The Helm chart runs it
+// once per release, as a pre-install/pre-upgrade Job, before any new pod starts; pods only migrate in Development.
+if (args.Contains("--migrate", StringComparer.Ordinal))
+{
+    await app.Services.MigrateAuditDatabaseAsync();
+    return;
+}
+
 app.UsePlatformObservability();
 app.UseGatewayForwardedHeaders();
 

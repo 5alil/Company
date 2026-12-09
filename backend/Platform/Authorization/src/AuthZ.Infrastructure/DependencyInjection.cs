@@ -8,6 +8,7 @@ using AuthZ.Infrastructure.Persistence;
 using AuthZ.Infrastructure.Persistence.ReadModels;
 using AuthZ.Infrastructure.Persistence.Repositories;
 using AuthZ.Infrastructure.Time;
+using BB.Infrastructure.Persistence;
 using BB.Messaging;
 using BB.Messaging.Outbox;
 using Microsoft.EntityFrameworkCore;
@@ -29,13 +30,16 @@ public static class DependencyInjection
 
     public static IServiceCollection AddAuthZInfrastructure(this IServiceCollection services, IConfiguration configuration)
     {
-        var connectionString = configuration.GetConnectionString(ConnectionStringName)
-            ?? throw new InvalidOperationException($"Connection string '{ConnectionStringName}' is not configured.");
+        var connectionString = configuration.GetPlatformConnectionString(ConnectionStringName);
+        var database = configuration.GetDatabaseOptions();
 
+        // Readiness fails while this pod cannot reach Oracle (round-2 A-06).
+        services.AddPlatformDatabaseReadiness<AuthZDbContext>(configuration);
         services.AddDbContext<AuthZDbContext>((sp, options) => options
             .UseOracle(connectionString, oracle =>
             {
                 oracle.MigrationsHistoryTable("__EFMigrationsHistory", AuthZDbContext.Schema);
+                oracle.CommandTimeout(database.CommandTimeoutSeconds());
                 oracle.UseOracleSQLCompatibility(OracleSQLCompatibility.DatabaseVersion23);
             })
             // Audit entries of changed roles and user roles go into the outbox of the same save (before the outbox

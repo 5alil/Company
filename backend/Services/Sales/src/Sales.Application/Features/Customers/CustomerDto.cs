@@ -4,6 +4,7 @@ namespace Sales.Application.Features.Customers;
 /// <param name="DefaultWarehouseId">Optional default warehouse (Sales' copy of an Inventory warehouse).</param>
 /// <param name="DefaultWarehouseName">"CODE - Name" of that warehouse, or null when none is set.</param>
 /// <param name="DefaultWarehouseActive">False when Inventory has since deleted that warehouse; null when none is set.</param>
+/// <param name="Version">Send it back with an update (round-2 B-01, optimistic concurrency).</param>
 public sealed record CustomerDto(
     Guid Id,
     string Name,
@@ -13,7 +14,8 @@ public sealed record CustomerDto(
     string? DefaultWarehouseName,
     bool? DefaultWarehouseActive,
     DateTime CreatedAtUtc,
-    DateTime? UpdatedAtUtc);
+    DateTime? UpdatedAtUtc,
+    long Version);
 
 /// <summary>One page of results.</summary>
 public sealed record PagedResult<T>(IReadOnlyList<T> Items, int TotalCount, int Page, int PageSize);

@@ -91,7 +91,7 @@ public static class RoleEndpoints
 
     private static async Task<Results<Ok<RoleDto>, ProblemHttpResult>> UpdateRole(
         [Description("Role id.")] Guid id, RoleRequest request, UpdateRoleCommandHandler handler, CancellationToken cancellationToken) =>
-        ToOk(await handler.Handle(new UpdateRoleCommand(id, request.Name, request.Description, request.Permissions), cancellationToken));
+        ToOk(await handler.Handle(new UpdateRoleCommand(id, request.Name, request.Description, request.Permissions, request.Version), cancellationToken));
 
     private static async Task<Results<NoContent, ProblemHttpResult>> DeleteRole(
         [Description("Role id.")] Guid id, DeleteRoleCommandHandler handler, CancellationToken cancellationToken)

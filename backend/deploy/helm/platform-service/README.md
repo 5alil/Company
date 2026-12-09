@@ -1,0 +1,63 @@
+# platform-service chart (round-2 A-09)
+
+One chart for every backend service and the SPA. Each one's settings are in its own values file:
+
+| Service | Values file | Schema migration |
+|---|---|---|
+| sales-api | `Services/Sales/deploy/helm/values.yaml` | yes |
+| inventory-api | `Services/Inventory/deploy/helm/values.yaml` | yes |
+| identity-api | `Platform/Identity/deploy/helm/values.yaml` | yes |
+| authz-api | `Platform/Authorization/deploy/helm/values.yaml` | yes |
+| audit-api | `Platform/Audit/deploy/helm/values.yaml` | yes |
+| notification-api | `Platform/Notification/deploy/helm/values.yaml` | no |
+| web-bff | `BFF/deploy/helm/values.yaml` | no |
+| frontend | `frontend/deploy/helm/values.yaml` | no |
+
+Payments has no endpoints yet and no values file.
+
+```sh
+helm upgrade --install sales-api backend/deploy/helm/platform-service \
+  -f backend/Services/Sales/deploy/helm/values.yaml --set image.tag=1.4.0 -n company
+```
+
+## What it creates
+
+- **Deployment.** Runs as a non-root user (1654 for .NET, 101 for nginx) with a read-only root filesystem, no added
+  capabilities and no service-account token. It rolls out with `maxUnavailable: 0`, and pods are spread over nodes.
+  - Readiness is `/health/ready`: Oracle and the permission cache. A pod that fails it leaves the Service but is
+    not restarted.
+  - Liveness and startup are `/health`, which checks the process only.
+- **Service** (ClusterIP, port 80 → 8080).
+- **HorizontalPodAutoscaler** with 2 to 6 replicas by CPU, and a **PodDisruptionBudget** (`maxUnavailable: 1`).
+- **Ingress**, when enabled:
+  - Web.Bff takes `/api`, `/bff` and `/identity`.
+  - Notification takes `/hubs`, with long timeouts for WebSockets.
+  - The frontend takes the rest.
+  - There are no sticky sessions.
+- **Migration Job** (`--migrate`), a `pre-install,pre-upgrade` hook. It runs once per release before any new pod. A
+  failed migration fails the release, and the running pods keep going.
+
+## Secrets
+
+The chart creates no Secrets. Each service reads one Secret of settings (`envFromSecrets`), created outside the chart
+(sealed secrets, external secrets operator, vault). Typical keys:
+
+- `ConnectionStrings__<Service>Db`
+- `Redis__Configuration` and `Redis__Password`
+- `DataProtection__CertificatePassword`
+- the observability settings
+
+Because the Secret comes from outside, it already exists when the migration hook runs. The Kafka password comes from
+the Strimzi user Secret (see `backend/deploy/kafka/README.md`).
+
+## Sizing the Oracle pool
+
+Each pod opens at most `Database__MaxPoolSize` connections (default 20). Oracle needs room for
+`MaxPoolSize × maxReplicas` per schema user. With the defaults that is 20 × 6 = 120 for each of the five services
+with a schema, so 600 sessions at full scale. Check `PROCESSES` / `SESSIONS` on the database, or lower the pool size
+or `maxReplicas`.
+
+## Not checked here
+
+The templates have not been rendered on this machine (no Helm installed). Run `helm lint` and `helm template` with
+each values file before the first install.

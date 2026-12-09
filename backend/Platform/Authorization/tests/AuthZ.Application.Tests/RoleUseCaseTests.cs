@@ -66,7 +66,7 @@ public class RoleUseCaseTests
         var other = _f.AddUser("other");
 
         var result = await Update().Handle(
-            new UpdateRoleCommand(role.Id.Value, "Viewer", null, ["Sales.Customers.View", "Inventory.Warehouses.View"]), default);
+            new UpdateRoleCommand(role.Id.Value, "Viewer", null, ["Sales.Customers.View", "Inventory.Warehouses.View"], Version: 1), default);
 
         Assert.True(result.IsSuccess);
         Assert.Equal(2, result.Value.UserCount);
@@ -81,7 +81,7 @@ public class RoleUseCaseTests
         var role = _f.AddRole("Viewer", "Sales.Customers.View");
         _f.AddUser("ahmed", role);
 
-        await Update().Handle(new UpdateRoleCommand(role.Id.Value, "Customer viewer", null, ["Sales.Customers.View"]), default);
+        await Update().Handle(new UpdateRoleCommand(role.Id.Value, "Customer viewer", null, ["Sales.Customers.View"], Version: 1), default);
 
         Assert.Empty(_f.Outbox.Messages);
     }
@@ -93,7 +93,7 @@ public class RoleUseCaseTests
         _f.Roles.Add(role);
 
         var result = await Update().Handle(
-            new UpdateRoleCommand(role.Id.Value, "Old", null, ["Sales.Customers.Export", "Sales.Customers.View"]), default);
+            new UpdateRoleCommand(role.Id.Value, "Old", null, ["Sales.Customers.Export", "Sales.Customers.View"], Version: 1), default);
 
         Assert.True(result.IsSuccess);
     }
@@ -104,7 +104,7 @@ public class RoleUseCaseTests
         await EnsureSystemRoles().Handle(new EnsureSystemRolesCommand(), default);
         var id = SystemRoles.PlatformAdministrator.Id.Value;
 
-        var updated = await Update().Handle(new UpdateRoleCommand(id, "Mine", null, []), default);
+        var updated = await Update().Handle(new UpdateRoleCommand(id, "Mine", null, [], Version: 1), default);
         var deleted = await Delete().Handle(new DeleteRoleCommand(id), default);
 
         Assert.Equal([RoleErrors.SystemRoleReadOnly], updated.Errors);

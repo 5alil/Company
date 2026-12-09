@@ -46,6 +46,14 @@ builder.Services.AddPlatformAuthorization(builder.Configuration, IdentityPermiss
 
 var app = builder.Build();
 
+// Round-2 A-09: `dotnet Identity.Api.dll --migrate` brings the IDENTITY schema up to date and exits. The Helm chart runs it
+// once per release, as a pre-install/pre-upgrade Job, before any new pod starts; pods only migrate in Development.
+if (args.Contains("--migrate", StringComparer.Ordinal))
+{
+    await app.Services.MigrateIdentityDatabaseAsync();
+    return;
+}
+
 app.UsePlatformObservability();
 app.UseGatewayForwardedHeaders();
 app.UseAuthentication();

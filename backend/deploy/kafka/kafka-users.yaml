@@ -1,0 +1,352 @@
+# Kafka users and ACLs, one user per service (round-2 assessment A-04), as Strimzi KafkaUser resources.
+# The broker must run with SASL_SSL (SCRAM-SHA-512) and simple authorization; see README.md in this folder.
+# Strimzi writes each user's password to a Secret of the same name; the Helm chart maps it to Kafka__SaslPassword.
+#
+# The rule that matters most: only authz-api may WRITE authz.effective-permissions.v1. Every pod builds its permission
+# cache from that topic, so a writer there can grant itself any permission.
+#
+# Every user also reads its own permission-cache group "<user>-permission-cache" (assigned partitions, never committed)
+# and the cluster metadata it needs (Describe on the topics it uses).
+---
+# Inventory
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: inventory-api
+  labels:
+    strimzi.io/cluster: company-kafka
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: inventory.warehouses.v1
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: audit.entries.v1
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: authz.permission-manifests.v1
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: notification.realtime.v1
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: notification.realtime-topics.v1
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: authz.effective-permissions.v1
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: group
+          name: inventory-api-permission-cache
+          patternType: literal
+        operations: [Read]
+---
+# Sales
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: sales-api
+  labels:
+    strimzi.io/cluster: company-kafka
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: audit.entries.v1
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: authz.permission-manifests.v1
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: notification.realtime.v1
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: notification.realtime-topics.v1
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: inventory.warehouses.v1.dlq
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: authz.effective-permissions.v1
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: topic
+          name: inventory.warehouses.v1
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: group
+          name: sales-service
+          patternType: literal
+        operations: [Read]
+      - resource:
+          type: group
+          name: sales-api-permission-cache
+          patternType: literal
+        operations: [Read]
+---
+# Identity
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: identity-api
+  labels:
+    strimzi.io/cluster: company-kafka
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: identity.users.v1
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: identity.security-events.v1
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: audit.entries.v1
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: authz.permission-manifests.v1
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: authz.effective-permissions.v1
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: group
+          name: identity-api-permission-cache
+          patternType: literal
+        operations: [Read]
+---
+# Authorization: the ONLY writer of authz.effective-permissions.v1
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: authz-api
+  labels:
+    strimzi.io/cluster: company-kafka
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: authz.effective-permissions.v1
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: audit.entries.v1
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: authz.permission-manifests.v1
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: identity.users.v1.dlq
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: authz.permission-manifests.v1.dlq
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: authz.effective-permissions.v1
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: topic
+          name: authz.permission-manifests.v1
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: topic
+          name: identity.users.v1
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: group
+          name: authz-service
+          patternType: literal
+        operations: [Read]
+      - resource:
+          type: group
+          name: authz-api-permission-cache
+          patternType: literal
+        operations: [Read]
+---
+# Audit
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: audit-api
+  labels:
+    strimzi.io/cluster: company-kafka
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: authz.permission-manifests.v1
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: audit.entries.v1.dlq
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: identity.users.v1.dlq
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: identity.security-events.v1.dlq
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: authz.effective-permissions.v1
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: topic
+          name: audit.entries.v1
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: topic
+          name: identity.users.v1
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: topic
+          name: identity.security-events.v1
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: group
+          name: audit-service
+          patternType: literal
+        operations: [Read]
+      - resource:
+          type: group
+          name: audit-api-permission-cache
+          patternType: literal
+        operations: [Read]
+---
+# Notification
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: notification-api
+  labels:
+    strimzi.io/cluster: company-kafka
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: authz.effective-permissions.v1
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: topic
+          name: notification.realtime.v1
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: topic
+          name: notification.realtime-topics.v1
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: group
+          name: notification-realtime
+          patternType: literal
+        operations: [Read]
+      - resource:
+          type: group
+          name: notification-api-permission-cache
+          patternType: literal
+        operations: [Read]
+---
+# Web.Bff
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: web-bff
+  labels:
+    strimzi.io/cluster: company-kafka
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: authz.effective-permissions.v1
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: group
+          name: web-bff-permission-cache
+          patternType: literal
+        operations: [Read]

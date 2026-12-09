@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createRole, deleteRole, listRoles, listRoleUsers, updateRole } from '@shared/api/generated/authz/authz';
 import type { RoleRequest } from '@shared/api/generated/authz/model';
+import { isConcurrencyConflict } from '@shared/api/problemDetails';
 import { authzAdminKeys } from '../../../shared/api/queryKeys';
 
 /** Every role, system roles first. Also used by the user-roles feature (through this feature's index.ts). */
@@ -40,6 +41,8 @@ export function useUpdateRoleMutation() {
   return useMutation({
     mutationFn: ({ id, request }: { id: string; request: RoleRequest }) => updateRole(id, request),
     onSuccess: invalidate,
+    // Someone else saved first: fetch their version, so reopening the form starts from it.
+    onError: (error) => (isConcurrencyConflict(error) ? invalidate() : undefined),
   });
 }
 

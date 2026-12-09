@@ -40,6 +40,8 @@ internal sealed class CustomerConfiguration : IEntityTypeConfiguration<Customer>
         builder.Property(c => c.UpdatedAtUtc).HasColumnName("UPDATED_AT_UTC")
             .HasConversion(v => v, v => v.HasValue ? DateTime.SpecifyKind(v.Value, DateTimeKind.Utc) : v)
             .IsNotAudited(); // the audit record has its own time
+        // Optimistic concurrency (round-2 B-01): the UPDATE only matches while the row has the version that was read.
+        builder.Property(c => c.Version).HasColumnName("ROW_VERSION").IsConcurrencyToken().IsNotAudited();
 
         builder.Ignore(c => c.DomainEvents);
     }

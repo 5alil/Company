@@ -84,7 +84,9 @@
     "forbiddenActionBody": "Ask an administrator for access.",
     "referenceHint": "Send this number to support so they can find what went wrong.",
     "copyReference": "Copy the reference number",
-    "chunkLoadBody": "A new version of the app is available. Reload the page to continue."
+    "chunkLoadBody": "A new version of the app is available. Reload the page to continue.",
+    "conflictTitle": "Someone else changed this record after you opened it",
+    "conflictBody": "Your changes were not saved. Close this window and open the record again to see the latest values, then make your change again."
   },
   "table": {
     "empty": "No results",

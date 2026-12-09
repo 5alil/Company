@@ -115,7 +115,7 @@ public sealed class CachedWarehouseReadStoreTests : IDisposable
 
         public Guid Add(string code, Guid? id = null)
         {
-            var row = new WarehouseDto(id ?? Guid.NewGuid(), code, "Name", "Location", new DateTime(2026, 12, 9, 0, 0, 0, DateTimeKind.Utc), null);
+            var row = new WarehouseDto(id ?? Guid.NewGuid(), code, "Name", "Location", new DateTime(2026, 12, 9, 0, 0, 0, DateTimeKind.Utc), null, 1);
             _rows[row.Id] = row;
             return row.Id;
         }

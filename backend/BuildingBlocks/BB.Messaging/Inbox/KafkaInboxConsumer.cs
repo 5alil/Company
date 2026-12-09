@@ -19,6 +19,9 @@ namespace BB.Messaging.Inbox;
 /// <item>only then is the offset stored (committed to Kafka in the background).</item>
 /// </list>
 /// A failing handler is retried (the consumer seeks back to the same offset) after <see cref="KafkaOptions.ConsumerRetryDelay"/>.
+/// After <see cref="KafkaOptions.ConsumerMaxAttempts"/> failed attempts, and only while the service's database answers,
+/// the message is copied to <c>{topic}{DeadLetterTopicSuffix}</c> with the dlq-* headers and the partition goes on
+/// (round-2 A-03): one bad message no longer stops every later message of its partition.
 /// <para>
 /// Tracing (docs/LOGGING-PLAN.md §7): each message is handled inside an activity that continues the producer's trace
 /// (<c>traceparent</c> header), so the handler's logs, the outbox messages it enqueues and the audit records it causes
@@ -35,6 +38,12 @@ public abstract class KafkaInboxConsumer<TDbContext>(
     where TDbContext : DbContext
 {
     private readonly KafkaOptions _options = options.Value;
+
+    /// <summary>The exception of the last failed attempt, for the dead-letter headers.</summary>
+    private Exception? _lastFailure;
+
+    /// <summary>Topic that receives the messages this consumer gave up on.</summary>
+    protected string DeadLetterTopic => Topic + _options.DeadLetterTopicSuffix;
 
     /// <summary>Topic to subscribe to.</summary>
     protected abstract string Topic { get; }
@@ -67,15 +76,13 @@ public abstract class KafkaInboxConsumer<TDbContext>(
 
         var config = new ConsumerConfig
         {
-            BootstrapServers = _options.BootstrapServers,
-            ClientId = _options.ClientId,
             GroupId = _options.ConsumerGroupId,
             // A new consumer group starts from the oldest message still in the topic, so nothing is missed.
             AutoOffsetReset = AutoOffsetReset.Earliest,
             // Offsets are stored by hand after a message is handled, and committed in the background.
             EnableAutoCommit = true,
             EnableAutoOffsetStore = false,
-        };
+        }.WithPlatformSettings(_options);
 
         using var consumer = new ConsumerBuilder<string, string>(config)
             .SetErrorHandler((_, error) => logger.LogWarning("Kafka consumer ({Topic}): {Reason}", Topic, error.Reason))
@@ -111,7 +118,8 @@ public abstract class KafkaInboxConsumer<TDbContext>(
 
                 // The same message again after a failure: the next attempt.
                 attempt = Equals(result.TopicPartitionOffset, lastFailed) ? attempt + 1 : 1;
-                if (await HandleMessageAsync(result, attempt, stoppingToken))
+                if (await HandleMessageAsync(result, attempt, stoppingToken)
+                    || await TryDeadLetterAsync(result, attempt, stoppingToken))
                 {
                     consumer.StoreOffset(result);
                     lastFailed = null;
@@ -158,12 +166,86 @@ public abstract class KafkaInboxConsumer<TDbContext>(
         catch (Exception ex)
         {
             message.Activity.SetStatus(ActivityStatusCode.Error);
+            _lastFailure = ex;
             using (BeginErrorScope())
             {
                 logger.LogError(ex, "Handling {EventType} {MessageId} from {Topic} [partition {Partition} @ offset {Offset}] failed (attempt {Attempt}); retrying in {Delay}",
                     eventType, messageId, Topic, result.Partition.Value, result.Offset.Value, attempt, _options.ConsumerRetryDelay);
             }
 
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// After the last allowed attempt: copies the message to <see cref="DeadLetterTopic"/> so the partition can go on.
+    /// Not while the database is unreachable (every message would fail; that is an outage, not a bad message), and not
+    /// when the copy cannot be sent (the message is retried and nothing is lost).
+    /// </summary>
+    /// <returns>True when the message is now in the dead-letter topic and its offset may be stored.</returns>
+    internal async Task<bool> TryDeadLetterAsync(ConsumeResult<string, string> result, int attempt, CancellationToken cancellationToken)
+    {
+        if (_options.ConsumerMaxAttempts <= 0 || attempt < _options.ConsumerMaxAttempts)
+        {
+            return false;
+        }
+
+        await using var scope = scopeFactory.CreateAsyncScope();
+        if (!await DatabaseAnswersAsync(scope.ServiceProvider, cancellationToken))
+        {
+            logger.LogWarning("Not dead-lettering {Topic} [partition {Partition} @ offset {Offset}] after {Attempt} attempts: the database does not answer, so it keeps being retried",
+                Topic, result.Partition.Value, result.Offset.Value, attempt);
+            return false;
+        }
+
+        var headers = new Headers();
+        foreach (var header in result.Message.Headers ?? [])
+        {
+            headers.Add(header.Key, header.GetValueBytes());
+        }
+
+        var error = _lastFailure is null ? "unknown" : $"{_lastFailure.GetType().Name}: {_lastFailure.Message}";
+        headers.Add(MessageHeaders.DeadLetterConsumerGroup, System.Text.Encoding.UTF8.GetBytes(_options.ConsumerGroupId));
+        headers.Add(MessageHeaders.DeadLetterError, System.Text.Encoding.UTF8.GetBytes(error.Length > 1000 ? error[..1000] : error));
+        headers.Add(MessageHeaders.DeadLetterAttempts, System.Text.Encoding.UTF8.GetBytes(attempt.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        headers.Add(MessageHeaders.DeadLetterSource, System.Text.Encoding.UTF8.GetBytes($"{result.Topic}/{result.Partition.Value}/{result.Offset.Value}"));
+        headers.Add(MessageHeaders.DeadLetterAtUtc, System.Text.Encoding.UTF8.GetBytes(timeProvider.GetUtcNow().UtcDateTime.ToString("O", System.Globalization.CultureInfo.InvariantCulture)));
+
+        try
+        {
+            var producer = scope.ServiceProvider.GetRequiredService<KafkaProducer>();
+            await producer.Producer.ProduceAsync(
+                DeadLetterTopic,
+                new Message<string, string> { Key = result.Message.Key, Value = result.Message.Value, Headers = headers },
+                cancellationToken);
+        }
+        catch (ProduceException<string, string> ex)
+        {
+            logger.LogWarning("Could not dead-letter {Topic} [partition {Partition} @ offset {Offset}] to {DeadLetterTopic}: {Reason}; retrying the message",
+                Topic, result.Partition.Value, result.Offset.Value, DeadLetterTopic, ex.Error.Reason);
+            return false;
+        }
+
+        using (BeginErrorScope())
+        {
+            logger.LogError(_lastFailure, "Dead-lettered {EventType} {MessageId} from {Topic} [partition {Partition} @ offset {Offset}] to {DeadLetterTopic} after {Attempt} attempts",
+                result.Message.Headers?.GetString(MessageHeaders.EventType), result.Message.Headers?.GetString(MessageHeaders.MessageId),
+                Topic, result.Partition.Value, result.Offset.Value, DeadLetterTopic, attempt);
+        }
+
+        _lastFailure = null;
+        return true;
+    }
+
+    /// <summary>True when the service's database accepts a connection. Tests override it.</summary>
+    internal virtual async Task<bool> DatabaseAnswersAsync(IServiceProvider services, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await services.GetRequiredService<TDbContext>().Database.CanConnectAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
             return false;
         }
     }

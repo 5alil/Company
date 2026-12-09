@@ -1,0 +1,13 @@
+# Authorization API on the shared chart (backend/deploy/helm/platform-service). The only writer of
+# authz.effective-permissions.v1 (see backend/deploy/kafka/kafka-users.yaml).
+service: authz-api
+image:
+  repository: registry.example.com/company/authz-api
+kafka:
+  user: authz-api
+migrations:
+  enabled: true
+# Secret keys: ConnectionStrings__AuthZDb, plus the observability settings. AuthZ does not use Redis.
+envFromSecrets: [authz-api-settings]
+env:
+  Database__MaxPoolSize: "20"

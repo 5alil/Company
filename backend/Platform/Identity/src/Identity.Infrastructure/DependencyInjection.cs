@@ -1,3 +1,4 @@
+using BB.Infrastructure.Persistence;
 using BB.Messaging;
 using BB.Messaging.Outbox;
 using Platform.Audit.Client;
@@ -27,13 +28,16 @@ public static class DependencyInjection
 
     public static IServiceCollection AddIdentityInfrastructure(this IServiceCollection services, IConfiguration configuration)
     {
-        var connectionString = configuration.GetConnectionString(ConnectionStringName)
-            ?? throw new InvalidOperationException($"Connection string '{ConnectionStringName}' is not configured.");
+        var connectionString = configuration.GetPlatformConnectionString(ConnectionStringName);
+        var database = configuration.GetDatabaseOptions();
 
+        // Readiness fails while this pod cannot reach Oracle (round-2 A-06).
+        services.AddPlatformDatabaseReadiness<IdentityDbContext>(configuration);
         services.AddDbContext<IdentityDbContext>((sp, options) => options
             .UseOracle(connectionString, oracle =>
             {
                 oracle.MigrationsHistoryTable("__EFMigrationsHistory", IdentityDbContext.Schema);
+                oracle.CommandTimeout(database.CommandTimeoutSeconds());
                 oracle.UseOracleSQLCompatibility(OracleSQLCompatibility.DatabaseVersion23);
             })
             // Audit entries of changed users go into the outbox of the same save (before the outbox interceptor looks for

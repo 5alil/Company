@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { WarehouseDto } from '@shared/api/generated/inventory/model';
-import { isApiError } from '@shared/api/problemDetails';
+import { isApiError, isConcurrencyConflict } from '@shared/api/problemDetails';
 import { Can } from '@shared/auth/permissions';
 import { useDebounce } from '@shared/hooks/useDebounce';
 import { Button, ConfirmDialog, EmptyState, ErrorAlert, Input, LoadError, Pagination } from '@shared/ui';
@@ -17,9 +17,12 @@ const PAGE_SIZE = 10;
 
 type FormState = { mode: 'closed' } | { mode: 'create' } | { mode: 'edit'; warehouse: WarehouseDto };
 
-/** Turns a failed save into per-field messages: 409 → "code taken", 400 → the server's field messages. */
+/**
+ * Turns a failed save into per-field messages: 409 → "code taken", 400 → the server's field messages. A stale version
+ * (someone else saved first) is no field's fault: none, so the form shows the reload message instead.
+ */
 function toFieldErrors(error: unknown): Partial<Record<keyof WarehouseFormValues, string>> | undefined {
-  if (!isApiError(error)) return undefined;
+  if (!isApiError(error) || isConcurrencyConflict(error)) return undefined;
   if (error.status === 409) return { code: 'warehouses.validation.codeTaken' };
   return error.fieldErrors;
 }
@@ -47,7 +50,7 @@ export function WarehousesPage() {
 
   const handleSubmit = (values: WarehouseFormValues) => {
     const onSuccess = () => setForm({ mode: 'closed' });
-    if (form.mode === 'edit') updateMutation.mutate({ id: form.warehouse.id, request: values }, { onSuccess });
+    if (form.mode === 'edit') updateMutation.mutate({ id: form.warehouse.id, request: { ...values, version: form.warehouse.version } }, { onSuccess });
     else createMutation.mutate(values, { onSuccess });
   };
 

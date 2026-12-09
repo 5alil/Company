@@ -43,6 +43,14 @@ builder.Services.AddHostedService<SnapshotReconciler>();
 
 var app = builder.Build();
 
+// Round-2 A-09: `dotnet AuthZ.Api.dll --migrate` brings the AUTHZ schema up to date and exits. The Helm chart runs it
+// once per release, as a pre-install/pre-upgrade Job, before any new pod starts; pods only migrate in Development.
+if (args.Contains("--migrate", StringComparer.Ordinal))
+{
+    await app.Services.MigrateAuthZDatabaseAsync();
+    return;
+}
+
 app.UsePlatformObservability();
 app.UseGatewayForwardedHeaders();
 

@@ -117,6 +117,12 @@ public partial class CachingRulesTests
 
     private static string FindBackendRoot()
     {
+        // A build with --artifacts-path puts the test binaries outside the source tree; this variable then names it.
+        if (Environment.GetEnvironmentVariable("COMPANY_BACKEND_ROOT") is { Length: > 0 } root)
+        {
+            return root;
+        }
+
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
         {
             if (File.Exists(Path.Combine(directory.FullName, "Company.sln")))
