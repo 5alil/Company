@@ -232,7 +232,8 @@ Company/
 | `Payments.Api` | — | — | — | Scaffolded |
 | `AuthZ.Api` (Authorization) | 5063 | `/api/authz/*` | `AUTHZ` | Working (auth plan phase 3): permission catalog from the services' manifests, roles, user roles; **consumes** user events and manifests, **publishes** every user's effective permissions |
 | `Audit.Api` | 5097 | `/api/audit/*` | `AUDITLOG` | Working ([docs/AUDIT-PLAN.md](docs/AUDIT-PLAN.md) phases A-D): **consumes** audit entries from every service, Identity's security and user events; search, record details, entity history; retention job |
-| Files, MasterData, Notification, Scheduler, Workflow | — | — | — | Folders reserved |
+| `Notification.Api` | 5065 | `/hubs/*` (dev: through Web.Bff; production: ingress straight to it) | — | Working ([docs/CACHING-REALTIME-PLAN.md](docs/CACHING-REALTIME-PLAN.md)): SignalR hub with a Redis backplane; **consumes** `notification.realtime.v1` and pushes "changed" to subscribed browsers |
+| Files, MasterData, Scheduler, Workflow | — | — | — | Folders reserved |
 
 ### Ports at a glance (local development)
 
@@ -245,6 +246,9 @@ Company/
 | 5061 | `Identity.Api` | `dotnet run` |
 | 5063 | `AuthZ.Api` (Authorization) | `dotnet run` |
 | 5097 | `Audit.Api` | `dotnet run` |
+| 5065 | `Notification.Api` (realtime hub) | `dotnet run` |
+| **6379** | **Valkey (Redis)**: cache and coordination | Docker container `company-redis` |
+| 5540 | RedisInsight: http://localhost:5540 | Docker container `company-redisinsight` |
 | 1521 | Oracle Free 23 (`FREEPDB1`) | Docker container `company-oracle` |
 | **9092** | **Kafka broker**, for the services on the host (`Kafka:BootstrapServers = localhost:9092`) | Docker container `company-kafka` |
 | 19092 | Kafka broker, for containers on the compose network (`kafka:19092`, used by Kafka UI) | same container, not published |
@@ -419,6 +423,9 @@ To watch it: the Inventory log prints `Published WarehouseCreated … [partition
 
 ## Getting started
 
+> The complete guide (developer machine, Redis and Notification, troubleshooting, and what staging and production
+> need) is [HOW-TO-RUN.md](HOW-TO-RUN.md). The steps below are the short version.
+
 ### Prerequisites
 
 - .NET SDK 10.0.404 or later 10.0.x (`backend/global.json`)
@@ -449,6 +456,7 @@ From the `backend/` folder:
 
 ```bash
 docker compose -f docker-compose.kafka.yml up -d
+docker compose -f docker-compose.redis.yml up -d     # Valkey (Redis) :6379 + RedisInsight :5540, needed for sign-in
 ```
 
 This starts the broker on **localhost:9092**, creates the topics (`inventory.warehouses.v1`, `identity.users.v1`,
@@ -482,6 +490,7 @@ dotnet run --project Services/Inventory/src/Inventory.Api --launch-profile http 
 dotnet run --project Platform/Identity/src/Identity.Api --launch-profile http    # :5061, applies migrations, seeds admin + web-bff client
 dotnet run --project Platform/Authorization/src/AuthZ.Api                        # :5063, applies migrations, seeds the Platform Administrator role
 dotnet run --project Platform/Audit/src/Audit.Api                                # :5097, applies migrations, consumes audit entries and Identity's events
+dotnet run --project Platform/Notification/src/Notification.Api --launch-profile http  # :5065 realtime hub
 dotnet run --project BFF/Web.Bff --launch-profile http                           # :5016 gateway + /bff/auth
 ```
 
@@ -760,6 +769,7 @@ npm run build                # production build to dist/
 
 ## More documentation
 
+- [`HOW-TO-RUN.md`](HOW-TO-RUN.md): run it on a developer machine, and what staging and production need
 - [`docs/AUTH-PLAN.md`](docs/AUTH-PLAN.md): sign-in and authorization design, phases, handover
 - [`docs/AUDIT-PLAN.md`](docs/AUDIT-PLAN.md): audit trail design and as-built notes
 - [`docs/LOGGING-PLAN.md`](docs/LOGGING-PLAN.md): technical logging design, error id, runbook
