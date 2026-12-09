@@ -1,8 +1,10 @@
 using System.Globalization;
 using System.Threading.RateLimiting;
+using BB.Redis;
 using BB.Security;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Web.Bff.RateLimiting;
 
@@ -11,7 +13,8 @@ namespace Web.Bff.RateLimiting;
 /// address, browser error reports (docs/LOGGING-PLAN.md §10, B6) per signed-in user. Over the limit → <c>429</c>
 /// problem details with <c>Retry-After</c>. Identity's lockout still protects each account on its own.
 /// Limits come from the "RateLimiting" configuration section. <c>UseRateLimiter()</c> runs after authentication, so the
-/// per-user policy sees the user.
+/// per-user policy sees the user. The counters live in the Coordination Redis (<see cref="RedisRateLimitStore"/>): a limit
+/// holds across all pods; while Redis is unavailable each pod counts on its own.
 /// </summary>
 public static class AuthRateLimiting
 {
@@ -30,6 +33,9 @@ public static class AuthRateLimiting
     public static IServiceCollection AddAuthRateLimiting(this IServiceCollection services, IConfiguration configuration)
     {
         var section = configuration.GetSection("RateLimiting");
+        services.AddPlatformRedis(configuration);
+        services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton<RedisRateLimitStore>();
         services.AddRateLimiter(options =>
         {
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
@@ -61,20 +67,26 @@ public static class AuthRateLimiting
     }
 
     private static void AddPerIpPolicy(RateLimiterOptions options, string name, Limit limit) =>
-        options.AddPolicy(name, http => RateLimitPartition.GetFixedWindowLimiter(
-            http.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-            _ => new FixedWindowRateLimiterOptions { PermitLimit = limit.PermitLimit, Window = limit.Window, QueueLimit = 0 }));
+        options.AddPolicy(name, http => Partition(http, name, "ip:" + (http.Connection.RemoteIpAddress?.ToString() ?? "unknown"), limit));
 
     /// <summary>
     /// Partitioned by the signed-in user. The endpoints using it require authorization, so an anonymous request is refused
     /// before it is counted; the client IP is only a fallback.
     /// </summary>
     private static void AddPerUserPolicy(RateLimiterOptions options, string name, Limit limit) =>
-        options.AddPolicy(name, http => RateLimitPartition.GetFixedWindowLimiter(
+        options.AddPolicy(name, http => Partition(
+            http,
+            name,
             http.User.FindFirst(TokenClaimTypes.Subject)?.Value is { Length: > 0 } subject
                 ? "user:" + subject
                 : "ip:" + (http.Connection.RemoteIpAddress?.ToString() ?? "unknown"),
-            _ => new FixedWindowRateLimiterOptions { PermitLimit = limit.PermitLimit, Window = limit.Window, QueueLimit = 0 }));
+            limit));
+
+    private static RateLimitPartition<string> Partition(HttpContext http, string policy, string key, Limit limit)
+    {
+        var store = http.RequestServices.GetRequiredService<RedisRateLimitStore>();
+        return RateLimitPartition.Get(key, partition => store.CreateLimiter(policy, partition, limit.PermitLimit, limit.Window));
+    }
 
     /// <summary><paramref name="PermitLimit"/> requests per <paramref name="Window"/> and partition (client IP or user).</summary>
     private sealed record Limit(int PermitLimit, TimeSpan Window);

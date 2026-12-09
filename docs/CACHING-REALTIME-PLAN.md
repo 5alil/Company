@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **In progress** (2026-12-09). C0 (this document), C1 (Redis + `BB.Redis`), C2 (`BB.Caching`, first cached reads), C3 (Notification realtime backend) and C4 (frontend realtime client) done; C5–C6 not started |
+| Status | **In progress** (2026-12-09). C0 (this document), C1 (Redis + `BB.Redis`), C2 (`BB.Caching`, first cached reads), C3 (Notification realtime backend), C4 (frontend realtime client) and C5 (Web.Bff and Identity on shared state) done; C6 not started |
 | Date | 2026-12-09 |
 | Branch | `feature/caching-realtime` (from `main` @ `3913588`) |
 | Scope | Redis in the architecture (`BB.Redis`), service-level caching (`BB.Caching`), realtime to clients through a new **Notification** platform service (SignalR + Redis backplane), the frontend realtime client, and moving `Web.Bff` / Identity per-pod state to Redis |
@@ -821,6 +821,112 @@ reference slices for layering. Commit per phase; do not push unless the user ask
   handling still green.
 - **Demo:** two BFF instances behind one origin (see C6 setup), sign in on one, refresh and use the app through the
   other, sign out; two tabs refreshing at once stay signed in.
+
+#### As built (phase C5, 2026-12-09)
+
+- **Package**: `Microsoft.AspNetCore.DataProtection.StackExchangeRedis` **10.0.15** (in `BB.Redis`). No rate-limiting
+  library: the maintained ones target older frameworks and have no local fallback; a small limiter was written instead.
+- **`BB.Redis` additions**:
+  - `IRedisConnections.IsConnected(role)`: never blocks (false while the background start is still creating the
+    multiplexer or while it reconnects). The refresh path, the rate limiter and the key ring use it to answer
+    "unavailable" at once instead of waiting 5 s in the Coordination reconnect backlog.
+  - `DataProtection/PlatformDataProtection.AddPlatformDataProtection(configuration, environment, applicationName, ring)`:
+    calls `AddPlatformRedis`, `SetApplicationName`, key ring = `CoordinationXmlRepository` (wraps `RedisXmlRepository`
+    on `{env}:dp:{ring}`, a list without TTL). The first read waits for the multiplexer's first connect attempt (the
+    Data Protection host service reads the ring at start, before the background connect finished: without this every
+    pod logged one Error at start); afterwards a read while disconnected fails at once with `RedisConnectionException`.
+    Section `DataProtection`: `CertificatePath`, `CertificatePassword` (PFX, RSA private key required,
+    `EphemeralKeySet`), `PreviousCertificates` (`path` or `path|password`, decrypt-only after a rotation). Outside
+    Development a missing certificate throws at registration (the service does not start); an unreadable one too,
+    without echoing path or password. Empty placeholders in `appsettings.json` of Web.Bff and Identity.
+- **Web.Bff** (references `BB.Redis`): `AddBffAuth(configuration, environment)` uses the shared ring
+  `{env}:dp:web-bff`, app name `Company.Web.Bff`, purposes `Web.Bff.Auth.SignIn` / `Web.Bff.Auth.Refresh` and cookie
+  names unchanged. New settings `BffAuth:IdentityRequestTimeout` (15 s, the back-channel HttpClient timeout, was
+  hard-coded) and `BffAuth:RefreshLockTimeout` (25 s; startup fails unless it exceeds the timeout by > 2 s).
+  - `AuthCookies.ReadRefreshToken` returns `RefreshCookie(Token, KeysUnavailable)`: a Redis failure inside Data
+    Protection (wrapped in a `CryptographicException` or not) means "unknown" → `503`, cookie kept, instead of the old
+    "invalid" → `401`. `/bff/auth/login` answers `503` for the same reason instead of a 500.
+  - `RefreshCoordinator` (rewritten, Redis only, no in-process dictionary). Keys use the hex SHA-256 fingerprint:
+    `{env}:bff:refresh:{fp}:claim` (`owner:{id}` → `done`; TTL = refresh cookie lifetime), `…:lock` (owner liveness,
+    `RefreshLockTimeout`), `…:result` (`ok:` + tokens protected with purpose `Web.Bff.Auth.RefreshResult` for
+    `RefreshSharingWindow`; `ended`; or `unavailable` for 1 s), `…:prev` / `…:next` (chain links, cookie lifetime),
+    `{env}:bff:revoked:{fp}` (cookie lifetime). Four Lua scripts (begin, complete, release, revoke chain), so sign-out
+    and an owner storing its result never interleave. Outcomes of *begin*: `revoked` → 401; `result` → shared tokens
+    (the access token's `expires_in` reduced by the time since it was issued); `owner` → this request calls Identity
+    in a task not tied to the caller (a caller that goes away only stops waiting); `wait` → poll every 50 ms (a waiter
+    may become the owner once a released claim is gone); `lost` (claim without lock or result: the owner died after
+    Identity may have consumed the token) → 401, Identity is never called again with that token; `replay` (claim
+    `done`, sharing window over) → the token goes to Identity, whose reuse detection ends the session (same as before).
+    Identity unreachable: the owner releases the claim (a later request may retry, as before) and waiters get 503.
+    Redis unavailable at *begin* → 503 without an Identity call; Redis failing at *complete* → the owner's caller still
+    gets the tokens (waiters see the lock expire → 401).
+  - Sign-out (`/bff/auth/logout`): `RevokeChainAsync` marks every fingerprint of the chain (backwards and forwards,
+    ≤ 64 steps each) revoked, removes their shared results and returns the newer refresh tokens found in them; Web.Bff
+    revokes those and the cookie's token at Identity. If the owner of an in-flight refresh completes after the
+    sign-out, *complete* sees the revocation, the successor is withheld (401) and revoked at Identity. When the
+    revocation cannot be stored (Redis down) Identity is still asked to revoke, but the answer is `503` and the cookie
+    stays (repeatable); otherwise `204` as before.
+  - Rate limiting: `RateLimiting/RedisFixedWindowRateLimiter.cs`: `RedisRateLimitStore` (singleton) + one
+    `RateLimiter` per partition. One Lua script: window index from the Redis server's `TIME` (all pods agree), `INCRBY`
+    + `PEXPIRE` (the window) on `{env}:ratelimit:{policy}:{first 16 hex of SHA-256(partition)}:{window index}`; no IP
+    address in a key. `Retry-After` = time to the end of the window. `AttemptAcquire` never decides (the middleware
+    then awaits `AcquireAsync`). Redis unavailable → the partition's own in-memory `FixedWindowRateLimiter` (the old
+    behaviour), Warning once per outage, Information when shared counting resumes. Same policies, limits and
+    partitions as before.
+- **Identity** (references `BB.Redis`): `AddPlatformDataProtection(..., "Company.Identity", "identity")` before
+  `AddSessionCookie`; the `company.identity` cookie (10 min) uses `{env}:dp:identity`. Identity previously had the
+  default application name; existing sign-in cookies (10 minutes) become invalid once.
+- **Frontend**: the refresh 503 was *not* retryable: `refreshSession()` turned every failure into "session over", so a
+  503 signed the user out. Now `refreshSession()` rejects on a passing failure (503, network) and resolves `false` only
+  for 401; `send()` fails the call with that error (React Query retries 5xx and network errors) and fires no
+  unauthorized event; `accessToken()` rejects (the realtime connection retries). `AuthProvider`'s session restore
+  treats a rejected refresh as "maybe signed in": `/me` then fails the same way and the existing "try again" page is
+  shown instead of the sign-in; *retry* continues the session.
+- **Docs**: `backend/README.md` section "Web.Bff and Identity on several pods" (keys, one-time re-sign-in, certificate,
+  Redis down, owner death, running two gateways).
+- **Tests**: `Web.Bff.Tests` +11 (two `Web.Bff` hosts on TestServer with the real `AddBffAuth`/`AddAuthRateLimiting`,
+  one Testcontainers Valkey, a shared fake Identity that rotates single-use tokens, detects reuse, ends the session on
+  revocation and counts calls): sign-in started on A, code exchanged on B, refresh on A; ring in Redis encrypted with
+  the test certificate and without TTL; 4 concurrent refreshes (A, B, A, B) → **1** Identity call, same tokens, a late
+  retry in the window gets them too; nothing in Redis holds a token, every `bff` key has a TTL; sign-out on B while A's
+  refresh waits for Identity → successor withheld and revoked, old cookie 401 on both, still 1 call; sign-out with the
+  older cookie after a refresh → old and new cookie 401 on both hosts without an Identity call; owner death (claim +
+  expiring lock written directly) → B waits for the lock, 401, cookie deleted, **0** Identity calls; a caller that goes
+  away does not cancel the shared call; Identity unreachable → 503, cookie kept, later refresh works; rate limit 4 →
+  A, B, A, B pass, then 429 on both with `Retry-After`, one counter key of the expected shape. `RedisDownTests` (own
+  container, stopped mid-test): refresh 503 on both pods with the cookie kept and 0 Identity calls, each pod then
+  allows its own 3 sign-in starts (fallback) with exactly one Warning, sign-out 503; a pod started while Redis is down
+  answers 503 (not 401) for a valid cookie. `ClientErrorTests` point Redis at an unreachable port (fallback, no
+  Docker). `BB.Redis.Tests` +6: certificate required in Production / Staging, unreadable certificate, Development
+  without certificate, encryption round trip, a disconnected ring fails in < 1 s. Whole solution: **595 tests in 31
+  projects**, all green; build 0 warnings. Frontend: `httpClient.test.ts` +2 (503 after a 401 keeps the session and
+  recovers; expired token + 503 → both parallel calls fail with 503, one refresh, no request without a token, no
+  sign-out), new `AuthProvider.test.tsx` 2 (restore with 503 → "try again" → retry → signed in; 401 → signed out):
+  **165 tests in 21 files** green; `typecheck` and `lint` clean.
+- **Deviations / notes**: keys `claim`, `prev`, `next` added to the plan's `lock` / `result`; waiters poll instead of
+  pub/sub (rare, bounded by the lock); fingerprints are hex SHA-256 (the Astra review's HMAC with a shared secret was
+  not adopted: refresh tokens are 256-bit random, not guessable); the Lua scripts build keys from a prefix (fine on a
+  single primary with Sentinel, not on Redis Cluster); when two pods start at the same moment on an **empty** ring, each
+  may create its own first key; both end up in the ring, but a pod reads the other's key only after it re-reads the
+  ring, so cookies may fail across those two pods for a while (a real rollout starts from an existing ring; the tests
+  start pod B after pod A created the key; C6 should start its pods from an empty ring once to see it); Identity's application name is now `Company.Identity`.
+- **Demo** (Identity, AuthZ, Inventory, Sales, Notification, Redis, Kafka, Oracle; Web.Bff **A** on 5016 behind Vite
+  5173 and Web.Bff **B** on 5116 behind a second Vite on 5175 (`BFF_URL`); Browser pane):
+  - After the switch the existing dev cookie was refused (`/bff/auth/refresh` 401) and the app showed the sign-in
+    page: the one-time re-sign-in. Both rings appeared in Redis (`dev:dp:web-bff`, `dev:dp:identity`); Web.Bff and
+    Identity started without Data Protection errors (the first start logged one "error reading the key ring" per pod,
+    which led to the first-read wait in `CoordinationXmlRepository`).
+  - The user signed in on 5173 (A: `/bff/auth/token` 200). A tab on 5175 (no access token in that origin) refreshed
+    through **B** with A's cookie (200) and listed warehouses and customers through B.
+  - Two tabs refreshing at the same moment: both tabs dropped their access token and reloaded at the same instant;
+    A answered `/bff/auth/refresh` 200 (124 ms) and B 200 (61 ms) at 14:34:33, Identity logged exactly **one**
+    `POST /connect/token` then; both tabs stayed signed in.
+  - Sign-out on B: `/bff/auth/logout` 204 and one `POST /connect/revoke` at Identity; `dev:bff:revoked:*` written for
+    the three fingerprints of the session's chain. Tab A (5173), forced to refresh, got 401 from A and showed the
+    sign-in page.
+  - Rate limit across the two live gateways (`/bff/auth/login`, `sign-in-flow` 30 / min): 15 on A + 15 on B passed,
+    the 16th pair got 429 on both (`Retry-After: 28`); one counter `dev:ratelimit:sign-in-flow:<hash16>:<window>`.
+  - Redis down, owner death and the sign-out race were shown by the tests only (not repeated in the browser).
 
 ### Phase C6: Many-pod verification
 

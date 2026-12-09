@@ -179,8 +179,8 @@ group.MapGet("/", ListCustomers).RequirePermission(SalesPermissions.CustomersVie
   Browsers reach Identity only through the gateway paths above; details and reasons in AUTH-PLAN §10 and the phase 2 report.
 - A new endpoint needs a token by default, and a permission (`.RequirePermission(...)`, see above) or the service does
   not start. Mark a public one with `.AllowAnonymous()` (as `/health`).
-- Several Web.Bff instances would need a shared Data Protection key ring (cookie encryption) and sticky sessions or a
-  shared store for the single-flight refresh.
+- Several Web.Bff pods share their state in the Coordination Redis (no sticky sessions; see "Web.Bff and Identity on
+  several pods" below).
 
 ## Kafka example: Inventory → Sales (warehouse events)
 
@@ -257,7 +257,8 @@ docker compose -f docker-compose.redis.yml down -v   # remove the containers AND
   on its own (pre-configured in the compose file).
 - Services: section `Redis` in `appsettings.Development.json` of Inventory, Sales, Audit, Web.Bff and Identity
   (`Environment` = the key prefix `dev`, and one connection string per role). Inventory, Sales and Audit use it through
-  `BB.Caching` (phase C2); Web.Bff and Identity later (C5).
+  `BB.Caching` (phase C2); Web.Bff and Identity keep their Data Protection key rings there, and Web.Bff its refresh
+  coordination and rate-limit counters (C5, below).
 - Code: `BuildingBlocks/BB.Redis`. `services.AddPlatformRedis(configuration)` validates the section (outside Development
   the prefix, both connection strings and a password are required, or the service does not start), opens one
   multiplexer per role at startup **in the background** (`abortConnect=false`: a service starts while Redis is down),
@@ -266,6 +267,42 @@ docker compose -f docker-compose.redis.yml down -v   # remove the containers AND
   which is **never part of `/health/ready`**. Only `BB.Caching`, Notification, `Web.Bff` and Identity may reference it.
 - Try it: with a service that calls `AddPlatformRedis`, `docker stop company-redis` logs one `failed` line per role and
   `docker start company-redis` one `restored` line per role, while the service keeps answering.
+
+### Web.Bff and Identity on several pods (shared state in `Redis:Coordination`)
+
+Phase C5 of [docs/CACHING-REALTIME-PLAN.md §8](../docs/CACHING-REALTIME-PLAN.md#8-webbff-and-identity-on-shared-state):
+every Web.Bff pod and every Identity pod can serve any request, no sticky sessions.
+
+| State | Key(s) | What it gives |
+|---|---|---|
+| Data Protection key ring of Web.Bff (app name `Company.Web.Bff`, cookies `company.signin` / `company.refresh` unchanged) | `{env}:dp:web-bff` (a list, **no TTL**) | a cookie issued by one pod is read by every other pod; a rolling deploy keeps cookies readable |
+| Data Protection key ring of Identity (`company.identity` sign-in cookie, app name `Company.Identity`) | `{env}:dp:identity` | its own ring, never shared with Web.Bff |
+| Refresh single-flight | `{env}:bff:refresh:{sha256}:claim` / `:lock` / `:result` / `:prev` / `:next`, `{env}:bff:revoked:{sha256}` (all with a TTL) | one call to Identity per refresh token across all pods; both tabs get the same tokens; sign-out revokes the whole chain on every pod |
+| Rate-limit counters | `{env}:ratelimit:{policy}:{hashed partition}:{window}` (TTL = the window) | a limit counts across all pods |
+
+- **One-time re-sign-in after the switch.** The cookies made before C5 were encrypted with each process's own key ring
+  (on disk, per machine user). The shared ring in Redis does not have those keys, so after updating, everyone signs in
+  once more (in development: open the app, you land on the sign-in page). Wiping the dev Redis volume
+  (`down -v`) has the same effect, every time: the key ring is gone.
+- **At-rest encryption outside Development** (`DataProtection` section): `CertificatePath` (a PFX with an RSA key, in
+  Kubernetes a mounted secret) and `CertificatePassword`; without them Web.Bff and Identity **do not start** outside
+  Development. After rotating the certificate, list the old one in `DataProtection:PreviousCertificates`
+  (`path` or `path|password`) until the keys it protected have expired (90 days). In Development no certificate is
+  needed (keys are stored unencrypted in the local Redis).
+- **Redis down**: refresh answers `503` and keeps the cookie (the frontend shows "try again", it does not sign out);
+  Identity is not called. Sign-out still asks Identity to revoke but answers `503` (cookie kept) because the revocation
+  could not be stored for the other pods. Rate limits fall back to each pod's own windows (one Warning per outage).
+  Key rings already loaded keep working; a pod that starts while Redis is down answers `503` on `/bff/auth/*` until it
+  can read its ring.
+- **A pod dies while refreshing** (after Identity may have used the token): the other requests for that token wait for
+  its lock (`BffAuth:RefreshLockTimeout`, 25 s, must be longer than `BffAuth:IdentityRequestTimeout`, 15 s) and then
+  answer `401`. The token is never sent to Identity a second time; the user signs in again.
+- Run two gateways locally: `dotnet run --project BFF/Web.Bff --launch-profile http` (5016) and
+  `dotnet run --project BFF/Web.Bff --launch-profile http -- --urls http://localhost:5116`, plus a second frontend
+  `BFF_URL=http://localhost:5116 npx vite --port 5175 --bypass-lock` in `frontend/`. Cookies are per host, not per
+  port, so a sign-in on http://localhost:5173 (gateway A) is continued by http://localhost:5175 (gateway B).
+- `Tests/Web.Bff.Tests` (two gateways on one Testcontainers Valkey, a fake Identity that counts calls): **Docker must be
+  running**.
 
 ### Service caching (BB.Caching)
 

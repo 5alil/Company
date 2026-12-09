@@ -78,7 +78,7 @@ refetches through the normal, permission-checked APIs. No data travels over the 
 
 ## Open items for the backend team
 
-- Web.Bff auth contract: see the comment at the top of `src/app/auth/authApi.ts` (`/bff/auth/login|token|refresh|me|logout`, Identity's `/account/login|change-password`). Silent refresh lives in `shared/api/httpClient.ts` (`setSessionRefresher`, `refreshSession`).
+- Web.Bff auth contract: see the comment at the top of `src/app/auth/authApi.ts` (`/bff/auth/login|token|refresh|me|logout`, Identity's `/account/login|change-password`). Silent refresh lives in `shared/api/httpClient.ts` (`setSessionRefresher`, `refreshSession`). Only a refresh answered `401` ends the session; a `503` (Identity or Web.Bff's coordination store unavailable) or a network error fails the call with that error (React Query retries it) and keeps the session; on start-up the "try again" page is shown instead of the sign-in.
 - OpenAPI URL per service, routed through YARP (`orval.config.ts`).
 - A `403` from any API call refetches `/bff/auth/me` (`onForbidden` in `shared/api/httpClient.ts`, used by
   `AuthProvider`), so the menu and route guards follow a removed role on the user's next action.

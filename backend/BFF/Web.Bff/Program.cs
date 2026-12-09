@@ -16,7 +16,7 @@ builder.AddPlatformObservability("web-bff");
 // /identity/connect/authorize and /identity/account/* reach Identity for the browser's sign-in (same origin as the SPA).
 builder.Services.AddReverseProxy()
     .LoadFromConfig(builder.Configuration.GetSection("ReverseProxy"));
-builder.Services.AddBffAuth(builder.Configuration);
+builder.Services.AddBffAuth(builder.Configuration, builder.Environment);
 // Its own copy of every user's permissions (Kafka snapshot topic) for /bff/auth/me. Declares none itself.
 builder.Services.AddPlatformAuthorization(builder.Configuration);
 builder.Services.AddAuthRateLimiting(builder.Configuration);

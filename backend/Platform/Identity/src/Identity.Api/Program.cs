@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using BB.Observability;
+using BB.Redis.DataProtection;
 using BB.Security;
 using BB.Web;
 using Identity.Api.Endpoints.Account;
@@ -35,6 +36,9 @@ builder.Services.AddIdentityApplication(
 builder.Services.AddIdentityInfrastructure(builder.Configuration);
 // The signed-in admin of a /users request (from the access token validated by this server), e.g. as the audit actor.
 builder.Services.AddCurrentUser();
+// The company.identity sign-in cookie: its own Data Protection key ring in the Coordination Redis ({env}:dp:identity),
+// never shared with Web.Bff, so any Identity pod reads it (docs/CACHING-REALTIME-PLAN.md §8).
+builder.Services.AddPlatformDataProtection(builder.Configuration, builder.Environment, "Company.Identity", "identity");
 builder.Services.AddSessionCookie(identityOptions.RequireHttps);
 builder.Services.AddIdentityOpenIdConnectServer(identityOptions, builder.Environment);
 // The /users API needs permissions: declared here (manifest to Authorization), checked from the Kafka snapshot cache.

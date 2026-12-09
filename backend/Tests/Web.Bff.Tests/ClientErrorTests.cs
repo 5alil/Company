@@ -294,6 +294,9 @@ public sealed class ClientErrorTests : IAsyncLifetime
         builder.WebHost.UseTestServer();
         // Only the capturing sink: these tests write nothing to a local Elasticsearch.
         builder.Configuration["Observability:Elasticsearch:Enabled"] = "false";
+        // No Redis: the rate limits fall back to this host's own windows (the shared counters: SharedStateTests).
+        builder.Configuration["Redis:Cache:ConnectionString"] = "127.0.0.1:1";
+        builder.Configuration["Redis:Coordination:ConnectionString"] = "127.0.0.1:1";
         builder.AddPlatformObservability("web-bff", logger => logger.WriteTo.Sink(_sink));
         builder.Services.AddAuthentication(TestAuthentication.SchemeName)
             .AddScheme<AuthenticationSchemeOptions, TestAuthentication>(TestAuthentication.SchemeName, _ => { });

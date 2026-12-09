@@ -21,6 +21,13 @@ public interface IRedisConnections
     IConnectionMultiplexer Get(RedisRole role);
 
     /// <summary>
+    /// True when <paramref name="role"/>'s multiplexer exists and is connected. Never blocks: false while the background
+    /// start is still creating it (first connect attempt up to 5 s) or while it reconnects. For request paths that answer
+    /// "unavailable" at once instead of waiting for Redis (Web.Bff refresh, rate limits, Data Protection ring).
+    /// </summary>
+    bool IsConnected(RedisRole role);
+
+    /// <summary>
     /// A <b>separate</b> multiplexer on <paramref name="role"/>'s server, with the platform settings (<c>abortConnect=false</c>,
     /// client name <c>{process}-{purpose}</c>) and every pub/sub channel prefixed with <paramref name="channelPrefix"/>
     /// (build it with <see cref="RedisKeyspace"/>). For a library that creates, owns and disposes its own connection and
@@ -50,6 +57,8 @@ internal sealed class RedisConnections : IRedisConnections, IDisposable
     public IConnectionMultiplexer Coordination => Get(RedisRole.Coordination);
 
     public IConnectionMultiplexer Get(RedisRole role) => _multiplexers[role].Value;
+
+    public bool IsConnected(RedisRole role) => _multiplexers[role] is { IsValueCreated: true } lazy && lazy.Value.IsConnected;
 
     public async Task<IConnectionMultiplexer> ConnectSeparateAsync(RedisRole role, string purpose, string channelPrefix, TextWriter? log = null) =>
         await ConnectionMultiplexer.ConnectAsync(ConfigureSeparate(role, _connectionStrings(role), purpose, channelPrefix), log);

@@ -17,6 +17,7 @@
     <ProjectReference Include="..\Identity.Application\Identity.Application.csproj" />
     <ProjectReference Include="..\Identity.Infrastructure\Identity.Infrastructure.csproj" />
     <ProjectReference Include="..\..\..\Authorization\src\Platform.Authorization.Client\Platform.Authorization.Client.csproj" />
+    <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Redis\BB.Redis.csproj" />
     <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Web\BB.Web.csproj" />
     <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Security\BB.Security.csproj" />
     <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Observability\BB.Observability.csproj" />

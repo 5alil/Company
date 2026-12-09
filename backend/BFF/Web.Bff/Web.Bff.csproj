@@ -6,6 +6,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\Platform\Authorization\src\Platform.Authorization.Client\Platform.Authorization.Client.csproj" />
+    <ProjectReference Include="..\..\BuildingBlocks\BB.Redis\BB.Redis.csproj" />
     <ProjectReference Include="..\..\BuildingBlocks\BB.Security\BB.Security.csproj" />
     <ProjectReference Include="..\..\BuildingBlocks\BB.Observability\BB.Observability.csproj" />
   </ItemGroup>

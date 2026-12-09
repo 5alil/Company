@@ -12,6 +12,10 @@ import { NetworkError, toApiError } from './problemDetails';
  * the session refresher registered by app/auth (POST /bff/auth/refresh) runs once and the request
  * is sent (again) with the new token. Only one refresh runs at a time: Web.Bff and Identity treat
  * a second use of the same refresh token as theft and end the session.
+ *
+ * A refresh that fails for a passing reason (503: Identity or Web.Bff's coordination store unavailable; network error)
+ * does not end the session: the request fails with that error (React Query retries 5xx and network errors) and the next
+ * call refreshes again. Only a refresh answered 401 signs the user out.
  */
 
 /** W3C trace context header. The browser starts the trace; Web.Bff and the services continue it. */
@@ -38,7 +42,10 @@ export function onForbidden(listener: ForbiddenListener): () => void {
   return () => forbiddenListeners.delete(listener);
 }
 
-/** Gets a new access token and saves it in tokenStorage. Resolves false when the session is over. */
+/**
+ * Gets a new access token and saves it in tokenStorage. Resolves false when the session is over (401); rejects when the
+ * refresh failed for a passing reason (503, network): the session may still be valid.
+ */
 export type SessionRefresher = () => Promise<boolean>;
 
 let sessionRefresher: SessionRefresher | null = null;
@@ -52,14 +59,15 @@ export function setSessionRefresher(refresher: SessionRefresher): () => void {
   };
 }
 
-/** Single-flight: callers that arrive while a refresh runs share its result. */
+/**
+ * Single-flight: callers that arrive while a refresh runs share its result. Resolves false when the session is over;
+ * rejects with the refresher's error when it failed for a passing reason (the session is kept, try again later).
+ */
 export function refreshSession(): Promise<boolean> {
   if (!sessionRefresher) return Promise.resolve(false);
-  refreshInFlight ??= sessionRefresher()
-    .catch(() => false)
-    .finally(() => {
-      refreshInFlight = null;
-    });
+  refreshInFlight ??= sessionRefresher().finally(() => {
+    refreshInFlight = null;
+  });
   return refreshInFlight;
 }
 
@@ -95,7 +103,8 @@ export interface HttpRequestOptions extends RequestInit {
 
 /**
  * A valid access token, refreshed first (single-flight) when missing or about to expire; null when the session is
- * over. Also the realtime connection's `accessTokenFactory`: there is no second refresh path.
+ * over. Rejects when the refresh failed for a passing reason (503, network). Also the realtime connection's
+ * `accessTokenFactory` (a rejection fails that attempt, which is retried): there is no second refresh path.
  */
 export async function accessToken(): Promise<string | null> {
   // tokenStorage.get() returns null for a token that expires within 30 s: refresh before it does.
@@ -125,7 +134,8 @@ async function send(url: string, options: HttpRequestOptions = {}, traceId = new
   }
 
   if (response.status === 401 && !anonymous) {
-    // First 401: the token may have been revoked or expired on the way. Refresh once and retry once.
+    // First 401: the token may have been revoked or expired on the way. Refresh once and retry once. A refresh that
+    // fails for a passing reason (503, network) rejects here: the call fails with that error and the session is kept.
     if (!isRetry) {
       await tokenStorage.clear();
       // Same trace, new span: the refused attempt and the retry are one user action.

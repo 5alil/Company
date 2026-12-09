@@ -7,6 +7,7 @@
   <!-- The Redis connections of the platform (docs/CACHING-REALTIME-PLAN.md §4). Used by BB.Caching, Notification,
        Web.Bff and Identity only; business code never references it. -->
   <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.DataProtection.StackExchangeRedis" />
     <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks" />
     <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" />
     <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions" />
