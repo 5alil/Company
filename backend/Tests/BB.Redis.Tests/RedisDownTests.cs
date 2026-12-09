@@ -145,6 +145,13 @@ public sealed class RedisDownTests : IAsyncLifetime
     }
 
     [Fact]
+    public void The_cache_role_fails_fast_while_disconnected_and_coordination_waits_for_the_reconnect()
+    {
+        Assert.Same(StackExchange.Redis.BacklogPolicy.FailFast, RedisConnections.Configure(RedisRole.Cache, "localhost:6379").BacklogPolicy);
+        Assert.Same(StackExchange.Redis.BacklogPolicy.Default, RedisConnections.Configure(RedisRole.Coordination, "localhost:6379").BacklogPolicy);
+    }
+
+    [Fact]
     public void The_client_name_names_the_process_and_role_unless_configured()
     {
         Assert.EndsWith("-coordination", RedisConnections.Configure(RedisRole.Coordination, "localhost:6379").ClientName, StringComparison.Ordinal);

@@ -30,7 +30,6 @@ internal sealed class SqliteAuditDatabase : IDisposable
         _connection.Open();
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddMemoryCache();
         services.AddDbContext<AuditDbContext>(o => o.UseSqlite(_connection));
         services.AddAuditApplication();
         services.AddScoped<IExpiredRecordsPurger, ExpiredRecordsPurger>();

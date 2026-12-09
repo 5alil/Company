@@ -1,8 +1,10 @@
+using BB.Caching;
 using BB.Messaging;
 using BB.Messaging.Outbox;
 using Inventory.Application.Abstractions;
 using Inventory.Application.Features.Warehouses.Queries;
 using Inventory.Domain.Warehouses;
+using Inventory.Infrastructure.Caching;
 using Inventory.Infrastructure.Persistence;
 using Inventory.Infrastructure.Persistence.ReadModels;
 using Inventory.Infrastructure.Persistence.Repositories;
@@ -15,7 +17,7 @@ using Platform.Audit.Client.Capture;
 
 namespace Inventory.Infrastructure;
 
-/// <summary>Registers the Inventory infrastructure services (Oracle persistence, repositories, clock, Kafka outbox, audit).</summary>
+/// <summary>Registers the Inventory infrastructure services (Oracle persistence, repositories, cached reads, clock, Kafka outbox, audit).</summary>
 public static class DependencyInjection
 {
     public const string ConnectionStringName = "InventoryDb";
@@ -36,7 +38,10 @@ public static class DependencyInjection
             .AddInterceptors(sp.GetRequiredService<AuditSaveChangesInterceptor>(), sp.GetRequiredService<OutboxSaveChangesInterceptor>()));
 
         services.AddScoped<IWarehouseRepository, WarehouseRepository>();
-        services.AddScoped<IWarehouseReadStore, WarehouseReadStore>();
+        // Reads go through the cache (L1 memory, L2 Redis, backplane); Oracle is the keyed "source" behind it.
+        services.AddKeyedScoped<IWarehouseReadStore, WarehouseReadStore>(CachedWarehouseReadStore.SourceKey);
+        services.AddScoped<IWarehouseReadStore, CachedWarehouseReadStore>();
+        services.AddPlatformCaching(configuration, serviceName: "inventory");
         services.AddScoped<IUnitOfWork, UnitOfWork>();
         services.AddSingleton<IClock, SystemClock>();
 

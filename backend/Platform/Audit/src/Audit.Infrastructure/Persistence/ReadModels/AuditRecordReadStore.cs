@@ -3,15 +3,12 @@ using Audit.Domain.AuditRecords;
 using Audit.Domain.AuditRecords.Enums;
 using Audit.Infrastructure.Persistence.Configurations;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Caching.Memory;
 
 namespace Audit.Infrastructure.Persistence.ReadModels;
 
 /// <summary>Read side of the audit records: no tracking, every query limited to the caller's categories.</summary>
-internal sealed class AuditRecordReadStore(AuditDbContext db, IMemoryCache cache) : IAuditRecordReadStore
+internal sealed class AuditRecordReadStore(AuditDbContext db) : IAuditRecordReadStore
 {
-    public static readonly TimeSpan FacetsCacheDuration = TimeSpan.FromMinutes(5);
-
     public async Task<IReadOnlyList<AuditRecordRow>> SearchAsync(AuditSearchCriteria criteria, CancellationToken cancellationToken)
     {
         var query = Visible(criteria.Categories);
@@ -100,26 +97,16 @@ internal sealed class AuditRecordReadStore(AuditDbContext db, IMemoryCache cache
             .ToListAsync(cancellationToken);
 
     /// <summary>
-    /// The filter values need every distinct (category, service, entity type, action), which is a full scan of the
-    /// largest table in the system (about 0.45 s at a million records in the phase D volume check). They change rarely,
-    /// so they are kept in memory for <see cref="FacetsCacheDuration"/>: a new service or action shows up in the filter
-    /// lists within that time. The records themselves are never cached.
+    /// A full scan of the largest table (every distinct category, service, entity type, action): cached for 5 minutes
+    /// by <c>Caching.CachedAuditRecordReadStore</c>.
     /// </summary>
     public async Task<IReadOnlyList<AuditFacetRow>> GetFacetRowsAsync(IReadOnlyCollection<AuditCategory> categories, CancellationToken cancellationToken)
     {
-        var key = "audit-facets:" + string.Join(',', categories.Order());
-        if (cache.TryGetValue(key, out IReadOnlyList<AuditFacetRow>? cached) && cached is not null)
-        {
-            return cached;
-        }
-
         var rows = await Visible(categories)
             .Select(r => new { r.Category, r.Service, EntityType = r.Entity.Type, r.Action })
             .Distinct()
             .ToListAsync(cancellationToken);
-        IReadOnlyList<AuditFacetRow> facets = [.. rows.Select(r => new AuditFacetRow(r.Category, r.Service, r.EntityType, r.Action))];
-        cache.Set(key, facets, FacetsCacheDuration);
-        return facets;
+        return [.. rows.Select(r => new AuditFacetRow(r.Category, r.Service, r.EntityType, r.Action))];
     }
 
     private IQueryable<AuditRecord> Visible(IReadOnlyCollection<AuditCategory> categories)

@@ -43,6 +43,9 @@ internal sealed class InventoryWarehouseEventsConsumer(
         }
     }
 
+    protected override Task AfterSaveAsync(string eventType, IServiceProvider services, CancellationToken cancellationToken) =>
+        services.GetRequiredService<WarehouseEventsHandler>().AfterSaveAsync();
+
     private static T Read<T>(string payload) =>
         JsonSerializer.Deserialize<T>(payload, MessageHeaders.JsonOptions) ?? throw new JsonException($"Empty {typeof(T).Name} payload.");
 }

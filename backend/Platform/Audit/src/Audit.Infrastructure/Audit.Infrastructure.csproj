@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Audit.Application\Audit.Application.csproj" />
+    <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Caching\BB.Caching.csproj" />
     <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Infrastructure\BB.Infrastructure.csproj" />
     <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Messaging\BB.Messaging.csproj" />
   </ItemGroup>

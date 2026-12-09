@@ -8,6 +8,7 @@ Company.sln
 │   └── Web.Bff
 ├── 📁 BuildingBlocks/
 │   ├── BB.Application
+│   ├── BB.Caching
 │   ├── BB.Domain
 │   ├── BB.Infrastructure
 │   ├── BB.Messaging
@@ -160,9 +161,18 @@ backend/
 │       └── Web.Bff.csproj
 ├── BuildingBlocks/
 │   ├── BB.Application/
+│   │   ├── Caching/
+│   │   │   └── ICacheInvalidator.cs
 │   │   ├── Security/
 │   │   │   └── ICurrentUser.cs
 │   │   └── BB.Application.csproj
+│   ├── BB.Caching/
+│   │   ├── BB.Caching.csproj
+│   │   ├── CacheKey.cs
+│   │   ├── CachingOptions.cs
+│   │   ├── DependencyInjection.cs
+│   │   ├── HybridCacheInvalidator.cs
+│   │   └── PlatformCacheStarter.cs
 │   ├── BB.Domain/
 │   │   ├── AggregateRoot.cs
 │   │   ├── BB.Domain.csproj
@@ -246,6 +256,8 @@ backend/
 │   │   │   ├── Audit.Infrastructure/
 │   │   │   │   ├── BackgroundJobs/
 │   │   │   │   │   └── PartitionMaintenanceJob.cs
+│   │   │   │   ├── Caching/
+│   │   │   │   │   └── CachedAuditRecordReadStore.cs
 │   │   │   │   ├── Inbox/
 │   │   │   │   │   └── .gitkeep
 │   │   │   │   ├── Messaging/
@@ -430,6 +442,8 @@ backend/
 │   │   │   ├── Inventory.Domain/
 │   │   │   │   └── Inventory.Domain.csproj
 │   │   │   └── Inventory.Infrastructure/
+│   │   │       ├── Caching/
+│   │   │       │   └── CachedWarehouseReadStore.cs
 │   │   │       └── Inventory.Infrastructure.csproj
 │   │   └── tests/
 │   │       ├── Inventory.Application.Tests/
@@ -605,6 +619,8 @@ backend/
 │       │       │       └── MasterDataTranslator.cs
 │       │       ├── BackgroundJobs/
 │       │       │   └── .gitkeep
+│       │       ├── Caching/
+│       │       │   └── CachedWarehouseReadStore.cs
 │       │       ├── Inbox/
 │       │       │   └── .gitkeep
 │       │       ├── Messaging/
@@ -672,11 +688,12 @@ backend/
 | BB.Security | classlib | BB.Application, pkg: Microsoft.AspNetCore.Authentication.JwtBearer |
 | BB.Observability | classlib | — |
 | BB.Redis | classlib | pkg: StackExchange.Redis (only BB.Caching, Notification, Web.Bff and Identity may reference it) |
+| BB.Caching | classlib | BB.Application, BB.Redis, pkg: ZiggyCreatures.FusionCache (+ Redis backplane, System.Text.Json serializer), Microsoft.Extensions.Caching.StackExchangeRedis |
 | BB.Web | classlib | BB.Application |
 | Sales.Domain | classlib | BB.Domain |
 | Sales.Application | classlib | Sales.Domain, Sales.Contracts, BB.Application |
 | Sales.Contracts | classlib | — |
-| Sales.Infrastructure | classlib | Sales.Application, BB.Infrastructure, BB.Messaging, Platform.Audit.Client |
+| Sales.Infrastructure | classlib | Sales.Application, BB.Caching, BB.Infrastructure, BB.Messaging, Platform.Audit.Client |
 | Sales.Api | web | Sales.Application, Sales.Infrastructure, BB.Web, BB.Security, BB.Observability, Platform.Authorization.Client |
 | Sales.Domain.Tests | xunit | Sales.Domain |
 | Sales.Application.Tests | xunit | Sales.Application |
@@ -685,7 +702,7 @@ backend/
 | Inventory.Domain | classlib | BB.Domain |
 | Inventory.Application | classlib | Inventory.Domain, Inventory.Contracts, BB.Application |
 | Inventory.Contracts | classlib | — |
-| Inventory.Infrastructure | classlib | Inventory.Application, BB.Infrastructure, BB.Messaging, Platform.Audit.Client |
+| Inventory.Infrastructure | classlib | Inventory.Application, BB.Caching, BB.Infrastructure, BB.Messaging, Platform.Audit.Client |
 | Inventory.Api | web | Inventory.Application, Inventory.Infrastructure, BB.Web, BB.Security, BB.Observability, Platform.Authorization.Client |
 | Inventory.Domain.Tests | xunit | Inventory.Domain |
 | Inventory.Application.Tests | xunit | Inventory.Application |
@@ -710,14 +727,19 @@ backend/
 | Platform.Authorization.Client.Tests | xunit | Platform.Authorization.Client |
 | Audit.Domain | classlib | BB.Domain |
 | Audit.Application | classlib | Audit.Domain, Audit.Contracts, BB.Application |
-| Audit.Infrastructure | classlib | Audit.Application, BB.Infrastructure, BB.Messaging |
+| Audit.Infrastructure | classlib | Audit.Application, BB.Caching, BB.Infrastructure, BB.Messaging |
 | Audit.Api | web | Audit.Application, Audit.Infrastructure, BB.Web, BB.Security, BB.Observability |
 | Audit.Application.Tests | xunit | Audit.Application |
 | Audit.IntegrationTests | xunit | Audit.Api |
 | Platform.Audit.Client.Tests | xunit | Platform.Audit.Client |
 | Web.Bff | web | BB.Security, BB.Observability, pkg: Yarp.ReverseProxy |
+| BB.Caching.Tests | xunit | BB.Caching, pkg: Testcontainers.Redis (Docker) |
 | Solution.ArchitectureTests | xunit | BB.Domain, BB.Application, BB.Infrastructure, BB.Messaging, BB.Security, BB.Observability, BB.Web, Sales.Domain, Sales.Application, Sales.Infrastructure, Sales.Api, Sales.Contracts, Inventory.Domain, Inventory.Application, Inventory.Infrastructure, Inventory.Api, Inventory.Contracts, Payments.Domain, Payments.Application, Payments.Infrastructure, Payments.Api, Payments.Contracts, AuthZ.Domain, AuthZ.Application, AuthZ.Infrastructure, AuthZ.Api, AuthZ.Contracts, Audit.Domain, Audit.Application, Audit.Infrastructure, Audit.Api, Audit.Contracts, Platform.Authorization.Client, Platform.Audit.Client, Web.Bff |
 | AuthZ.Contracts | classlib | — |
 | Platform.Authorization.Client | classlib | AuthZ.Contracts, BB.Messaging, BB.Security |
 | Audit.Contracts | classlib | — |
 | Platform.Audit.Client | classlib | Audit.Contracts, BB.Infrastructure |
+
+Cached reads (docs/CACHING-REALTIME-PLAN.md §5): a cache decorator of a read store lives in
+`<Service>.Infrastructure/Caching/` (e.g. `CachedWarehouseReadStore`), with the Oracle read store registered as its keyed
+"source". The tag a command handler invalidates sits next to the feature in Application (`Features/<Feature>/<Entity>Cache.cs`).

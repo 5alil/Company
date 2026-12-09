@@ -9,6 +9,7 @@
       "BuildingBlocks\\BB.Security\\BB.Security.csproj",
       "BuildingBlocks\\BB.Observability\\BB.Observability.csproj",
       "BuildingBlocks\\BB.Redis\\BB.Redis.csproj",
+      "BuildingBlocks\\BB.Caching\\BB.Caching.csproj",
       "BuildingBlocks\\BB.Web\\BB.Web.csproj",
       "Services\\Inventory\\src\\Inventory.Domain\\Inventory.Domain.csproj",
       "Services\\Inventory\\src\\Inventory.Application\\Inventory.Application.csproj",

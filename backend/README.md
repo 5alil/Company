@@ -256,8 +256,8 @@ docker compose -f docker-compose.redis.yml down -v   # remove the containers AND
 - RedisInsight asks you to accept its terms on the first visit; after that the database **company-redis (dev)** appears
   on its own (pre-configured in the compose file).
 - Services: section `Redis` in `appsettings.Development.json` of Inventory, Sales, Audit, Web.Bff and Identity
-  (`Environment` = the key prefix `dev`, and one connection string per role). Nothing uses it yet: the building block
-  comes first (phase C1), the users later.
+  (`Environment` = the key prefix `dev`, and one connection string per role). Inventory, Sales and Audit use it through
+  `BB.Caching` (phase C2); Web.Bff and Identity later (C5).
 - Code: `BuildingBlocks/BB.Redis`. `services.AddPlatformRedis(configuration)` validates the section (outside Development
   the prefix, both connection strings and a password are required, or the service does not start), opens one
   multiplexer per role at startup **in the background** (`abortConnect=false`: a service starts while Redis is down),
@@ -266,6 +266,35 @@ docker compose -f docker-compose.redis.yml down -v   # remove the containers AND
   which is **never part of `/health/ready`**. Only `BB.Caching`, Notification, `Web.Bff` and Identity may reference it.
 - Try it: with a service that calls `AddPlatformRedis`, `docker stop company-redis` logs one `failed` line per role and
   `docker start company-redis` one `restored` line per role, while the service keeps answering.
+
+### Service caching (BB.Caching)
+
+Each service caches its own reads ([docs/CACHING-REALTIME-PLAN.md §5](../docs/CACHING-REALTIME-PLAN.md#5-caching-bbcaching)):
+`services.AddPlatformCaching(configuration, "inventory")` (called in the service's `Add<Service>Infrastructure`) gives
+code Microsoft's `HybridCache`, implemented by FusionCache: memory (L1, 60 s) → `Redis:Cache` (L2, 10 min) → the
+source, plus a backplane on `Redis:Coordination` that drops the other pods' memory copies when one pod invalidates.
+
+| Service | Cached | Tag | Invalidated |
+|---|---|---|---|
+| Inventory | warehouse by id, warehouse list pages without a search | `inventory:warehouses` | after the commit of create / update / delete / republish |
+| Sales | active warehouses (customer form drop-down) | `sales:warehouses` | after the inbox save of each Inventory warehouse event |
+| Audit | `/facets` (5 min) | `audit:facets` | not invalidated (TTL only) |
+
+- Where: a decorator of the read store in `<Service>.Infrastructure/Caching/` (`CachedWarehouseReadStore`), Oracle read
+  store registered as its keyed `source`. Keys with `CacheKey.For("warehouse", 1, id)`; in Redis they read
+  `dev:cache:inventory:warehouse:v1:<id>` (plus FusionCache's `:v2` wire-format suffix). Bump the version when a cached
+  DTO changes shape.
+- Invalidation: command handlers call `ICacheInvalidator.InvalidateAsync("<service>:<entities>")` (BB.Application) **after**
+  `SaveChangesAsync`; a projection does it in `AfterSaveAsync` (called by `KafkaInboxConsumer` after the inbox save).
+- Defaults in the optional `Caching` section (`MemoryDuration`, `DistributedDuration`, fail-safe, timeouts; see
+  `CachingOptions`), validated at startup.
+- Redis down: reads go straight to Oracle (the cache role fails fast, then a 5 s circuit breaker), memory keeps caching,
+  fail-safe answers with the last value if Oracle fails too. Nothing fails because of Redis. Writes during the outage
+  still invalidate the pod's own memory; other pods may serve their memory copy until it expires (≤ 60 s). When Redis
+  returns, FusionCache's auto-recovery replays the queued invalidations to Redis and the other pods.
+- See it: with EF command logging on (Development), a cached read logs no SQL; RedisInsight shows the `dev:cache:*`
+  keys; `docker stop company-redis` and the lists still answer.
+- `Tests/BB.Caching.Tests` start a throw-away Valkey with Testcontainers: **Docker must be running** for `dotnet test`.
 
 ## Technical logs: Elasticsearch + Kibana
 

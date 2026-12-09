@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **In progress** (2026-12-09). C0 (this document) and C1 (Redis + `BB.Redis`) done; C2–C6 not started |
+| Status | **In progress** (2026-12-09). C0 (this document), C1 (Redis + `BB.Redis`) and C2 (`BB.Caching`, first cached reads) done; C3–C6 not started |
 | Date | 2026-12-09 |
 | Branch | `feature/caching-realtime` (from `main` @ `3913588`) |
 | Scope | Redis in the architecture (`BB.Redis`), service-level caching (`BB.Caching`), realtime to clients through a new **Notification** platform service (SignalR + Redis backplane), the frontend realtime client, and moving `Web.Bff` / Identity per-pod state to Redis |
@@ -547,6 +547,85 @@ reference slices for layering. Commit per phase; do not push unless the user ask
 - **Demo:** two Inventory instances (5071 and a second port); list warehouses on both (second call served from cache:
   visible in logs/RedisInsight), edit on one, the other returns the new value immediately; stop Redis, the list still
   works.
+
+#### As built (phase C2, 2026-12-09)
+
+- **Packages** (`Directory.Packages.props`): `ZiggyCreatures.FusionCache`, `.Backplane.StackExchangeRedis`,
+  `.Serialization.SystemTextJson` **2.10.0**; `Microsoft.Extensions.Caching.StackExchangeRedis` 10.0.15 (the L2,
+  `RedisCache` on the `Cache` multiplexer); `Testcontainers.Redis` 4.17.0 (tests, `valkey/valkey:9.2.2-alpine`).
+- **`BuildingBlocks/BB.Caching`** (refs `BB.Application`, `BB.Redis`; in `Company.sln` and
+  `Inventory`/`Sales`/`Audit.slnf`):
+  - `AddPlatformCaching(configuration, serviceName)`: calls `AddPlatformRedis`; service name `^[a-z][a-z0-9-]*$`;
+    idempotent for the same name, a second name in one host throws. FusionCache with the memory L1, `RedisCache` L2 on
+    the `Cache` role (`ConnectionMultiplexerFactory` returns the BB.Redis multiplexer, no second connection), Redis
+    backplane on the `Coordination` role, System.Text.Json serializer (`IncludeFields`, for tuples), `.AsHybridCache()`.
+    A hosted service resolves the cache at start so the backplane subscribes before the first request.
+  - `CachingOptions` (section `Caching`, `ValidateOnStart`): the plan's defaults plus two added settings:
+    `DistributedCacheTimeout` 500 ms (soft = hard; a slow Redis never holds a read longer) and
+    `CircuitBreakerDuration` 5 s (distributed cache and backplane). Validation: positive durations, memory ≤
+    distributed, jitter ≤ memory, fail-safe max ≥ distributed, soft ≤ hard factory timeout.
+  - Keys: `CacheKeyPrefix` = `{env}:cache:{service}:`; `CacheKey.For(entity, version, id)` = `{entity}:v{n}:{id}`
+    (Guid as `N`). In Redis FusionCache adds its wire-format marker as a **suffix** (`DistributedCacheKeyModifierMode =
+    Suffix`), so keys read `dev:cache:inventory:warehouse:v1:<id>:v2` and every key still starts with `{env}:`. Tag
+    entries: `dev:cache:inventory:__fc:t:inventory:warehouses:v2`. Backplane channel: FusionCache appends to the prefix,
+    the actual channel is `dev:fusion:inventory.Backplane:v2`.
+  - `ICacheInvalidator` (`BB.Application/Caching`), implemented with `RemoveByTagAsync` per distinct tag; never throws
+    (a failure is one Warning: copies expire on their own) and ignores cancellation (it runs after the commit).
+  - Log levels: factory errors/timeouts and fail-safe activations Warning; distributed cache and backplane errors
+    Debug (BB.Redis logs the outage once per transition).
+  - **Tag entries live as long in memory as in Redis** (`TagsDefaultEntryOptions`: 1 day, or the L2 duration if longer).
+    Found in the demo: FusionCache's auto-recovery writes a queued entry back to Redis only if Redis holds nothing newer
+    by timestamp *and* by logical expiration. With the default tag lifetimes (1 h memory, 1 day Redis) the older Redis
+    copy always won, so an invalidation made while Redis was down was dropped on reconnect and both pods served the
+    deleted warehouse again from L2 until it expired (10 min). `RedisRecoversTests` reproduces it (fails without the
+    setting).
+- **`BB.Redis` change**: the `Cache` role uses `BacklogPolicy.FailFast`. With the default backlog an L2 write waited
+  ~5 s in the reconnect backlog while Redis was down (reads honoured the 500 ms timeout, writes did not), which also
+  outlived short memory entries. `Coordination` keeps the default backlog.
+- **`BB.Messaging` change**: `KafkaInboxConsumer.AfterSaveAsync(eventType, services, ct)` (virtual, no-op), called once
+  after the inbox row and the handler's changes are committed, in the handler's scope, only for known events (not for a
+  duplicate, an unknown type or a failed handler). Projections invalidate there, so a cache is never cleared before
+  the projection is committed.
+- **Inventory**: `Infrastructure/Caching/CachedWarehouseReadStore` decorates `IWarehouseReadStore` (Oracle store
+  registered as keyed service `"source"`; the factory runs in its own DI scope so a cache fill never uses a disposed
+  request `DbContext`). Cached: by id (`warehouse:v1:<id>`, a miss for an unknown id is cached as null, the tag clears
+  it) and list pages without a search (`warehouses:v1:page-<p>-size-<s>`); **searches are not cached** (unbounded
+  keys). Tag `inventory:warehouses` (`WarehouseCache.Tag`, Application) invalidated after `SaveChangesAsync` in create,
+  update, delete and republish; not on a failed save or a rejected command.
+- **Sales**: `Infrastructure/Caching/CachedWarehouseReadStore` caches `ListActiveAsync` (`warehouses:v1:active`), tag
+  `sales:warehouses`, invalidated by `WarehouseEventsHandler.AfterSaveAsync` through the consumer's `AfterSaveAsync`.
+- **Audit**: `Infrastructure/Caching/CachedAuditRecordReadStore` caches only the facet rows (`facets:v1:<sorted
+  categories>`, 5 min, tag `audit:facets`, not invalidated); `AuditRecordReadStore` no longer uses `IMemoryCache`,
+  `AddMemoryCache` removed.
+- **Architecture test** (`Solution.ArchitectureTests/CachingRulesTests`): business projects (all but `BB.Redis`,
+  `BB.Caching`, `Web.Bff`, `Identity.*`, `Notification.*` and tests) reference neither `BB.Redis` nor
+  `StackExchange.Redis`, by csproj and by compiled assembly references; Domain and Application layers reference no
+  `BB.Caching`, `ZiggyCreatures.*` or `Microsoft.Extensions.Caching.*`. Checked to fail on a deliberate leak.
+- **Tests**: new `Tests/BB.Caching.Tests` **42 tests** (key shapes; options defaults, overrides, invalid settings stop
+  the start, tag lifetimes; hit/miss, tag invalidation, key versioning, fail-safe when the factory throws, invalidator
+  never throws on a cache error; Redis unreachable from the start: reads from the source, first one < 2 s (measured ~0.3 s); Redis stopped while running; **two
+  hosts on one Redis**: shared L2, a write on A evicts B's L1 within 2 s, prefixes and channel in Redis; **Redis
+  recovers**: an invalidation made while Redis was down wins after it returns, on both pods). Plus: BB.Redis backlog
+  policy, BB.Messaging after-save hook, Inventory handlers (invalidate after commit, not on failure), Inventory/Sales/
+  Audit decorator tests, Sales projection, architecture rules. Testcontainers: **Docker must run** for
+  `BB.Caching.Tests`. Whole solution: 520 tests in 29 projects, all green. Build 0 warnings.
+- **Demo** (UI, signed in as the seeded admin; Identity, AuthZ, Web.Bff 5016 → Inventory A 5071 with the frontend on
+  5173, and a second Web.Bff 5116 → Inventory B 5072 with a second frontend on 5175; neither change committed):
+  - List on A ran the SQL; the same list on B came from Redis L2 (no SQL on B).
+  - Created `WH-C2-DEMO` on A → B's next list showed it at once (backplane dropped B's L1, B read A's fresh L2 entry,
+    3.9 ms, no SQL). Edited it on B → A showed the edit at once. Keys in Redis as described above.
+  - `docker stop company-redis`: lists kept answering on both; delete on A answered 204 in 64 ms and A re-read from
+    Oracle; B served its memory copy until it expired (≤ 66 s), then read Oracle (10.6 ms). One `[DC] distributed cache
+    temporarily de-activated` Warning per 5 s while down (FusionCache's own, from the auto-recovery retries).
+  - `docker start`: `restored` per role and `backplane re-connected` on both. First run found the auto-recovery bug
+    above (the deleted warehouse came back from L2 on both instances); after the fix the same sequence
+    (create `WH-C2-OUTAGE`, stop Redis, delete on A, start Redis) left it gone on both instances, and Redis held the
+    tag expiry of the delete made during the outage. Demo warehouses deleted.
+- **Deviations / notes**: the two added settings; Cache role FailFast; tag entry lifetimes; `Infrastructure/Caching/`
+  folder per service (also in `SCAFFOLD-REVIEW.md`); the inbox after-save hook. FusionCache logs one Error when the
+  backplane cannot subscribe at startup with Redis down (its own message, not configurable); reads are unaffected.
+  Known limit: a pod that invalidates during an outage and is stopped before Redis returns loses its queued
+  invalidation; other pods may then serve the old value from L2 until it expires (≤ 10 min).
 
 ### Phase C3: Notification service (realtime backend)
 

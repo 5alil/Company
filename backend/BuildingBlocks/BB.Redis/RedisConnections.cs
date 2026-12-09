@@ -49,6 +49,14 @@ internal sealed class RedisConnections : IRedisConnections, IDisposable
         configuration.AbortOnConnectFail = false;
         // Who is connected, in CLIENT LIST / RedisInsight: e.g. "Inventory.Api-cache".
         configuration.ClientName ??= $"{AppDomain.CurrentDomain.FriendlyName}-{role.ToString().ToLowerInvariant()}";
+        if (role == RedisRole.Cache)
+        {
+            // An evictable cache: while disconnected, fail commands at once instead of queueing them in the reconnect
+            // backlog for the whole timeout (5 s). BB.Caching then reads from the source; a cache write is simply skipped.
+            // Coordination keeps the default backlog: its writes (backplane, locks) should survive a short reconnect.
+            configuration.BacklogPolicy = BacklogPolicy.FailFast;
+        }
+
         return configuration;
     }
 

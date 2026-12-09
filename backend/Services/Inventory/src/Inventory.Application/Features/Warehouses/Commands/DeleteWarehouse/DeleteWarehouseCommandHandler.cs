@@ -1,3 +1,4 @@
+using BB.Application.Caching;
 using BB.Application.Messaging;
 using BB.Domain;
 using Inventory.Application.Abstractions;
@@ -6,7 +7,7 @@ using Inventory.Domain.Warehouses;
 namespace Inventory.Application.Features.Warehouses.Commands.DeleteWarehouse;
 
 /// <summary>Handles <see cref="DeleteWarehouseCommand"/>. The removal and its <c>WarehouseDeleted</c> outbox row are committed together.</summary>
-public sealed class DeleteWarehouseCommandHandler(IWarehouseRepository warehouses, IOutbox outbox, IUnitOfWork unitOfWork, IClock clock)
+public sealed class DeleteWarehouseCommandHandler(IWarehouseRepository warehouses, IOutbox outbox, IUnitOfWork unitOfWork, IClock clock, ICacheInvalidator cache)
 {
     public async Task<Result> Handle(DeleteWarehouseCommand command, CancellationToken cancellationToken)
     {
@@ -20,6 +21,8 @@ public sealed class DeleteWarehouseCommandHandler(IWarehouseRepository warehouse
         warehouses.Remove(warehouse);
         outbox.EnqueueDeleted(warehouse, clock.UtcNow);
         await unitOfWork.SaveChangesAsync(cancellationToken);
+        // After the commit, never before (a failed save leaves the cache alone).
+        await cache.InvalidateAsync(WarehouseCache.Tag);
         return Result.Success();
     }
 }

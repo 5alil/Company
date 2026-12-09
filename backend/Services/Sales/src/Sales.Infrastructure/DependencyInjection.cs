@@ -1,3 +1,4 @@
+using BB.Caching;
 using BB.Messaging;
 using BB.Messaging.Outbox;
 using Microsoft.EntityFrameworkCore;
@@ -10,6 +11,7 @@ using Sales.Application.Features.Customers.Queries;
 using Sales.Application.Features.Warehouses.Queries;
 using Sales.Domain.Customers;
 using Sales.Domain.Warehouses;
+using Sales.Infrastructure.Caching;
 using Sales.Infrastructure.Messaging.Consumers;
 using Sales.Infrastructure.Persistence;
 using Sales.Infrastructure.Persistence.ReadModels;
@@ -19,7 +21,7 @@ using Sales.Infrastructure.Time;
 namespace Sales.Infrastructure;
 
 /// <summary>
-/// Registers the Sales infrastructure services (Oracle persistence, repositories, clock, Kafka consumers, and the outbox
+/// Registers the Sales infrastructure services (Oracle persistence, repositories, cached reads, clock, Kafka consumers, and the outbox
 /// that carries audit entries).
 /// </summary>
 public static class DependencyInjection
@@ -44,7 +46,10 @@ public static class DependencyInjection
         services.AddScoped<ICustomerRepository, CustomerRepository>();
         services.AddScoped<ICustomerReadStore, CustomerReadStore>();
         services.AddScoped<IWarehouseRepository, WarehouseRepository>();
-        services.AddScoped<IWarehouseReadStore, WarehouseReadStore>();
+        // The warehouse list goes through the cache (L1 memory, L2 Redis, backplane); Oracle is the keyed "source" behind it.
+        services.AddKeyedScoped<IWarehouseReadStore, WarehouseReadStore>(CachedWarehouseReadStore.SourceKey);
+        services.AddScoped<IWarehouseReadStore, CachedWarehouseReadStore>();
+        services.AddPlatformCaching(configuration, serviceName: "sales");
         services.AddScoped<IUnitOfWork, UnitOfWork>();
         services.AddSingleton<IClock, SystemClock>();
 

@@ -5,11 +5,13 @@ using Audit.Application.Features.Retention;
 using Audit.Domain.AuditRecords;
 using Audit.Domain.AuditUsers;
 using Audit.Infrastructure.BackgroundJobs;
+using Audit.Infrastructure.Caching;
 using Audit.Infrastructure.Messaging.Consumers;
 using Audit.Infrastructure.Persistence;
 using Audit.Infrastructure.Persistence.ReadModels;
 using Audit.Infrastructure.Persistence.Repositories;
 using Audit.Infrastructure.Time;
+using BB.Caching;
 using BB.Messaging;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -19,7 +21,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace Audit.Infrastructure;
 
 /// <summary>
-/// Registers the Audit infrastructure: Oracle persistence (AUDITLOG schema), repositories and read stores, clock, and the
+/// Registers the Audit infrastructure: Oracle persistence (AUDITLOG schema), repositories and read stores (facets cached), clock, and the
 /// consumers (inbox) of the services' data changes, Identity's security events and Identity's user events, and the
 /// retention job (<c>Audit:Retention</c>).
 /// </summary>
@@ -41,8 +43,10 @@ public static class DependencyInjection
 
         services.AddScoped<IAuditRecordRepository, AuditRecordRepository>();
         services.AddScoped<IAuditUserRepository, AuditUserRepository>();
-        services.AddScoped<IAuditRecordReadStore, AuditRecordReadStore>();
-        services.AddMemoryCache();   // the filter values (facets), see AuditRecordReadStore
+        // The filter values (facets) go through the cache (5 min, shared by every pod in Redis); Oracle is the keyed "source".
+        services.AddKeyedScoped<IAuditRecordReadStore, AuditRecordReadStore>(CachedAuditRecordReadStore.SourceKey);
+        services.AddScoped<IAuditRecordReadStore, CachedAuditRecordReadStore>();
+        services.AddPlatformCaching(configuration, serviceName: "audit");
         services.AddScoped<IAuditUserReadStore, AuditUserReadStore>();
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<IClock, SystemClock>();
