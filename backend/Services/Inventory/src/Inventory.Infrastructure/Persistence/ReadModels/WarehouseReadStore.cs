@@ -25,7 +25,7 @@ internal sealed class WarehouseReadStore(InventoryDbContext db) : IWarehouseRead
             .OrderBy(w => w.Code)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
-            .Select(w => new WarehouseDto(w.Id.Value, w.Code, w.Name, w.Location, w.CreatedAtUtc, w.UpdatedAtUtc))
+            .Select(w => new WarehouseDto(w.Id.Value, w.Code, w.Name, w.Location, w.CreatedAtUtc, w.UpdatedAtUtc, w.Version))
             .ToListAsync(cancellationToken);
 
         return new PagedResult<WarehouseDto>(items, totalCount, page, pageSize);
@@ -36,7 +36,7 @@ internal sealed class WarehouseReadStore(InventoryDbContext db) : IWarehouseRead
         var warehouseId = new WarehouseId(id);
         return db.Warehouses.AsNoTracking()
             .Where(w => w.Id == warehouseId)
-            .Select(w => new WarehouseDto(w.Id.Value, w.Code, w.Name, w.Location, w.CreatedAtUtc, w.UpdatedAtUtc))
+            .Select(w => new WarehouseDto(w.Id.Value, w.Code, w.Name, w.Location, w.CreatedAtUtc, w.UpdatedAtUtc, w.Version))
             .FirstOrDefaultAsync(cancellationToken);
     }
 }

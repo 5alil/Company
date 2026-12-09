@@ -9,6 +9,9 @@
     <PackageReference Include="coverlet.collector" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <!-- OutboxLockOracleTests: the real FOR UPDATE NOWAIT, only when COMPANY_ORACLE_TEST_CONNECTION is set. -->
+    <PackageReference Include="Oracle.EntityFrameworkCore" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" />
   </ItemGroup>

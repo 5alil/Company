@@ -24,6 +24,8 @@ x-dotnet-env: &dotnet-env
   Observability__Console__Format: Text
   Observability__Elasticsearch__Enabled: "false"
   Kafka__BootstrapServers: kafka:19092
+  # The local Kafka has no TLS/SASL; Production refuses that unless allowed (round-2 A-04). Never set this in a real environment.
+  Kafka__AllowPlaintext: "true"
   Redis__Environment: mp
   Redis__Cache__ConnectionString: redis:6379,password=${REDIS_PASSWORD:-RedisDev123}
   Redis__Coordination__ConnectionString: redis:6379,password=${REDIS_PASSWORD:-RedisDev123}

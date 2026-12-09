@@ -119,6 +119,8 @@ internal sealed class NotificationHost : IAsyncDisposable
         Catalog.Apply(new RealtimeTopicManifest("inventory", "test", [new RealtimeTopicDefinition(WarehousesTopic, [View, Manage])], DateTime.UtcNow));
         Catalog.MarkReady();
         Permissions.MarkReady();
+        // What the snapshot consumer does when it reaches the end of the topic (round-2 A-06: readiness wants it fresh).
+        Permissions.MarkCaughtUp(DateTimeOffset.UtcNow);
     }
 
     /// <summary>A user with <paramref name="permissions"/> in the permission cache.</summary>

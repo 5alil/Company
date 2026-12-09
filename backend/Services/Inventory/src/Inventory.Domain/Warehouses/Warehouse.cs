@@ -4,7 +4,7 @@ using BB.Domain;
 namespace Inventory.Domain.Warehouses;
 
 /// <summary>Aggregate Root of the Warehouses aggregate: a physical place that holds stock, identified by a unique business code.</summary>
-public sealed partial class Warehouse : AggregateRoot<WarehouseId>
+public sealed partial class Warehouse : AggregateRoot<WarehouseId>, IVersioned
 {
     private Warehouse(WarehouseId id, string code, string name, string location, DateTime createdAtUtc)
         : base(id)
@@ -25,6 +25,9 @@ public sealed partial class Warehouse : AggregateRoot<WarehouseId>
     public DateTime CreatedAtUtc { get; private init; }
 
     public DateTime? UpdatedAtUtc { get; private set; }
+
+    /// <summary>Optimistic-concurrency version (round-2 B-01): 1 when created, +1 with every change a user makes.</summary>
+    public long Version { get; private set; } = 1;
 
     public static Result<Warehouse> Create(string? code, string? name, string? location, DateTime nowUtc)
     {
@@ -48,6 +51,7 @@ public sealed partial class Warehouse : AggregateRoot<WarehouseId>
 
         (Code, Name, Location) = validated.Value;
         UpdatedAtUtc = nowUtc;
+        Version++;
         return Result.Success();
     }
 

@@ -104,6 +104,8 @@ internal sealed class BffHost : IAsyncDisposable
             ["DataProtection:CertificatePath"] = certificate?.Path,
             ["DataProtection:CertificatePassword"] = certificate?.Password,
             ["RateLimiting:SignInFlow:PermitLimit"] = "1000",
+            ["RateLimiting:SignInFlowPerIp:PermitLimit"] = "1000",
+            ["RateLimiting:SignInPerIp:PermitLimit"] = "1000",
             ["RateLimiting:Refresh:PermitLimit"] = "1000",
         });
         if (settings is not null)

@@ -22,6 +22,7 @@ public sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> option
 
         // OUTBOX_MESSAGES: integration and security events waiting to be sent to Kafka (BB.Messaging).
         modelBuilder.ApplyConfiguration(new OutboxMessageConfiguration());
+        modelBuilder.ApplyConfiguration(new OutboxLockConfiguration());
 
         // OpenIddict: applications (clients), authorizations (sessions), scopes, tokens.
         modelBuilder.UseOpenIddict();

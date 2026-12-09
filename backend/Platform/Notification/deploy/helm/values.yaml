@@ -1,0 +1,21 @@
+# Notification (SignalR hubs) on the shared chart (backend/deploy/helm/platform-service). No schema of its own.
+# The ingress sends /hubs straight here (WebSockets, long timeouts), never through Web.Bff; no sticky sessions: the
+# Redis backplane carries messages between pods.
+service: notification-api
+image:
+  repository: registry.example.com/company/notification-api
+kafka:
+  user: notification-api
+# Secret keys: Redis__Configuration, Redis__Password, plus the observability settings.
+envFromSecrets: [notification-api-settings]
+ingress:
+  enabled: true
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+  hosts:
+    - host: app.example.com
+      paths: [/hubs]
+  tls:
+    - hosts: [app.example.com]
+      secretName: app-example-com-tls

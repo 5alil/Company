@@ -1,0 +1,14 @@
+# Sales API on the shared chart (backend/deploy/helm/platform-service). Install:
+#   helm upgrade --install sales-api deploy/helm/platform-service -f Services/Sales/deploy/helm/values.yaml \
+#     --set image.tag=<version> -n company
+service: sales-api
+image:
+  repository: registry.example.com/company/sales-api
+kafka:
+  user: sales-api
+migrations:
+  enabled: true
+# Secret keys: ConnectionStrings__SalesDb, Redis__Configuration, Redis__Password, plus the observability settings.
+envFromSecrets: [sales-api-settings]
+env:
+  Database__MaxPoolSize: "20"

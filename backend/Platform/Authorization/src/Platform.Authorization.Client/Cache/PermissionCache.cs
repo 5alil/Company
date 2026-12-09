@@ -24,6 +24,23 @@ public sealed class PermissionCache
 
     public void MarkReady() => _ready = true;
 
+    private long _caughtUpTicks;
+
+    /// <summary>
+    /// Last time the snapshot consumer was confirmed at the end of every partition (round-2 A-06); null before the
+    /// first time. Readiness turns 503 when it is older than <see cref="PermissionCacheOptions.StaleAfter"/>.
+    /// </summary>
+    public DateTimeOffset? LastCaughtUpUtc
+    {
+        get
+        {
+            var ticks = Interlocked.Read(ref _caughtUpTicks);
+            return ticks == 0 ? null : new DateTimeOffset(ticks, TimeSpan.Zero);
+        }
+    }
+
+    public void MarkCaughtUp(DateTimeOffset nowUtc) => Interlocked.Exchange(ref _caughtUpTicks, nowUtc.UtcTicks);
+
     /// <summary>Stores a snapshot unless a newer version of the same user is already here. Returns true when stored.</summary>
     public bool Apply(EffectivePermissionsSnapshot snapshot)
     {

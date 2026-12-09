@@ -23,6 +23,7 @@ public sealed class ReadinessTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await http.GetAsync(_host.Address + "/health/ready")).StatusCode);
 
         _host.Permissions.MarkReady();
+        _host.Permissions.MarkCaughtUp(DateTimeOffset.UtcNow);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await http.GetAsync(_host.Address + "/health/ready")).StatusCode);
 
         _host.Catalog.MarkReady();

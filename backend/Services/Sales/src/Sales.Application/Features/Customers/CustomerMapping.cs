@@ -17,7 +17,8 @@ public static class CustomerMapping
             defaultWarehouse is null ? null : DisplayName(defaultWarehouse.Code, defaultWarehouse.Name),
             defaultWarehouse?.IsActive,
             customer.CreatedAtUtc,
-            customer.UpdatedAtUtc);
+            customer.UpdatedAtUtc,
+            customer.Version);
 
     public static string DisplayName(string code, string name) => $"{code} - {name}";
 }

@@ -23,6 +23,7 @@ const user = (overrides: Partial<UserDto>): UserDto => ({
   createdAtUtc: '2026-12-01T10:00:00Z',
   updatedAtUtc: null,
   lastSignInAtUtc: '2026-12-08T09:00:00Z',
+  version: 1,
   ...overrides,
 });
 

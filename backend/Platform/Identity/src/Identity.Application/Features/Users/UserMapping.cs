@@ -16,5 +16,6 @@ public static class UserMapping
         user.Credential?.MustChangePassword ?? false,
         user.CreatedAtUtc,
         user.UpdatedAtUtc,
-        user.LastSignInAtUtc);
+        user.LastSignInAtUtc,
+        user.Version);
 }

@@ -41,6 +41,8 @@ internal sealed class UserConfiguration : IEntityTypeConfiguration<User>
         builder.Property(u => u.CreatedAtUtc).HasColumnName("CREATED_AT_UTC").HasConversion(v => v, v => AsUtc(v));
         // Not audited: the audit record has its own time, and a sign-in is a security event.
         builder.Property(u => u.UpdatedAtUtc).HasColumnName("UPDATED_AT_UTC").HasConversion(v => v, v => AsUtc(v)).IsNotAudited();
+        // Optimistic concurrency (round-2 B-01): the UPDATE only matches while the row has the version that was read.
+        builder.Property(u => u.Version).HasColumnName("ROW_VERSION").IsConcurrencyToken().IsNotAudited();
         builder.Property(u => u.LastSignInAtUtc).HasColumnName("LAST_SIGN_IN_AT_UTC").HasConversion(v => v, v => AsUtc(v)).IsNotAudited();
 
         builder.Ignore(u => u.IsActive);

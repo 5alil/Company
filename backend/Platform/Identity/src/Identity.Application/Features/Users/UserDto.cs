@@ -16,7 +16,8 @@ public sealed record UserDto(
     bool MustChangePassword,
     DateTime CreatedAtUtc,
     DateTime? UpdatedAtUtc,
-    DateTime? LastSignInAtUtc);
+    DateTime? LastSignInAtUtc,
+    long Version);
 
 /// <summary>One page of results.</summary>
 public sealed record PagedResult<T>(IReadOnlyList<T> Items, int TotalCount, int Page, int PageSize);

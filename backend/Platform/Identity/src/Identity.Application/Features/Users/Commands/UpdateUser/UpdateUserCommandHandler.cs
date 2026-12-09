@@ -17,6 +17,13 @@ public sealed class UpdateUserCommandHandler(IUserRepository users, IOutbox outb
             return UserErrors.NotFound(id);
         }
 
+        // Optimistic concurrency (round-2 B-01): a form opened before someone else saved gets 409, not a silent overwrite.
+        var current = Concurrency.Check(user, command.Version);
+        if (current.IsFailure)
+        {
+            return Result.Failure<UserDto>([.. current.Errors]);
+        }
+
         var now = clock.UtcNow;
         var updated = user.UpdateProfile(command.Email, command.DisplayName, now);
         if (updated.IsFailure)

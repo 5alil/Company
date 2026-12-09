@@ -18,6 +18,13 @@ public sealed class UpdateCustomerCommandHandler(
             return CustomerErrors.NotFound(id);
         }
 
+        // Optimistic concurrency (round-2 B-01): a form opened before someone else saved gets 409, not a silent overwrite.
+        var current = Concurrency.Check(customer, command.Version);
+        if (current.IsFailure)
+        {
+            return Result.Failure<CustomerDto>([.. current.Errors]);
+        }
+
         var warehouse = await DefaultWarehouseRule.CheckAsync(warehouses, command.DefaultWarehouseId, customer.DefaultWarehouseId, cancellationToken);
         var warehouseId = command.DefaultWarehouseId is { } wid ? new WarehouseId(wid) : (WarehouseId?)null;
         var updated = customer.Update(command.Name, command.Email, command.Phone, warehouseId, clock.UtcNow);

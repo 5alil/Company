@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { CustomerDto, CustomerRequest } from '@shared/api/generated/sales/model';
-import { isApiError } from '@shared/api/problemDetails';
+import { isApiError, isConcurrencyConflict } from '@shared/api/problemDetails';
 import { Can } from '@shared/auth/permissions';
 import { useDebounce } from '@shared/hooks/useDebounce';
 import { Button, ConfirmDialog, EmptyState, ErrorAlert, Input, LoadError, Pagination, type SelectOption } from '@shared/ui';
@@ -18,9 +18,12 @@ const PAGE_SIZE = 10;
 
 type FormState = { mode: 'closed' } | { mode: 'create' } | { mode: 'edit'; customer: CustomerDto };
 
-/** Turns a failed save into per-field messages: 409 → "email taken", 400 → the server's field messages. */
+/**
+ * Turns a failed save into per-field messages: 409 → "email taken", 400 → the server's field messages. A stale version
+ * (someone else saved first) is no field's fault: none, so the form shows the reload message instead.
+ */
 function toFieldErrors(error: unknown): Partial<Record<keyof CustomerFormValues, string>> | undefined {
-  if (!isApiError(error)) return undefined;
+  if (!isApiError(error) || isConcurrencyConflict(error)) return undefined;
   if (error.status === 409) return { email: 'customers.validation.emailTaken' };
   const fieldErrors: Partial<Record<keyof CustomerFormValues, string>> = error.fieldErrors;
   // The warehouse was deleted in Inventory between loading the list and saving.
@@ -58,7 +61,7 @@ export function CustomersPage() {
 
   const handleSubmit = (values: CustomerFormValues) => {
     const onSuccess = () => setForm({ mode: 'closed' });
-    if (form.mode === 'edit') updateMutation.mutate({ id: form.customer.id, request: toRequest(values) }, { onSuccess });
+    if (form.mode === 'edit') updateMutation.mutate({ id: form.customer.id, request: { ...toRequest(values), version: form.customer.version } }, { onSuccess });
     else createMutation.mutate(toRequest(values), { onSuccess });
   };
 

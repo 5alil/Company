@@ -42,7 +42,7 @@ export function RolesPage() {
   const handleSubmit = (values: RoleFormValues) => {
     const request = { name: values.name, description: values.description || null, permissions: values.permissions };
     const onSuccess = () => setForm({ mode: 'closed' });
-    if (form.mode === 'edit') updateMutation.mutate({ id: form.role.id, request }, { onSuccess });
+    if (form.mode === 'edit') updateMutation.mutate({ id: form.role.id, request: { ...request, version: form.role.version } }, { onSuccess });
     else createMutation.mutate(request, { onSuccess });
   };
 

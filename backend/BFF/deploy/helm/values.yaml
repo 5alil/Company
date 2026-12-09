@@ -1,0 +1,29 @@
+# Web.Bff (YARP gateway, cookie sessions) on the shared chart (backend/deploy/helm/platform-service). No schema.
+service: web-bff
+image:
+  repository: registry.example.com/company/web-bff
+kafka:
+  user: web-bff
+# Secret keys: Redis__Configuration, Redis__Password, the Data Protection certificate password, plus the
+# observability settings. ForwardedHeaders__KnownNetworks__0 must be the ingress controller's pod network: outside
+# Development the BFF refuses to start without trusted proxies (round-2 A-07), since per-IP limits need the real IP.
+envFromSecrets: [web-bff-settings]
+env:
+  ForwardedHeaders__KnownNetworks__0: "10.0.0.0/8"
+  DataProtection__CertificatePath: /etc/company-certs/data-protection.pfx
+volumes:
+  - name: certs
+    secret:
+      secretName: web-bff-certs
+volumeMounts:
+  - name: certs
+    mountPath: /etc/company-certs
+    readOnly: true
+ingress:
+  enabled: true
+  hosts:
+    - host: app.example.com
+      paths: [/api, /bff, /identity]
+  tls:
+    - hosts: [app.example.com]
+      secretName: app-example-com-tls

@@ -11,10 +11,11 @@ public sealed record RoleDto(
     IReadOnlyList<string> Permissions,
     int UserCount,
     DateTime CreatedAtUtc,
-    DateTime? UpdatedAtUtc);
+    DateTime? UpdatedAtUtc,
+    long Version);
 
 internal static class RoleMapping
 {
     public static RoleDto ToDto(this Role role, int userCount) =>
-        new(role.Id.Value, role.Name, role.Description, role.IsSystem, role.Permissions, userCount, role.CreatedAtUtc, role.UpdatedAtUtc);
+        new(role.Id.Value, role.Name, role.Description, role.IsSystem, role.Permissions, userCount, role.CreatedAtUtc, role.UpdatedAtUtc, role.Version);
 }

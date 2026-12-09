@@ -27,12 +27,17 @@ namespace Platform.Authorization.Client.Cache;
 internal sealed class SnapshotConsumer(
     PermissionCache cache,
     IOptions<KafkaOptions> options,
+    IOptions<PermissionCacheOptions> cacheOptions,
     TimeProvider timeProvider,
     ILogger<SnapshotConsumer> logger) : BackgroundService
 {
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5);
 
+    /// <summary>Longest a <c>Consume</c> call blocks, so the caught-up check runs even when nothing arrives.</summary>
+    private static readonly TimeSpan PollTimeout = TimeSpan.FromSeconds(1);
+
     private readonly KafkaOptions _options = options.Value;
+    private readonly PermissionCacheOptions _cacheOptions = cacheOptions.Value;
 
     // Consume() blocks, so the loop gets its own thread instead of holding up the host's start.
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
@@ -71,15 +76,13 @@ internal sealed class SnapshotConsumer(
         var partitions = GetPartitions();
         var config = new ConsumerConfig
         {
-            BootstrapServers = _options.BootstrapServers,
-            ClientId = _options.ClientId,
             // Required by the client; never joined (partitions are assigned) and nothing is committed.
             GroupId = $"{_options.ClientId}-permission-cache",
             EnableAutoCommit = false,
             EnableAutoOffsetStore = false,
             AutoOffsetReset = AutoOffsetReset.Earliest,
             EnablePartitionEof = true,
-        };
+        }.WithPlatformSettings(_options);
 
         using var consumer = new ConsumerBuilder<string, string?>(config)
             .SetErrorHandler((_, error) => logger.LogWarning("Kafka consumer ({Topic}): {Reason}", Topics.EffectivePermissions, error.Reason))
@@ -89,11 +92,18 @@ internal sealed class SnapshotConsumer(
         var pending = partitions.ToHashSet();
         logger.LogInformation("Reading {Topic} from the beginning ({Count} partitions)", Topics.EffectivePermissions, partitions.Count);
 
+        var nextCheck = timeProvider.GetUtcNow();
         try
         {
             while (!stoppingToken.IsCancellationRequested)
             {
-                var result = consumer.Consume(stoppingToken);
+                var result = consumer.Consume(PollTimeout);
+                if (cache.IsReady && timeProvider.GetUtcNow() >= nextCheck)
+                {
+                    CheckCaughtUp(consumer, partitions);
+                    nextCheck = timeProvider.GetUtcNow() + _cacheOptions.CheckInterval;
+                }
+
                 if (result is null)
                 {
                     continue;
@@ -103,6 +113,7 @@ internal sealed class SnapshotConsumer(
                 {
                     if (pending.Remove(result.Partition) && pending.Count == 0 && !cache.IsReady)
                     {
+                        cache.MarkCaughtUp(timeProvider.GetUtcNow());
                         cache.MarkReady();
                         logger.LogInformation("Permission cache ready: {Count} users from {Topic}", cache.Count, Topics.EffectivePermissions);
                     }
@@ -116,6 +127,37 @@ internal sealed class SnapshotConsumer(
         finally
         {
             consumer.Close();
+        }
+    }
+
+    /// <summary>
+    /// Round-2 A-06: asks the broker for the end of every partition and compares it with this consumer's position. Only
+    /// when every partition is read to its end is the cache marked caught up; a broker that does not answer, or a
+    /// consumer that stopped moving, leaves the mark where it was until readiness reports the cache stale.
+    /// </summary>
+    internal void CheckCaughtUp(IConsumer<string, string?> consumer, IReadOnlyCollection<Partition> partitions)
+    {
+        try
+        {
+            foreach (var partition in partitions)
+            {
+                var topicPartition = new TopicPartition(Topics.EffectivePermissions, partition);
+                var watermarks = consumer.QueryWatermarkOffsets(topicPartition, TimeSpan.FromSeconds(5));
+                var position = consumer.Position(topicPartition);
+                var next = position == Offset.Unset ? watermarks.Low : position;
+                if (next < watermarks.High)
+                {
+                    logger.LogDebug("{Topic} [partition {Partition}] behind: at {Position}, end {High}",
+                        Topics.EffectivePermissions, partition.Value, next.Value, watermarks.High.Value);
+                    return;
+                }
+            }
+
+            cache.MarkCaughtUp(timeProvider.GetUtcNow());
+        }
+        catch (KafkaException ex)
+        {
+            logger.LogWarning("Cannot confirm {Topic} is caught up: {Reason}", Topics.EffectivePermissions, ex.Error.Reason);
         }
     }
 
@@ -159,7 +201,7 @@ internal sealed class SnapshotConsumer(
 
     private List<Partition> GetPartitions()
     {
-        using var admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = _options.BootstrapServers }).Build();
+        using var admin = new AdminClientBuilder(new AdminClientConfig().WithPlatformSettings(_options)).Build();
         var metadata = admin.GetMetadata(Topics.EffectivePermissions, TimeSpan.FromSeconds(10));
         var topic = metadata.Topics.SingleOrDefault(t => t.Topic == Topics.EffectivePermissions);
         if (topic is null || topic.Error.IsError || topic.Partitions.Count == 0)

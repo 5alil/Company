@@ -20,4 +20,9 @@ export interface UpdateUserRequest {
      * @nullable
      */
   displayName: string | null;
+  /**
+     * The `version` of the user as it was read. A different current version answers 409 (someone else saved in between).
+     * @nullable
+     */
+  version?: number | null;
 }
