@@ -1,3 +1,5 @@
+using BB.Application.Paging;
+
 namespace AuthZ.Application.Features.UserAccess.Queries;
 
 /// <summary>Read side of users and their roles: projects straight to DTOs. Implemented in Infrastructure.</summary>

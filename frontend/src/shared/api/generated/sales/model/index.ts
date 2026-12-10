@@ -6,11 +6,11 @@
  * OpenAPI spec version: v1
  */
 
+export * from './cursorPageOfCustomerDto';
 export * from './customerDto';
 export * from './customerRequest';
 export * from './httpValidationProblemDetails';
 export * from './httpValidationProblemDetailsErrors';
 export * from './listCustomersParams';
-export * from './pagedResultOfCustomerDto';
 export * from './problemDetails';
 export * from './warehouseDto';

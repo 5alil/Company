@@ -1,3 +1,4 @@
+using BB.Infrastructure.Idempotency;
 using BB.Messaging.Inbox;
 using BB.Messaging.Outbox;
 using Microsoft.EntityFrameworkCore;
@@ -27,5 +28,7 @@ public sealed class SalesDbContext(DbContextOptions<SalesDbContext> options) : D
         // OUTBOX_MESSAGES: audit entries waiting to be sent to Kafka (BB.Messaging, Platform.Audit.Client).
         modelBuilder.ApplyConfiguration(new OutboxMessageConfiguration());
         modelBuilder.ApplyConfiguration(new OutboxLockConfiguration());
+        // Idempotency-Key requests (round-3 B-03, BB.Web WithIdempotency).
+        modelBuilder.ApplyConfiguration(new IdempotencyRecordConfiguration());
     }
 }

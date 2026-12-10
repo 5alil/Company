@@ -45,9 +45,11 @@ var app = builder.Build();
 
 // Round-2 A-09: `dotnet AuthZ.Api.dll --migrate` brings the AUTHZ schema up to date and exits. The Helm chart runs it
 // once per release, as a pre-install/pre-upgrade Job, before any new pod starts; pods only migrate in Development.
+// Round-3 A-02: the seed (system and seed roles) runs there too, once per release, never in several pods at once.
 if (args.Contains("--migrate", StringComparer.Ordinal))
 {
     await app.Services.MigrateAuthZDatabaseAsync();
+    await app.Services.SeedAuthZAsync();
     return;
 }
 
@@ -56,11 +58,11 @@ app.UseGatewayForwardedHeaders();
 
 if (app.Environment.IsDevelopment())
 {
-    // Dev convenience: bring the AUTHZ schema up to date on start. Other environments run migrations in the pipeline.
+    // Dev convenience: bring the AUTHZ schema up to date and seed it on start (one process). Other environments do both
+    // in the --migrate Job.
     await app.Services.MigrateAuthZDatabaseAsync();
+    await app.Services.SeedAuthZAsync();
 }
-
-await app.Services.SeedAuthZAsync();
 
 app.MapServiceApiDocs(ApiTitle);
 app.UsePlatformAuthentication();

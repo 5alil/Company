@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createRole, deleteRole, listRoles, listRoleUsers, updateRole } from '@shared/api/generated/authz/authz';
 import type { RoleRequest } from '@shared/api/generated/authz/model';
+import { useIdempotencyKeys } from '@shared/api/idempotency';
 import { isConcurrencyConflict } from '@shared/api/problemDetails';
 import { authzAdminKeys } from '../../../shared/api/queryKeys';
 
@@ -33,7 +34,15 @@ function useInvalidateAccess() {
 
 export function useCreateRoleMutation() {
   const invalidate = useInvalidateAccess();
-  return useMutation({ mutationFn: (request: RoleRequest) => createRole(request), onSuccess: invalidate });
+  // Pressing Save again after a lost answer sends the same key: one role (round-3 B-03).
+  const keys = useIdempotencyKeys();
+  return useMutation({
+    mutationFn: (request: RoleRequest) => createRole(request, { headers: keys.headersFor(request) }),
+    onSuccess: () => {
+      keys.reset();
+      return invalidate();
+    },
+  });
 }
 
 export function useUpdateRoleMutation() {

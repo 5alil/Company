@@ -2,6 +2,7 @@ using System.Diagnostics;
 using BB.Observability.BrowserErrors;
 using BB.Observability.Errors;
 using BB.Observability.Logging;
+using BB.Observability.Metrics;
 using BB.Observability.RequestLogging;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -22,7 +23,7 @@ namespace BB.Observability;
 /// <code>
 /// builder.AddPlatformObservability("sales");   // logging provider, enrichers, default levels, problem details
 /// var app = builder.Build();
-/// app.UsePlatformObservability();               // first middleware: request line, exception handler, status pages
+/// app.UsePlatformObservability();               // first middleware: request line, exception handler, status pages, /metrics
 /// </code>
 /// Code logs with <c>ILogger&lt;T&gt;</c> only; Serilog and the Elastic packages stay inside this building block.
 /// </summary>
@@ -78,6 +79,8 @@ public static class ObservabilityExtensions
         var logger = PlatformLoggerFactory.Create(options, service, new HttpContextAccessor(), diagnostics, configureLogger);
 
         builder.Services.AddSingleton(service);
+        // Metrics for Prometheus (round-3 A-08): requests, runtime, Oracle pool, cache, outbox, Kafka lag.
+        builder.Services.AddPlatformMetrics(service);
         // Disposed by the container on shutdown, after the logger: its last count is written then.
         builder.Services.AddSingleton(diagnostics);
         // For loggers made later with the same sinks (AddBrowserErrorLog).
@@ -155,6 +158,7 @@ public static class ObservabilityExtensions
         app.UseMiddleware<RequestLoggingMiddleware>();
         app.UseExceptionHandler();
         app.UseStatusCodePages();
+        app.UsePlatformMetrics();
         return app;
     }
 

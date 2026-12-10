@@ -35,7 +35,12 @@ helm upgrade --install sales-api backend/deploy/helm/platform-service \
   - The frontend takes the rest.
   - There are no sticky sessions.
 - **Migration Job** (`--migrate`), a `pre-install,pre-upgrade` hook. It runs once per release before any new pod. A
-  failed migration fails the release, and the running pods keep going.
+  failed migration fails the release, and the running pods keep going. Identity and Authorization seed their startup
+  data (first administrator, Web.Bff's client, system roles) in the same Job (round-3 A-02); pods never seed outside
+  Development.
+- **Two pods at least, for every service** (round-3). Background jobs that must run once (audit retention, the AuthZ
+  snapshot reconciler) take a row lock in the service's `JOB_LOCK` table, so identity, authz and audit run with
+  several replicas like the rest. `DeployRulesTests` fails if a values file sets fewer than 2.
 
 ## Secrets
 

@@ -173,6 +173,82 @@ namespace AuthZ.Infrastructure.Persistence.Migrations
                         .HasAnnotation("Platform:Audit:Label", "UserName");
                 });
 
+            modelBuilder.Entity("BB.Infrastructure.Idempotency.IdempotencyRecord", b =>
+                {
+                    b.Property<string>("KeyHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("NVARCHAR2(64)")
+                        .HasColumnName("KEY_HASH");
+
+                    b.Property<byte[]>("Body")
+                        .HasColumnType("BLOB")
+                        .HasColumnName("BODY");
+
+                    b.Property<string>("ContentType")
+                        .HasMaxLength(200)
+                        .HasColumnType("NVARCHAR2(200)")
+                        .HasColumnName("CONTENT_TYPE");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("CREATED_AT_UTC");
+
+                    b.Property<DateTime>("ExpiresAtUtc")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("EXPIRES_AT_UTC");
+
+                    b.Property<string>("Fingerprint")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("NVARCHAR2(64)")
+                        .HasColumnName("FINGERPRINT");
+
+                    b.Property<string>("Location")
+                        .HasMaxLength(2000)
+                        .HasColumnType("NVARCHAR2(2000)")
+                        .HasColumnName("LOCATION");
+
+                    b.Property<int?>("ResponseStatus")
+                        .HasColumnType("NUMBER(10)")
+                        .HasColumnName("RESPONSE_STATUS");
+
+                    b.HasKey("KeyHash")
+                        .HasName("PK_IDEMPOTENCY_KEYS");
+
+                    b.HasIndex("ExpiresAtUtc")
+                        .HasDatabaseName("IX_IDEMPOTENCY_KEYS_EXPIRES");
+
+                    b.ToTable("IDEMPOTENCY_KEYS", "AUTHZ");
+                });
+
+            modelBuilder.Entity("BB.Infrastructure.Jobs.JobLock", b =>
+                {
+                    b.Property<string>("Name")
+                        .HasMaxLength(100)
+                        .HasColumnType("NVARCHAR2(100)")
+                        .HasColumnName("NAME");
+
+                    b.Property<DateTime?>("LastRunUtc")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("LAST_RUN_UTC");
+
+                    b.Property<string>("LockedBy")
+                        .HasMaxLength(200)
+                        .HasColumnType("NVARCHAR2(200)")
+                        .HasColumnName("LOCKED_BY");
+
+                    b.HasKey("Name")
+                        .HasName("PK_JOB_LOCK");
+
+                    b.ToTable("JOB_LOCK", "AUTHZ");
+
+                    b.HasData(
+                        new
+                        {
+                            Name = "snapshot-reconciler"
+                        });
+                });
+
             modelBuilder.Entity("BB.Messaging.Inbox.InboxMessage", b =>
                 {
                     b.Property<Guid>("MessageId")

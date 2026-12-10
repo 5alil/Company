@@ -12,6 +12,7 @@ using Audit.Infrastructure.Persistence.ReadModels;
 using Audit.Infrastructure.Persistence.Repositories;
 using Audit.Infrastructure.Time;
 using BB.Caching;
+using BB.Infrastructure.Jobs;
 using BB.Infrastructure.Persistence;
 using BB.Messaging;
 using Microsoft.EntityFrameworkCore;
@@ -67,6 +68,8 @@ public static class DependencyInjection
             .Validate(o => o.IsValid(), "Invalid Audit:Retention settings: Days >= 1, Interval >= 00:01:00, BatchSize 1..100000.")
             .ValidateOnStart();
         services.AddScoped<IExpiredRecordsPurger, ExpiredRecordsPurger>();
+        // Every pod runs the job's timer; JOB_LOCK lets one pod run each cycle (round-3 A-02).
+        services.AddJobLock<AuditDbContext>();
         services.AddHostedService<AuditRetentionJob>();
         return services;
     }

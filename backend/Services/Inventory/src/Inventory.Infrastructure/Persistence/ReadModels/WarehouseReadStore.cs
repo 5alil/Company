@@ -1,5 +1,6 @@
-using Inventory.Application.Features.Warehouses;
+using BB.Application.Paging;
 using Inventory.Application.Features.Warehouses.Queries;
+using Inventory.Application.Features.Warehouses;
 using Inventory.Domain.Warehouses;
 using Microsoft.EntityFrameworkCore;
 

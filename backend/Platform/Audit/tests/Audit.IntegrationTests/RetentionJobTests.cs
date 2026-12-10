@@ -4,6 +4,9 @@ using Audit.Application.Features.Retention.Commands.PurgeExpiredRecords;
 using Audit.Domain.AuditRecords;
 using Audit.Domain.RetentionPolicies;
 using Audit.Infrastructure.BackgroundJobs;
+using Audit.Infrastructure.Persistence;
+using BB.Application.Jobs;
+using BB.Infrastructure.Jobs;
 using BB.Observability;
 using BB.Observability.Errors;
 using Microsoft.Extensions.DependencyInjection;
@@ -29,8 +32,10 @@ public sealed class RetentionJobTests : IDisposable
         var recent = Security(Now.AddHours(-1));
         await _db.AddAsync([.. expired, atCutoff, justInside, recent]);
 
+        var scopes = _db.Services.GetRequiredService<IServiceScopeFactory>();
         var job = new AuditRetentionJob(
-            _db.Services.GetRequiredService<IServiceScopeFactory>(),
+            scopes,
+            new EfJobLock<AuditDbContext>(scopes, TimeProvider.System),
             Options.Create(new AuditRetentionOptions { Days = 30, BatchSize = 5, Interval = TimeSpan.FromHours(1) }),
             TimeProvider.System,
             NullLogger<AuditRetentionJob>.Instance);
@@ -107,6 +112,43 @@ public sealed class RetentionJobTests : IDisposable
     }
 
     [Fact]
+    public async Task A_second_pod_in_the_same_cycle_skips_the_run()
+    {
+        // Two pods share the database: the first runs the cycle, the second (its timer a little later) skips it.
+        var scopes = _db.Services.GetRequiredService<IServiceScopeFactory>();
+        await _db.AddAsync([Change("old-1", Now.AddDays(-40))]);
+        await Job(scopes, NullLogger<AuditRetentionJob>.Instance).RunOnceAsync(Command, default);
+        Assert.Empty(await _db.IdsAsync());
+
+        await _db.AddAsync([Change("old-2", Now.AddDays(-40))]);
+        var secondPod = new RecordingLogger();
+        await Job(scopes, secondPod).RunOnceAsync(Command, default);
+
+        Assert.Single(await _db.IdsAsync());
+        Assert.Contains(secondPod.Messages, m => m.Contains(nameof(JobLockOutcome.RanRecently), StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task The_next_cycle_runs_again()
+    {
+        var scopes = _db.Services.GetRequiredService<IServiceScopeFactory>();
+        var time = new ManualTime(DateTimeOffset.UtcNow);
+        AuditRetentionJob At(ManualTime clock) => new(
+            scopes,
+            new EfJobLock<AuditDbContext>(scopes, clock),
+            Options.Create(new AuditRetentionOptions { Days = 30, BatchSize = 100, Interval = TimeSpan.FromHours(1) }),
+            clock,
+            NullLogger<AuditRetentionJob>.Instance);
+
+        await At(time).RunOnceAsync(Command, default);
+        await _db.AddAsync([Change("old", Now.AddDays(-40))]);
+        time.Advance(TimeSpan.FromMinutes(61));
+        await At(time).RunOnceAsync(Command, default);
+
+        Assert.Empty(await _db.IdsAsync());
+    }
+
+    [Fact]
     public async Task A_failed_run_is_logged_once_with_an_error_id()
     {
         var logger = new RecordingLogger();
@@ -129,6 +171,7 @@ public sealed class RetentionJobTests : IDisposable
 
     private static AuditRetentionJob Job(IServiceScopeFactory scopeFactory, ILogger<AuditRetentionJob> logger) => new(
         scopeFactory,
+        new EfJobLock<AuditDbContext>(scopeFactory, TimeProvider.System),
         Options.Create(new AuditRetentionOptions { Days = 30, BatchSize = 100, Interval = TimeSpan.FromHours(1) }),
         TimeProvider.System,
         logger);
@@ -141,6 +184,8 @@ public sealed class RetentionJobTests : IDisposable
         private readonly AsyncLocal<Dictionary<string, object>?> _scope = new();
 
         public List<Entry> Entries { get; } = [];
+
+        public List<string> Messages { get; } = [];
 
         public IDisposable BeginScope<TState>(TState state)
             where TState : notnull
@@ -169,6 +214,7 @@ public sealed class RetentionJobTests : IDisposable
             }
 
             var scope = _scope.Value ?? [];
+            Messages.Add(formatter(state, exception));
             Entries.Add(new Entry(
                 logLevel,
                 exception,
@@ -181,6 +227,15 @@ public sealed class RetentionJobTests : IDisposable
         {
             public void Dispose() => restore();
         }
+    }
+
+    private sealed class ManualTime(DateTimeOffset start) : TimeProvider
+    {
+        private DateTimeOffset _now = start;
+
+        public void Advance(TimeSpan by) => _now += by;
+
+        public override DateTimeOffset GetUtcNow() => _now;
     }
 
     private async Task<List<AuditRecordId>> WaitForAsync(Func<List<AuditRecordId>, bool> done)

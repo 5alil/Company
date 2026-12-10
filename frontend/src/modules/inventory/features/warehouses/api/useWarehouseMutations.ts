@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { createWarehouse, deleteWarehouse, updateWarehouse } from '@shared/api/generated/inventory/inventory';
 import type { WarehouseRequest } from '@shared/api/generated/inventory/model';
+import { useIdempotencyKeys } from '@shared/api/idempotency';
 import { isConcurrencyConflict } from '@shared/api/problemDetails';
 import { inventoryKeys } from '../../../shared/api/queryKeys';
 
@@ -8,9 +9,14 @@ import { inventoryKeys } from '../../../shared/api/queryKeys';
 
 export function useCreateWarehouseMutation() {
   const queryClient = useQueryClient();
+  // Pressing Save again after a lost answer sends the same key: one warehouse (round-3 B-03).
+  const keys = useIdempotencyKeys();
   return useMutation({
-    mutationFn: (request: WarehouseRequest) => createWarehouse(request),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: inventoryKeys.warehouses.lists() }),
+    mutationFn: (request: WarehouseRequest) => createWarehouse(request, { headers: keys.headersFor(request) }),
+    onSuccess: () => {
+      keys.reset();
+      return queryClient.invalidateQueries({ queryKey: inventoryKeys.warehouses.lists() });
+    },
   });
 }
 

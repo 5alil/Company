@@ -1,3 +1,5 @@
+using BB.Application.Paging;
+
 namespace Inventory.Application.Features.Warehouses.Queries.ListWarehouses;
 
 /// <summary>Handles <see cref="ListWarehousesQuery"/>.</summary>

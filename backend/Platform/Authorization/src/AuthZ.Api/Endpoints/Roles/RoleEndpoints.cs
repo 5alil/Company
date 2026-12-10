@@ -10,6 +10,7 @@ using AuthZ.Application.Features.Roles.Queries.ListRoleUsers;
 using AuthZ.Application.Features.Roles.Queries.ListRoles;
 using AuthZ.Application.Features.UserAccess;
 using BB.Web;
+using BB.Web.Idempotency;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Platform.Authorization.Client.Enforcement;
 
@@ -42,6 +43,7 @@ public static class RoleEndpoints
             .RequirePermission(AuthorizationPermissions.RolesView);
 
         group.MapPost("/", CreateRole)
+            .WithIdempotency()
             .WithName("CreateRole")
             .WithSummary("Create a role")
             .WithDescription("Permissions must be codes of the catalog that are not deprecated. "

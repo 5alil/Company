@@ -1,3 +1,4 @@
+using BB.Infrastructure.Idempotency;
 using BB.Messaging.Outbox;
 using Identity.Domain.Users;
 using Identity.Infrastructure.Persistence.Configurations;
@@ -23,6 +24,8 @@ public sealed class IdentityDbContext(DbContextOptions<IdentityDbContext> option
         // OUTBOX_MESSAGES: integration and security events waiting to be sent to Kafka (BB.Messaging).
         modelBuilder.ApplyConfiguration(new OutboxMessageConfiguration());
         modelBuilder.ApplyConfiguration(new OutboxLockConfiguration());
+        // Idempotency-Key requests (round-3 B-03, BB.Web WithIdempotency).
+        modelBuilder.ApplyConfiguration(new IdempotencyRecordConfiguration());
 
         // OpenIddict: applications (clients), authorizations (sessions), scopes, tokens.
         modelBuilder.UseOpenIddict();

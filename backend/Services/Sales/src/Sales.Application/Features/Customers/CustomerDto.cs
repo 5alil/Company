@@ -16,6 +16,3 @@ public sealed record CustomerDto(
     DateTime CreatedAtUtc,
     DateTime? UpdatedAtUtc,
     long Version);
-
-/// <summary>One page of results.</summary>
-public sealed record PagedResult<T>(IReadOnlyList<T> Items, int TotalCount, int Page, int PageSize);

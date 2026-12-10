@@ -1,4 +1,5 @@
 using BB.Caching;
+using BB.Infrastructure.Idempotency;
 using BB.Infrastructure.Persistence;
 using BB.Messaging;
 using BB.Messaging.Outbox;
@@ -41,6 +42,7 @@ public static class DependencyInjection
             // for new rows); a commit that adds outbox rows wakes the Kafka publisher immediately.
             .AddInterceptors(sp.GetRequiredService<AuditSaveChangesInterceptor>(), sp.GetRequiredService<OutboxSaveChangesInterceptor>()));
 
+        services.AddIdempotencyStore<InventoryDbContext>(configuration);
         services.AddScoped<IWarehouseRepository, WarehouseRepository>();
         // Reads go through the cache (L1 memory, L2 Redis, backplane); Oracle is the keyed "source" behind it.
         services.AddKeyedScoped<IWarehouseReadStore, WarehouseReadStore>(CachedWarehouseReadStore.SourceKey);

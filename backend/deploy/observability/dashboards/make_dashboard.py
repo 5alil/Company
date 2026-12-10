@@ -1,0 +1,83 @@
+import json, sys
+# Writes company-services.json (the Grafana dashboard, round-3 A-08):  python make_dashboard.py company-services.json
+out = sys.argv[1]
+S = 'service=~"$service"'
+RI = '$__rate_interval'
+panels = []
+y = 0
+pid = 1
+def row(title):
+    global y, pid
+    panels.append({"type": "row", "title": title, "id": pid, "collapsed": False, "gridPos": {"h": 1, "w": 24, "x": 0, "y": y}})
+    pid += 1; y += 1
+def ts(title, targets, unit="short", w=8, x=0, desc=""):
+    global pid
+    panels.append({
+        "type": "timeseries", "title": title, "id": pid, "description": desc,
+        "datasource": {"type": "prometheus", "uid": "${datasource}"},
+        "gridPos": {"h": 8, "w": w, "x": x, "y": y},
+        "fieldConfig": {"defaults": {"unit": unit, "custom": {"fillOpacity": 10, "lineWidth": 1}}, "overrides": []},
+        "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"]}, "tooltip": {"mode": "multi"}},
+        "targets": [{"refId": chr(65 + i), "expr": e, "legendFormat": l, "datasource": {"type": "prometheus", "uid": "${datasource}"}} for i, (e, l) in enumerate(targets)],
+    })
+    pid += 1
+def nextrow():
+    global y
+    y += 8
+
+row("Requests")
+ts("Requests / s by route", [(f'sum by (service, http_route) (rate(http_server_request_duration_seconds_count{{{S}}}[{RI}]))', "{{service}} {{http_route}}")], "reqps", desc="ASP.NET Core http.server.request.duration, per route template.")
+ts("Latency p95 by route", [(f'histogram_quantile(0.95, sum by (le, service, http_route) (rate(http_server_request_duration_seconds_bucket{{{S}}}[{RI}])))', "{{service}} {{http_route}}")], "s", x=8)
+ts("Errors (5xx) / s by route", [(f'sum by (service, http_route) (rate(http_server_request_duration_seconds_count{{{S}, http_response_status_code=~"5.."}}[{RI}]))', "{{service}} {{http_route}}"),
+                                  (f'sum by (service) (rate(http_server_request_duration_seconds_count{{{S}, http_response_status_code=~"4.."}}[{RI}]))', "{{service}} 4xx (all routes)")], "reqps", x=16)
+nextrow()
+row("Runtime")
+ts("CPU (cores)", [(f'sum by (service, pod) (rate(dotnet_process_cpu_time_seconds_total{{{S}}}[{RI}]))', "{{service}} {{pod}}")], "short", w=6)
+ts("Working set", [(f'max by (service, pod) (dotnet_process_memory_working_set_bytes{{{S}}})', "{{service}} {{pod}}")], "bytes", w=6, x=6)
+ts("GC heap after last collection", [(f'sum by (service, pod) (dotnet_gc_last_collection_heap_size_bytes{{{S}}})', "{{service}} {{pod}}")], "bytes", w=6, x=12)
+ts("Thread pool queue", [(f'max by (service, pod) (dotnet_thread_pool_queue_length{{{S}}})', "{{service}} {{pod}}"),
+                         (f'sum by (service, pod) (rate(dotnet_exceptions_total{{{S}}}[{RI}]))', "{{service}} {{pod}} exceptions/s")], "short", w=6, x=18)
+nextrow()
+row("Oracle connection pool")
+ts("Pool connections", [(f'max by (service, pod) (odp_number_of_active_connections{{{S}}})', "{{service}} {{pod}} in use"),
+                        (f'max by (service, pod) (odp_number_of_free_connections{{{S}}})', "{{service}} {{pod}} free"),
+                        (f'max by (service, pod) (company_db_pool_max_size{{{S}}})', "{{service}} {{pod}} max")], "short", w=12,
+   desc="ODP.NET odp.* gauges and the connection string's Max Pool Size.")
+ts("Pool in use (ratio of max)", [(f'max by (service, pod) (odp_number_of_active_connections{{{S}}}) / max by (service, pod) (company_db_pool_max_size{{{S}}})', "{{service}} {{pod}}")], "percentunit", w=12, x=12)
+nextrow()
+row("Messaging")
+ts("Outbox backlog", [(f'max by (service, outbox) (company_outbox_pending{{{S}}})', "{{service}} {{outbox}}")], "short", desc="Rows not sent to Kafka yet. Alert: OutboxBacklogGrowing.")
+ts("Oldest unsent outbox row", [(f'max by (service, outbox) (company_outbox_oldest_pending_age_seconds{{{S}}})', "{{service}} {{outbox}}")], "s", x=8, desc="Alert: OutboxStuck above 5 min.")
+ts("Kafka consumer lag", [(f'sum by (service, consumer_group, topic) (max by (service, consumer_group, topic, partition) (company_kafka_consumer_lag{{{S}}}))', "{{consumer_group}} {{topic}}")], "short", x=16,
+   desc="Messages after each group's committed offset, summed over partitions. Alert: KafkaConsumerLagGrowing.")
+nextrow()
+row("Caches")
+ts("Permission cache age", [(f'max by (service) (company_permission_cache_age_seconds{{{S}}})', "{{service}}")], "s", w=12,
+   desc="Since the permission snapshots were last confirmed up to date. Alert: PermissionCacheStale.")
+ts("Cache hit ratio", [(f'sum by (service) (rate(fusioncache_cache_hit_total{{{S}}}[{RI}])) / (sum by (service) (rate(fusioncache_cache_hit_total{{{S}}}[{RI}])) + sum by (service) (rate(fusioncache_cache_miss_total{{{S}}}[{RI}])))', "{{service}}")], "percentunit", w=12, x=12,
+   desc="FusionCache hits / (hits + misses), memory and Redis together.")
+nextrow()
+
+dashboard = {
+    "uid": "company-services",
+    "title": "Company services",
+    "description": "Requests, runtime, Oracle pool, outbox, Kafka lag and caches per service (round-3 A-08, docs/METRICS.md). Generated; edit the generator, not this file.",
+    "tags": ["company"],
+    "schemaVersion": 39,
+    "version": 1,
+    "editable": True,
+    "time": {"from": "now-1h", "to": "now"},
+    "refresh": "30s",
+    "templating": {"list": [
+        {"name": "datasource", "type": "datasource", "query": "prometheus", "label": "Data source", "current": {}, "hide": 0},
+        {"name": "service", "type": "query", "label": "Service", "datasource": {"type": "prometheus", "uid": "${datasource}"},
+         "query": {"query": "label_values(target_info, service)", "refId": "service"}, "definition": "label_values(target_info, service)",
+         "multi": True, "includeAll": True, "allValue": ".*", "refresh": 2, "sort": 1, "current": {"selected": True, "text": ["All"], "value": ["$__all"]}, "hide": 0},
+    ]},
+    "annotations": {"list": []},
+    "panels": panels,
+}
+with open(out, "w", encoding="utf-8", newline="\n") as f:
+    json.dump(dashboard, f, indent=2)
+    f.write("\n")
+print(len(panels), "panels")

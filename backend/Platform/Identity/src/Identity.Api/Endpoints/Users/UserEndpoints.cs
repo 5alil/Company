@@ -1,7 +1,9 @@
 using System.ComponentModel;
+using BB.Application.Paging;
 using BB.Web;
-using Identity.Api.OpenIdConnect;
+using BB.Web.Idempotency;
 using Identity.Api.Authorization;
+using Identity.Api.OpenIdConnect;
 using Identity.Api.Requests;
 using Identity.Api.Responses;
 using Identity.Application.Abstractions;
@@ -49,6 +51,7 @@ public static class UserEndpoints
             .RequirePermission(IdentityPermissions.UsersView, IdentityPermissions.UsersManage, IdentityPermissions.SessionsManage);
 
         group.MapPost("/", CreateUser)
+            .WithIdempotency()
             .WithName("CreateUser")
             .WithSummary("Create a local user")
             .WithDescription("The initial password is temporary: the user must change it at the first sign-in. "

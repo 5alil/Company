@@ -1,7 +1,8 @@
-using Identity.Application.Features.Users;
+using BB.Application.Paging;
 using Identity.Application.Features.Users.Queries;
-using Identity.Domain.Users;
+using Identity.Application.Features.Users;
 using Identity.Domain.Users.Enums;
+using Identity.Domain.Users;
 using Microsoft.EntityFrameworkCore;
 
 namespace Identity.Infrastructure.Persistence.ReadModels;

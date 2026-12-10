@@ -182,6 +182,34 @@ namespace Audit.Infrastructure.Persistence.Migrations
                     b.ToTable("USERS", "AUDITLOG");
                 });
 
+            modelBuilder.Entity("BB.Infrastructure.Jobs.JobLock", b =>
+                {
+                    b.Property<string>("Name")
+                        .HasMaxLength(100)
+                        .HasColumnType("NVARCHAR2(100)")
+                        .HasColumnName("NAME");
+
+                    b.Property<DateTime?>("LastRunUtc")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("LAST_RUN_UTC");
+
+                    b.Property<string>("LockedBy")
+                        .HasMaxLength(200)
+                        .HasColumnType("NVARCHAR2(200)")
+                        .HasColumnName("LOCKED_BY");
+
+                    b.HasKey("Name")
+                        .HasName("PK_JOB_LOCK");
+
+                    b.ToTable("JOB_LOCK", "AUDITLOG");
+
+                    b.HasData(
+                        new
+                        {
+                            Name = "audit-retention"
+                        });
+                });
+
             modelBuilder.Entity("BB.Messaging.Inbox.InboxMessage", b =>
                 {
                     b.Property<Guid>("MessageId")

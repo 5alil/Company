@@ -5,7 +5,7 @@ import { useAuth } from '@app/auth/useAuth';
 import { server } from '@test/setup';
 import { AuthProvider } from './AuthProvider';
 
-// tokenStorage in memory instead of IndexedDB + localStorage (not available in jsdom).
+// A token store per test file, with no expiry logic in the way.
 interface StoredToken {
   accessToken: string;
   expiresAt: number;

@@ -48,9 +48,11 @@ var app = builder.Build();
 
 // Round-2 A-09: `dotnet Identity.Api.dll --migrate` brings the IDENTITY schema up to date and exits. The Helm chart runs it
 // once per release, as a pre-install/pre-upgrade Job, before any new pod starts; pods only migrate in Development.
+// Round-3 A-02: the seed (first administrator, Web.Bff's OpenID client) runs there too, once per release.
 if (args.Contains("--migrate", StringComparer.Ordinal))
 {
     await app.Services.MigrateIdentityDatabaseAsync();
+    await app.Services.SeedIdentityAsync(identityOptions);
     return;
 }
 
@@ -61,11 +63,11 @@ app.UseAuthorization();
 
 if (app.Environment.IsDevelopment())
 {
-    // Dev convenience: bring the IDENTITY schema up to date on start. Other environments run migrations in the pipeline.
+    // Dev convenience: bring the IDENTITY schema up to date and seed it on start (one process). Other environments do
+    // both in the --migrate Job.
     await app.Services.MigrateIdentityDatabaseAsync();
+    await app.Services.SeedIdentityAsync(identityOptions);
 }
-
-await app.Services.SeedIdentityAsync(identityOptions);
 
 app.MapServiceApiDocs(ApiTitle);
 app.MapGet("/health", () => TypedResults.Ok(new { status = "ok", service = "identity" })).ExcludeFromDescription();

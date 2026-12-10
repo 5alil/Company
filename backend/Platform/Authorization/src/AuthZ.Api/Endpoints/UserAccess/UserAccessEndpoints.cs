@@ -7,7 +7,9 @@ using AuthZ.Application.Features.UserAccess.Commands.AssignRole;
 using AuthZ.Application.Features.UserAccess.Commands.RemoveRole;
 using AuthZ.Application.Features.UserAccess.Queries.GetUserAccess;
 using AuthZ.Application.Features.UserAccess.Queries.ListUsers;
+using BB.Application.Paging;
 using BB.Web;
+using BB.Web.Idempotency;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Platform.Authorization.Client.Enforcement;
 
@@ -39,6 +41,7 @@ public static class UserAccessEndpoints
             .RequirePermission(AuthorizationPermissions.RolesView, AuthorizationPermissions.UserRolesManage);
 
         group.MapPost("/{id:guid}/roles", AssignRole)
+            .WithIdempotency()
             .WithName("AssignRole")
             .WithSummary("Give a user a role")
             .WithDescription("The user's new permissions reach every service within about a second (no new sign-in). "

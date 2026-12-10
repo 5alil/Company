@@ -21,6 +21,13 @@ spec:
     metadata:
       labels:
         {{- include "platform-service.labels" . | nindent 8 }}
+      {{- if and .Values.metrics.enabled (not .Values.metrics.serviceMonitor.enabled) }}
+      # Annotation-based scraping when there is no Prometheus Operator (round-3 A-08).
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.containerPort | quote }}
+        prometheus.io/path: {{ .Values.metrics.path | quote }}
+      {{- end }}
     spec:
       automountServiceAccountToken: false
       {{- with .Values.imagePullSecrets }}

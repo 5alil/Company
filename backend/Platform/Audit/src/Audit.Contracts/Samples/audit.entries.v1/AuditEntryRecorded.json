@@ -1,0 +1,22 @@
+{
+  "entryId": "0e9a7b6c-5d4e-4f3a-8b2c-1d0e9f8a7b61",
+  "service": "Sales",
+  "entityType": "Customer",
+  "entityId": "c2a1b0d9-8e7f-4a6b-9c5d-4e3f2a1b0c98",
+  "entityLabel": "Nile Trading",
+  "operation": "Updated",
+  "changes": [
+    {
+      "property": "Phone",
+      "oldValue": "0100000000",
+      "newValue": "0111111111"
+    }
+  ],
+  "actor": {
+    "type": "User",
+    "userId": "8d0c6f3a-1b2e-4c5d-9e8f-7a6b5c4d3e21",
+    "name": "Mona Adel"
+  },
+  "correlationId": "4bf92f3577b34da6a3ce929d0e0e4736",
+  "occurredAtUtc": "2026-12-10T08:00:00Z"
+}
