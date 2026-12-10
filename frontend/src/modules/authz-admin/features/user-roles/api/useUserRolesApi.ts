@@ -1,6 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { assignRole, getUserAccess, listUserAccess, removeRole } from '@shared/api/generated/authz/authz';
 import type { ListUserAccessParams } from '@shared/api/generated/authz/model';
+import { useIdempotencyKeys } from '@shared/api/idempotency';
 import { authzAdminKeys } from '../../../shared/api/queryKeys';
 
 /** One page of users with their roles. Also used by the user-permissions feature (through this feature's index.ts). */
@@ -35,9 +36,15 @@ function useInvalidateAccess() {
 
 export function useAssignRoleMutation() {
   const invalidate = useInvalidateAccess();
+  // Assigning again after a lost answer sends the same key (round-3 B-03).
+  const keys = useIdempotencyKeys();
   return useMutation({
-    mutationFn: ({ userId, roleId }: { userId: string; roleId: string }) => assignRole(userId, { roleId }),
-    onSuccess: invalidate,
+    mutationFn: ({ userId, roleId }: { userId: string; roleId: string }) =>
+      assignRole(userId, { roleId }, { headers: keys.headersFor({ userId, roleId }) }),
+    onSuccess: () => {
+      keys.reset();
+      return invalidate();
+    },
   });
 }
 

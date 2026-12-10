@@ -1,15 +1,16 @@
 using System.ComponentModel;
 using BB.Application.Paging;
 using BB.Web;
+using BB.Web.Idempotency;
 using Inventory.Api.Permissions;
 using Inventory.Api.Requests;
+using Inventory.Application.Features.Warehouses;
 using Inventory.Application.Features.Warehouses.Commands.CreateWarehouse;
 using Inventory.Application.Features.Warehouses.Commands.DeleteWarehouse;
 using Inventory.Application.Features.Warehouses.Commands.RepublishWarehouses;
 using Inventory.Application.Features.Warehouses.Commands.UpdateWarehouse;
 using Inventory.Application.Features.Warehouses.Queries.GetWarehouseById;
 using Inventory.Application.Features.Warehouses.Queries.ListWarehouses;
-using Inventory.Application.Features.Warehouses;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Platform.Authorization.Client.Enforcement;
 
@@ -36,6 +37,7 @@ public static class WarehouseEndpoints
             .RequirePermission(InventoryPermissions.WarehousesView, InventoryPermissions.WarehousesManage);
 
         group.MapPost("/", CreateWarehouse)
+            .WithIdempotency()
             .WithName("CreateWarehouse")
             .WithSummary("Create a warehouse")
             .WithDescription("Code, name and location are required. The code is stored upper-case and must be unique. "

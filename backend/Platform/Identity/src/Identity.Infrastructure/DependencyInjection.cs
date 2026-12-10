@@ -1,8 +1,7 @@
+using BB.Infrastructure.Idempotency;
 using BB.Infrastructure.Persistence;
 using BB.Messaging;
 using BB.Messaging.Outbox;
-using Platform.Audit.Client;
-using Platform.Audit.Client.Capture;
 using Identity.Application.Abstractions;
 using Identity.Application.Features.Users.Queries;
 using Identity.Domain.Users;
@@ -15,6 +14,8 @@ using Identity.Infrastructure.Time;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Platform.Audit.Client;
+using Platform.Audit.Client.Capture;
 
 namespace Identity.Infrastructure;
 
@@ -47,6 +48,7 @@ public static class DependencyInjection
         services.AddOpenIddict()
             .AddCore(options => options.UseEntityFrameworkCore().UseDbContext<IdentityDbContext>());
 
+        services.AddIdempotencyStore<IdentityDbContext>(configuration);
         services.AddScoped<IUserRepository, UserRepository>();
         services.AddScoped<IUserReadStore, UserReadStore>();
         services.AddScoped<IUnitOfWork, UnitOfWork>();

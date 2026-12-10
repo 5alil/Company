@@ -1,4 +1,5 @@
 using BB.Caching;
+using BB.Infrastructure.Idempotency;
 using BB.Infrastructure.Persistence;
 using BB.Messaging;
 using BB.Messaging.Outbox;
@@ -47,6 +48,7 @@ public static class DependencyInjection
             // for new rows); a commit that adds outbox rows wakes the Kafka publisher immediately.
             .AddInterceptors(sp.GetRequiredService<AuditSaveChangesInterceptor>(), sp.GetRequiredService<OutboxSaveChangesInterceptor>()));
 
+        services.AddIdempotencyStore<SalesDbContext>(configuration);
         services.AddScoped<ICustomerRepository, CustomerRepository>();
         // A customer by id goes through the cache (round-3 item 4); lists go to Oracle, on indexes.
         services.AddKeyedScoped<ICustomerReadStore, CustomerReadStore>(CachedCustomerReadStore.SourceKey);

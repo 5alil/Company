@@ -228,6 +228,45 @@ describe('customers', () => {
     expect(await screen.findByText('X2M4-PQ7T')).toBeInTheDocument();
   });
 
+  it('sends the same idempotency key when a failed save is sent again, and a new one after a create', async () => {
+    mockCustomersApi();
+    const keys: (string | null)[] = [];
+    let failNext = true;
+    server.use(
+      http.post(url, async ({ request }) => {
+        keys.push(request.headers.get('Idempotency-Key'));
+        if (failNext) {
+          failNext = false;
+          return HttpResponse.json({ title: 'Gateway Timeout', status: 504, errorId: 'T1M3-0UT0' }, { status: 504 });
+        }
+        const body = (await request.json()) as CustomerRequest;
+        return HttpResponse.json({ ...ahmed, id: 'id-9', ...body }, { status: 201 });
+      }),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<CustomersPage />, { permissions: manage });
+
+    await user.click(await screen.findByRole('button', { name: 'New customer' }));
+    await user.type(screen.getByLabelText(/Name/), 'Sara Hassan');
+    await user.type(screen.getByLabelText(/Email/), 'sara@example.com');
+    await user.type(screen.getByLabelText(/Phone/), '01012345678');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('T1M3-0UT0')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: 'New customer' }));
+    await user.type(screen.getByLabelText(/Name/), 'Sara Hassan');
+    await user.type(screen.getByLabelText(/Email/), 'sara@example.com');
+    await user.type(screen.getByLabelText(/Phone/), '01012345678');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(keys).toHaveLength(3));
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
+  });
+
   it('shows the server validation messages on their fields and no reference', async () => {
     mockCustomersApi();
     server.use(

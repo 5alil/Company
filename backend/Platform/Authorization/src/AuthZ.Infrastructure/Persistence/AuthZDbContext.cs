@@ -1,9 +1,10 @@
 using AuthZ.Domain.Roles;
+using BB.Infrastructure.Idempotency;
 using BB.Infrastructure.Jobs;
 using BB.Messaging.Inbox;
 using BB.Messaging.Outbox;
-using Microsoft.EntityFrameworkCore;
 using Catalog = AuthZ.Domain.PermissionCatalog.PermissionCatalog;
+using Microsoft.EntityFrameworkCore;
 using UserAccessAggregate = AuthZ.Domain.UserAccess.UserAccess;
 
 namespace AuthZ.Infrastructure.Persistence;
@@ -31,6 +32,8 @@ public sealed class AuthZDbContext(DbContextOptions<AuthZDbContext> options) : D
         // OUTBOX_MESSAGES: snapshots waiting to be sent to Kafka; INBOX_MESSAGES: manifests and user events already handled.
         modelBuilder.ApplyConfiguration(new OutboxMessageConfiguration());
         modelBuilder.ApplyConfiguration(new OutboxLockConfiguration());
+        // Idempotency-Key requests (round-3 B-03, BB.Web WithIdempotency).
+        modelBuilder.ApplyConfiguration(new IdempotencyRecordConfiguration());
         modelBuilder.ApplyConfiguration(new InboxMessageConfiguration());
 
         // JOB_LOCK (round-3 A-02): one row per job that must run on one pod at a time.

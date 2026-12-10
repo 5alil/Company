@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { createCustomer, deleteCustomer, updateCustomer } from '@shared/api/generated/sales/sales';
 import type { CustomerRequest } from '@shared/api/generated/sales/model';
+import { useIdempotencyKeys } from '@shared/api/idempotency';
 import { isConcurrencyConflict } from '@shared/api/problemDetails';
 import { salesKeys } from '../../../shared/api/queryKeys';
 
@@ -8,9 +9,14 @@ import { salesKeys } from '../../../shared/api/queryKeys';
 
 export function useCreateCustomerMutation() {
   const queryClient = useQueryClient();
+  // Pressing Save again after a lost answer sends the same key: one customer (round-3 B-03).
+  const keys = useIdempotencyKeys();
   return useMutation({
-    mutationFn: (request: CustomerRequest) => createCustomer(request),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: salesKeys.customers.lists() }),
+    mutationFn: (request: CustomerRequest) => createCustomer(request, { headers: keys.headersFor(request) }),
+    onSuccess: () => {
+      keys.reset();
+      return queryClient.invalidateQueries({ queryKey: salesKeys.customers.lists() });
+    },
   });
 }
 

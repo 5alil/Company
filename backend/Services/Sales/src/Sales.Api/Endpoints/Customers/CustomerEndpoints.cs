@@ -1,16 +1,17 @@
 using System.ComponentModel;
 using BB.Application.Paging;
 using BB.Web;
+using BB.Web.Idempotency;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Platform.Authorization.Client.Enforcement;
 using Sales.Api.Permissions;
 using Sales.Api.Requests;
+using Sales.Application.Features.Customers;
 using Sales.Application.Features.Customers.Commands.CreateCustomer;
 using Sales.Application.Features.Customers.Commands.DeleteCustomer;
 using Sales.Application.Features.Customers.Commands.UpdateCustomer;
 using Sales.Application.Features.Customers.Queries.GetCustomerById;
 using Sales.Application.Features.Customers.Queries.ListCustomers;
-using Sales.Application.Features.Customers;
 
 namespace Sales.Api.Endpoints.Customers;
 
@@ -39,6 +40,7 @@ public static class CustomerEndpoints
             .RequirePermission(SalesPermissions.CustomersView, SalesPermissions.CustomersManage);
 
         group.MapPost("/", CreateCustomer)
+            .WithIdempotency()
             .WithName("CreateCustomer")
             .WithSummary("Create a customer")
             .WithDescription("Name, email and phone are required. The email is stored lower-case and must be unique. "

@@ -8,6 +8,7 @@ using AuthZ.Infrastructure.Persistence;
 using AuthZ.Infrastructure.Persistence.ReadModels;
 using AuthZ.Infrastructure.Persistence.Repositories;
 using AuthZ.Infrastructure.Time;
+using BB.Infrastructure.Idempotency;
 using BB.Infrastructure.Jobs;
 using BB.Infrastructure.Persistence;
 using BB.Messaging;
@@ -47,6 +48,7 @@ public static class DependencyInjection
             // interceptor looks for new rows); a commit that adds outbox rows wakes the Kafka publisher immediately.
             .AddInterceptors(sp.GetRequiredService<AuditSaveChangesInterceptor>(), sp.GetRequiredService<OutboxSaveChangesInterceptor>()));
 
+        services.AddIdempotencyStore<AuthZDbContext>(configuration);
         services.AddScoped<IPermissionCatalogRepository, PermissionCatalogRepository>();
         services.AddScoped<IRoleRepository, RoleRepository>();
         services.AddScoped<IUserAccessRepository, UserAccessRepository>();
