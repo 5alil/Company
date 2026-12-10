@@ -26,3 +26,7 @@ terminationGracePeriodSeconds: 45
 envFromSecrets: [sales-worker-settings]
 env:
   Database__MaxPoolSize: "20"
+  # Web.Bff forwards /api/jobs/sales/... here with X-Forwarded-Prefix: /api (background jobs phase J6). Trusting the
+  # pod network (the same value as web-bff) makes the worker apply it, so statusUrl / Location and the OpenAPI server
+  # URL come back under /api. Without it only loopback is trusted and the links lose the /api prefix.
+  ForwardedHeaders__KnownNetworks__0: "10.0.0.0/8"

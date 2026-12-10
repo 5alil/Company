@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **In progress** (2026-12-10). J0 done; **J1 done**: the published `DevDad.Hangfire.Oracle` 1.0.4 fails on Oracle (ORA-01745 in the delayed/recurring schedulers), so its v1.0.4 source is vendored as `BB.Jobs.OracleStorage` (fallback (b)); Hangfire 1.8.25 pinned. **J2 done**: the fork reviewed against Hangfire.SqlServer 1.8, 26 bugs fixed, the missing Hangfire 1.8 storage features implemented, 75 Oracle tests (every storage method + four end-to-end scenarios) passing three runs in a row. **J3 done**: `BB.Jobs` core (hosting, storage options, `--migrate`, readiness, definitions, the dispatcher, per-definition retries, overlap lock, timeout, recurring registration, progress, run history in `JOB_RUNS` / `JOB_RUN_EVENTS` / `JOB_SCHEDULES`, history purge, logs, metrics) and `BB.Jobs.Tests` (62 tests, 10 of them end to end on Oracle). **J4 done**: `Sales.Worker` (port 5088, Dockerfile, Helm values, compose with 2 replicas) running `sales.messaging.purge` (daily 02:00 UTC, batched delete of old outbox/inbox rows) and `sales.jobs.history-purge`; job tables in SALES; `Sales.Jobs.View` / `Sales.Jobs.Manage`; fork bug 27 fixed; **J5 done**: `MapJobManagementEndpoints` (every §8 route under `/jobs/{service}`, View/Manage permissions, required `Idempotency-Key` on every POST, input validation from the input type, an audit entry per operator action, OpenAPI with strict number typing) wired into `Sales.Worker` with Swagger, 13 new BB.Jobs tests (9 on Oracle), and every route verified live with a real admin token; J6–J8 not started |
+| Status | **In progress** (2026-12-10). J0 done; **J1 done**: the published `DevDad.Hangfire.Oracle` 1.0.4 fails on Oracle (ORA-01745 in the delayed/recurring schedulers), so its v1.0.4 source is vendored as `BB.Jobs.OracleStorage` (fallback (b)); Hangfire 1.8.25 pinned. **J2 done**: the fork reviewed against Hangfire.SqlServer 1.8, 26 bugs fixed, the missing Hangfire 1.8 storage features implemented, 75 Oracle tests (every storage method + four end-to-end scenarios) passing three runs in a row. **J3 done**: `BB.Jobs` core (hosting, storage options, `--migrate`, readiness, definitions, the dispatcher, per-definition retries, overlap lock, timeout, recurring registration, progress, run history in `JOB_RUNS` / `JOB_RUN_EVENTS` / `JOB_SCHEDULES`, history purge, logs, metrics) and `BB.Jobs.Tests` (62 tests, 10 of them end to end on Oracle). **J4 done**: `Sales.Worker` (port 5088, Dockerfile, Helm values, compose with 2 replicas) running `sales.messaging.purge` (daily 02:00 UTC, batched delete of old outbox/inbox rows) and `sales.jobs.history-purge`; job tables in SALES; `Sales.Jobs.View` / `Sales.Jobs.Manage`; fork bug 27 fixed; **J5 done**: `MapJobManagementEndpoints` (every §8 route under `/jobs/{service}`, View/Manage permissions, required `Idempotency-Key` on every POST, input validation from the input type, an audit entry per operator action, OpenAPI with strict number typing) wired into `Sales.Worker` with Swagger, 13 new BB.Jobs tests (9 on Oracle), and every route verified live with a real admin token; **J6 done**: `Web.Bff` routes `jobs-sales*` to the `sales-worker` cluster (prefix `/api` forwarded, so `statusUrl` / `Location` come back under `/api`), "Sales jobs" in the gateway Swagger UI, and `GET /api/jobs/overview` (permission-filtered, concurrent, 3 s per worker, `ok` / `unavailable` / `forbidden`), 24 new `Web.Bff.Tests`, verified live through the new BFF with a signed-in admin and with the worker stopped; J7–J8 not started |
 | Date | 2026-12-10 |
 | Branch | `feature/background-jobs` (from `main` @ `11043fd`) |
 | Scope | Business background jobs with **Hangfire on Oracle**: one **`<Service>.Worker`** deployable per business service, Hangfire tables inside the service's own schema with the `HF_` prefix, a shared **`BB.Jobs`** building block, a job management API in every worker, routing and a cross-service overview in **`Web.Bff`**, and a **Jobs** screen in React (no Hangfire Dashboard) |
@@ -318,7 +318,7 @@ Clusters: `sales-worker` → `http://sales-worker:8080/` (Development: `http://l
 - Config `Jobs:Workers`: list of `{ Service, Cluster, ViewPermission, Name, NameAr }`.
 - Keeps only the services whose `ViewPermission` the user has (the BFF already holds the permission snapshot).
 - Calls `GET /jobs/{service}/summary` on every remaining worker **concurrently**, with the user's access token (the same token the proxy attaches), a 3 s timeout each, and the platform resilience defaults.
-- Returns `[{ service, name, nameAr, status: "ok" | "unavailable", summary? }]`. A failed or slow worker is `unavailable` with no exception to the browser; it is logged at Warning.
+- Returns `[{ service, name, nameAr, status: "ok" | "unavailable" | "forbidden", summary? }]`. A failed or slow worker is `unavailable` with no exception to the browser; it is logged at Warning. A worker that refuses the token (401/403) is `forbidden` (J6).
 - Also used by the frontend to know which services have jobs (no hard-coded list in React).
 
 ---
@@ -1057,6 +1057,153 @@ Notes for J6:
 - `GET /api/jobs/overview` with permission filtering, concurrent calls, timeout and `unavailable`.
 - `Web.Bff.Tests`: one worker slow/down → the others still returned; a user without View gets an empty list.
 - **Done when:** the routes and the overview work through the BFF with a signed-in user.
+
+#### As built (phase J6, 2026-12-10)
+
+Built:
+
+- **Routes** (`ReverseProxy` in `Web.Bff/appsettings.json`), the same transforms as every service (`RequestHeadersCopy`
+  carries the user's `Authorization` and `Idempotency-Key`; `X-Forwarded` Set; `X-Gateway` / `X-Upstream-Service:
+  sales-worker` on the response). Proxy failures go through `ProxyErrorMiddleware` like every route (502/503/504
+  problem with an `errorId`).
+
+  | Route | Match | Auth | Transform | `X-Forwarded-Prefix` |
+  |---|---|---|---|---|
+  | `jobs-sales` | `/api/jobs/sales/{**catch-all}` | token (`default`) | `PathRemovePrefix /api` | `/api` |
+  | `jobs-sales-openapi` | `/api/jobs/sales/openapi/{**catch-all}` | anonymous | `PathRemovePrefix /api/jobs/sales` | `/api` |
+  | `jobs-sales-swagger` | `/api/jobs/sales/swagger/{**catch-all}` | anonymous | `PathRemovePrefix /api/jobs/sales` | `/api` |
+
+  The prefix is `/api` on all three (not the removed prefix as on the other services), because the worker's paths
+  already start with `/jobs/sales`: the worker's `PathBase` becomes `/api`, so `statusUrl` / `Location` are
+  `/api/jobs/sales/runs/{runId}` and the OpenAPI server URL is `<gateway>/api`. The swagger route is listed like the
+  other services' (§9 named it "Development"; the worker only serves `/swagger` in Development anyway).
+- **Cluster** `sales-worker`: `http://sales-worker:8080/` (appsettings.json; the docker-compose service and the Helm
+  release have that name, port 8080), `http://localhost:5088/` (appsettings.Development.json).
+- **Gateway Swagger UI** (Development): "Sales jobs" → `/api/jobs/sales/openapi/v1.json`.
+- **`Web.Bff/Jobs/`**: `JobsOverviewOptions` (section `Jobs`), `JobsOverviewContracts` (DTOs below),
+  `JobsOverviewEndpoints` (`AddJobsOverview`, `MapJobsOverviewEndpoints`, `JobsOverviewService`):
+  - Config: `Jobs:OverviewTimeout` (default `00:00:03`) and `Jobs:Workers[]` `{ Service, Cluster, ViewPermission,
+    ManagePermission?, Name, NameAr }`; today one entry: `sales`, `sales-worker`, `Sales.Jobs.View`,
+    `Sales.Jobs.Manage`, "Sales", "المبيعات". The start fails on a broken entry (service not a lowercase slug or listed
+    twice, cluster not in `ReverseProxy:Clusters`, missing names or permission, timeout outside 0–30 s).
+  - `GET /api/jobs/overview` requires a token; 503 "Permissions loading" until the BFF's permission copy is ready (as
+    `/bff/auth/me`); `Cache-Control: no-store`.
+  - A worker is listed when the user has its `ViewPermission` **or** `ManagePermission` in the BFF's snapshot (the
+    worker's GETs accept either). No visible worker → `[]` and no call.
+  - The address is a live destination of the worker's **YARP cluster** (`IProxyStateLookup`), so the overview and the
+    proxy share one address and its health; no second address setting. Unknown cluster or no live destination →
+    `unavailable` + Warning.
+  - All calls start together (`Task.WhenAll`), each `GET {destination}jobs/{service}/summary` with the request's own
+    `Authorization: Bearer ...` header, a linked token cancelled after the timeout, no redirects, no cookies.
+  - 200 → `ok` with the summary; 401/403 → `forbidden` (logged at Information); any other status, an unreadable body,
+    a connection error or the timeout → `unavailable` with one Warning (`JobsService`, `Cluster`, `Destination`,
+    `Reason` or `TimeoutMs`, `ElapsedMs`). An `ok` answer slower than half the timeout also logs a Warning ("answered
+    slowly"). The browser going away cancels everything without a log. Never a 5xx because of a worker.
+  - Route name `GetJobsOverview`, tag `Jobs`. **Web.Bff publishes no OpenAPI document**, so the DTO is written down here
+    for J7 (below).
+- **docker-compose.multipod.yml**: no change. The containers run as Production, so Web.Bff takes the
+  `http://sales-worker:8080/` cluster from appsettings.json, which is the compose service name; the worker already
+  trusts the container network for `X-Forwarded-*`.
+- **Helm** (`Services/Sales/deploy/helm/values.worker.yaml`): `ForwardedHeaders__KnownNetworks__0: "10.0.0.0/8"` (the
+  BFF's value), so the worker applies Web.Bff's `X-Forwarded-Prefix` in Kubernetes; without it only loopback is
+  trusted and the links lose `/api`. Web.Bff's own values need nothing: the cluster address is in appsettings.json.
+
+Overview DTO (camelCase JSON, order = `Jobs:Workers` order):
+
+```ts
+type JobsOverviewItem = {
+  service: string;            // "sales": the {service} of /api/jobs/{service}/...
+  name: string;               // English display name
+  nameAr: string;             // Arabic display name
+  status: 'ok' | 'unavailable' | 'forbidden';
+  summary: JobsSummary | null; // only when status === 'ok'
+};
+type JobsSummary = {          // the worker's JobsSummaryDto, unchanged
+  service: string; running: number; queued: number; scheduled: number; failed: number;
+  succeededLast24Hours: number; failedLast24Hours: number; servers: number; observedAtUtc: string; // ISO UTC
+};
+// GET /api/jobs/overview -> 200 JobsOverviewItem[] | 401 | 503 problem (permissions loading)
+```
+
+Tests (`Web.Bff.Tests` +24, 75 in all; the jobs tests passed four runs in a row):
+
+- `JobsRoutesTests` (9): Web.Bff's real appsettings(.Development).json with only the cluster address replaced by a
+  Kestrel fake worker that uses the workers' forwarded-header handling: `/api/jobs/sales/summary` → `/jobs/sales/summary`
+  with the token, prefix `/api` and `PathBase` `/api`, response headers; query strings unchanged; run now keeps
+  `Idempotency-Key` and its `Location` / `statusUrl` come back as `/api/jobs/sales/runs/61`; no token → 401 without
+  calling the worker; OpenAPI public with server URL `http://localhost/api`; Swagger public; `/api/jobs/overview` not
+  taken by the proxy; a stopped worker → 502 problem with an error id and cluster `sales-worker` in the log; the
+  production / Development cluster addresses and the `Jobs:Workers` entry.
+- `JobsOverviewTests` (15): one worker hanging and one stopped still return the others in order (one Warning each, no
+  Error); no View → `[]` and no call; only readable services listed, Manage alone is enough, every call carries the
+  token; 401/403 → `forbidden` without a Warning; 500, 404 and a broken body → `unavailable` with a Warning; four
+  workers of 800 ms answer in under 2.4 s (concurrent); three hanging workers are all cut at the 700 ms timeout together
+  (under 1.8 s); no token → 401; permission copy not ready → 503; `no-store`; five broken configurations stop the start.
+- Full `Company.sln` Release build: 0 warnings. `dotnet list package --vulnerable --include-transitive`: none.
+
+Live run (2026-12-10). The J5 processes were still running (Identity, AuthZ, Sales.Api, Sales.Worker on 5088, the old
+Web.Bff on 5016, Vite) and the old Web.Bff could not be stopped from this session, so the new build ran next to it:
+Web.Bff (Release) on **5116** with `ReverseProxy:Clusters:sales-worker` pointed at a second Sales.Worker (Release,
+**5188**) started for the check, so that worker could be stopped later. `admin` was still signed in on
+http://localhost:5173; a tab on http://localhost:5116 refreshed the session there (the refresh cookie is per host, the
+key ring is shared) and made every call from the page, so the token never left the browser.
+
+- Before any role: `/api/jobs/overview` → `[]`; `/api/jobs/sales/summary` → 403 from the worker
+  (`X-Upstream-Service: sales-worker`).
+- Temporary role "J6 jobs check" (`Sales.Jobs.View` + `Sales.Jobs.Manage`) created and assigned through
+  `/api/authz/...`; about 5 s later:
+  - `/api/jobs/overview` → 200 in 199 ms: `[{ service: "sales", name: "Sales", nameAr: "المبيعات", status: "ok",
+    summary: { servers: 2, succeededLast24Hours: 50, ... } }]` (2 servers: the J5 worker and the check's worker).
+  - `/api/jobs/sales/summary` 200; `/definitions` 200 (both definitions, actions run/runAt/pause, input fields);
+    `/runs?pageSize=3` 200 (totalCount 50); `/runs?definitionId=sales.messaging.purge&state=Succeeded&state=Failed`
+    200.
+  - Run now `sales.messaging.purge` `{olderThanDays: 7, batchSize: 500}` → 202, `Location` and `statusUrl`
+    `/api/jobs/sales/runs/81`; the same key again → 202 run 81. Polling `statusUrl` through the gateway: Queued →
+    Succeeded (events Queued, Running, Succeeded; 1 attempt; `requestedBy` = admin's `sub`; progress step `inbox`).
+  - No `Idempotency-Key` → 400; `/api/jobs/inventory/summary` → 404; no token → 401 on `/api/jobs/sales/summary` and
+    on the overview.
+  - `/api/jobs/sales/openapi/v1.json` 200 without a token: "Sales jobs", 10 paths, server `http://localhost:5116/api`.
+    `/api/jobs/sales/swagger/index.html` 200; the gateway's `/swagger` lists "Sales jobs".
+- **Worker stopped** (the check's worker on 5188): `/api/jobs/overview` → 200 `[{ service: "sales", status:
+  "unavailable", summary: null }]` after 3.0 s, with one Warning "worker sales did not answer within 3000 ms (cluster
+  sales-worker, destination http://localhost:5188/)". On Windows a refused loopback connection is retried for about
+  2 s, so it ended at the timeout rather than as a refusal. `/api/jobs/sales/summary` → 502 problem
+  "The service could not be reached." with an error id.
+- Afterwards the role was removed from admin and deleted (404 on read); `/bff/auth/me` showed no jobs permission and
+  the overview was `[]` again. The check's Web.Bff and worker were stopped; the J5 processes were left as they were.
+
+Deviations from §9:
+
+- Status `forbidden` added (401/403 from a worker), so the UI can tell "no access" from "worker down".
+- `ManagePermission` (optional) in `Jobs:Workers`: View **or** Manage shows the service, matching the worker.
+- No "platform resilience defaults": the solution has no HTTP resilience package. Each call has only its timeout and
+  no retry (a retry inside 3 s would only delay the page; the UI polls every 5 s).
+- Web.Bff has no OpenAPI document, so the overview's type is the hand-written DTO above (as §10 already planned).
+- The swagger route exists in every environment, like the other services' swagger routes.
+
+Notes for J7:
+
+- **Orval** (`frontend/orval.config.ts`): one `jobs` entry, input `${bffUrl}/api/jobs/sales/openapi/v1.json` (public,
+  no token), output `src/shared/api/generated/jobs/` like the others. **Do not reuse `service('jobs', ...)` as is**: it
+  sets `baseUrl: '/jobs'` and the worker's paths already start with `/jobs/{service}/...`, which would give
+  `/api/jobs/jobs/sales/...`. Use the same options with `baseUrl: ''` (httpClient still adds `VITE_API_BASE_URL`
+  `/api`), and pass `service` as the path parameter: one client serves every worker. The document's own server URL is
+  `<gateway>/api`, which matches.
+- **Paths** (browser, through Vite or the ingress): `GET /api/jobs/overview`; `GET /api/jobs/{service}/summary`,
+  `/definitions`, `/definitions/{id}`, `/runs`, `/runs/{runId}`; `POST /api/jobs/{service}/definitions/{id}/runs`,
+  `/definitions/{id}/pause`, `/definitions/{id}/resume`, `/runs/{runId}/retry`, `/runs/{runId}/cancel` (every POST
+  with `Idempotency-Key`). `statusUrl` / `Location` already include `/api`; building `/api/jobs/{service}/runs/{runId}`
+  from `runId` is the same.
+- **Which services:** only from `/api/jobs/overview` (hand-written hook, DTO above). Its list is already filtered by
+  permission, in configuration order, with names in both languages; show `unavailable` as the badge and `forbidden` as
+  "no access". An empty list means the user sees no job service: hide the menu entry or show an empty state.
+- **Permissions:** `Sales.Jobs.View` (read) and `Sales.Jobs.Manage` (actions); in general `<Service>.Jobs.View` /
+  `<Service>.Jobs.Manage` with the service name in PascalCase (later `Inventory.Jobs.*`). The menu entry can check
+  "any `*.Jobs.View` or `*.Jobs.Manage`" in `/bff/auth/me`, or rely on the overview. Buttons: use each DTO's `actions`
+  rather than checking permissions in React.
+- A new worker (J8) needs: its cluster in both appsettings files, three `jobs-<service>*` routes like `jobs-sales*`
+  (prefix `/api`), a `Jobs:Workers` entry, a Swagger UI line, and `ForwardedHeaders__KnownNetworks__0` in its Helm
+  values. React needs nothing (the orval client and the overview already cover it).
 
 ### Phase J7: Frontend Jobs module
 

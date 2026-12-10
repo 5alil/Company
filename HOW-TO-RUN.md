@@ -127,6 +127,12 @@ cd ../frontend && npm install
    dotnet run --project Services/Sales/src/Sales.Worker --launch-profile http -- "--Jobs:Definitions:sales.messaging.purge:Cron=* * * * *"
    ```
 
+   Through the gateway the worker is at `http://localhost:5016/api/jobs/sales/...` (Swagger: http://localhost:5016/swagger
+   → "Sales jobs"), and `GET /api/jobs/overview` lists every job service the signed-in user may see, each `ok`,
+   `unavailable` (worker stopped or slower than 3 s) or `forbidden`. A user needs `Sales.Jobs.View` (read) or
+   `Sales.Jobs.Manage` (run, pause, retry, cancel); neither Platform Administrator nor the local demo role has them, so
+   give them through a role in the Authorization screens. They reach the catalog once Sales.Api has started.
+
 3. **Frontend:**
 
    ```bash
