@@ -1,4 +1,5 @@
 using AuthZ.Domain.Roles;
+using BB.Infrastructure.Jobs;
 using BB.Messaging.Inbox;
 using BB.Messaging.Outbox;
 using Microsoft.EntityFrameworkCore;
@@ -31,5 +32,8 @@ public sealed class AuthZDbContext(DbContextOptions<AuthZDbContext> options) : D
         modelBuilder.ApplyConfiguration(new OutboxMessageConfiguration());
         modelBuilder.ApplyConfiguration(new OutboxLockConfiguration());
         modelBuilder.ApplyConfiguration(new InboxMessageConfiguration());
+
+        // JOB_LOCK (round-3 A-02): one row per job that must run on one pod at a time.
+        modelBuilder.ApplyConfiguration(new JobLockConfiguration(AuthZJobs.SnapshotReconciler));
     }
 }

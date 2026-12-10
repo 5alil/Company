@@ -173,6 +173,34 @@ namespace AuthZ.Infrastructure.Persistence.Migrations
                         .HasAnnotation("Platform:Audit:Label", "UserName");
                 });
 
+            modelBuilder.Entity("BB.Infrastructure.Jobs.JobLock", b =>
+                {
+                    b.Property<string>("Name")
+                        .HasMaxLength(100)
+                        .HasColumnType("NVARCHAR2(100)")
+                        .HasColumnName("NAME");
+
+                    b.Property<DateTime?>("LastRunUtc")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("LAST_RUN_UTC");
+
+                    b.Property<string>("LockedBy")
+                        .HasMaxLength(200)
+                        .HasColumnType("NVARCHAR2(200)")
+                        .HasColumnName("LOCKED_BY");
+
+                    b.HasKey("Name")
+                        .HasName("PK_JOB_LOCK");
+
+                    b.ToTable("JOB_LOCK", "AUTHZ");
+
+                    b.HasData(
+                        new
+                        {
+                            Name = "snapshot-reconciler"
+                        });
+                });
+
             modelBuilder.Entity("BB.Messaging.Inbox.InboxMessage", b =>
                 {
                     b.Property<Guid>("MessageId")

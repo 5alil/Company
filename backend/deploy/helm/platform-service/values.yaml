@@ -84,7 +84,8 @@ kafka:
 
 # Schema migrations (round-2 A-09): `dotnet <Api>.dll --migrate` as a pre-install/pre-upgrade Job, once per release,
 # before any new pod starts. Old pods keep running on the new schema until they are replaced, so a migration must stay
-# backward compatible for one release (add, then drop a release later).
+# backward compatible for one release (add, then drop a release later). Identity and Authorization also seed their
+# startup data in this Job (round-3 A-02), so no pod seeds and several replicas never race on it.
 migrations:
   enabled: false
   activeDeadlineSeconds: 600
