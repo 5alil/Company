@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **In progress** (2026-12-10). J0 done; **J1 done**: the published `DevDad.Hangfire.Oracle` 1.0.4 fails on Oracle (ORA-01745 in the delayed/recurring schedulers), so its v1.0.4 source is vendored as `BB.Jobs.OracleStorage` (fallback (b)); Hangfire 1.8.25 pinned. **J2 done**: the fork reviewed against Hangfire.SqlServer 1.8, 26 bugs fixed, the missing Hangfire 1.8 storage features implemented, 75 Oracle tests (every storage method + four end-to-end scenarios) passing three runs in a row. **J3 done**: `BB.Jobs` core (hosting, storage options, `--migrate`, readiness, definitions, the dispatcher, per-definition retries, overlap lock, timeout, recurring registration, progress, run history in `JOB_RUNS` / `JOB_RUN_EVENTS` / `JOB_SCHEDULES`, history purge, logs, metrics) and `BB.Jobs.Tests` (62 tests, 10 of them end to end on Oracle). **J4 done**: `Sales.Worker` (port 5088, Dockerfile, Helm values, compose with 2 replicas) running `sales.messaging.purge` (daily 02:00 UTC, batched delete of old outbox/inbox rows) and `sales.jobs.history-purge`; job tables in SALES; `Sales.Jobs.View` / `Sales.Jobs.Manage`; fork bug 27 fixed; **J5 done**: `MapJobManagementEndpoints` (every §8 route under `/jobs/{service}`, View/Manage permissions, required `Idempotency-Key` on every POST, input validation from the input type, an audit entry per operator action, OpenAPI with strict number typing) wired into `Sales.Worker` with Swagger, 13 new BB.Jobs tests (9 on Oracle), and every route verified live with a real admin token; **J6 done**: `Web.Bff` routes `jobs-sales*` to the `sales-worker` cluster (prefix `/api` forwarded, so `statusUrl` / `Location` come back under `/api`), "Sales jobs" in the gateway Swagger UI, and `GET /api/jobs/overview` (permission-filtered, concurrent, 3 s per worker, `ok` / `unavailable` / `forbidden`), 24 new `Web.Bff.Tests`, verified live through the new BFF with a signed-in admin and with the worker stopped; J7–J8 not started |
+| Status | **In progress** (2026-12-10). J0 done; **J1 done**: the published `DevDad.Hangfire.Oracle` 1.0.4 fails on Oracle (ORA-01745 in the delayed/recurring schedulers), so its v1.0.4 source is vendored as `BB.Jobs.OracleStorage` (fallback (b)); Hangfire 1.8.25 pinned. **J2 done**: the fork reviewed against Hangfire.SqlServer 1.8, 26 bugs fixed, the missing Hangfire 1.8 storage features implemented, 75 Oracle tests (every storage method + four end-to-end scenarios) passing three runs in a row. **J3 done**: `BB.Jobs` core (hosting, storage options, `--migrate`, readiness, definitions, the dispatcher, per-definition retries, overlap lock, timeout, recurring registration, progress, run history in `JOB_RUNS` / `JOB_RUN_EVENTS` / `JOB_SCHEDULES`, history purge, logs, metrics) and `BB.Jobs.Tests` (62 tests, 10 of them end to end on Oracle). **J4 done**: `Sales.Worker` (port 5088, Dockerfile, Helm values, compose with 2 replicas) running `sales.messaging.purge` (daily 02:00 UTC, batched delete of old outbox/inbox rows) and `sales.jobs.history-purge`; job tables in SALES; `Sales.Jobs.View` / `Sales.Jobs.Manage`; fork bug 27 fixed; **J5 done**: `MapJobManagementEndpoints` (every §8 route under `/jobs/{service}`, View/Manage permissions, required `Idempotency-Key` on every POST, input validation from the input type, an audit entry per operator action, OpenAPI with strict number typing) wired into `Sales.Worker` with Swagger, 13 new BB.Jobs tests (9 on Oracle), and every route verified live with a real admin token; **J6 done**: `Web.Bff` routes `jobs-sales*` to the `sales-worker` cluster (prefix `/api` forwarded, so `statusUrl` / `Location` come back under `/api`), "Sales jobs" in the gateway Swagger UI, and `GET /api/jobs/overview` (permission-filtered, concurrent, 3 s per worker, `ok` / `unavailable` / `forbidden`), 24 new `Web.Bff.Tests`, verified live through the new BFF with a signed-in admin and with the worker stopped; **J7 done**: the React **Jobs** module (Administration → Background jobs: overview cards, definitions with run now / run at / pause / resume and a form from the input fields, runs with filters and paging, run details with timeline, attempts, error id, retry / cancel; buttons only from the DTOs' `actions`, `Idempotency-Key` per action, 5 s polling while visible, en/ar RTL), orval `jobs` client, `*` segments in permission rules, 241 frontend tests, verified in the browser through the BFF (run → succeeded, pause/resume, cancel → retry, worker stopped, View only with a rejected POST; no forced-failure run, see J7 As built); J8 not started |
 | Date | 2026-12-10 |
 | Branch | `feature/background-jobs` (from `main` @ `11043fd`) |
 | Scope | Business background jobs with **Hangfire on Oracle**: one **`<Service>.Worker`** deployable per business service, Hangfire tables inside the service's own schema with the `HF_` prefix, a shared **`BB.Jobs`** building block, a job management API in every worker, routing and a cross-service overview in **`Web.Bff`**, and a **Jobs** screen in React (no Hangfire Dashboard) |
@@ -1210,6 +1210,120 @@ Notes for J7:
 - Module, orval `jobs` client, overview, service page (definitions, runs), run details, run form from input fields, actions, polling, permissions, en/ar.
 - Unit tests for the pages and the run form; browser check of: overview with one worker stopped, run now → progress → succeeded, a forced failure → retry, pause/resume, a user with View only (no buttons, POST rejected).
 - **Done when:** all of the above verified in the browser through the BFF.
+
+#### As built (phase J7, 2026-12-10)
+
+What was built (`frontend/`):
+
+- **Orval `jobs` client**: one entry in `orval.config.ts`, input `${bffUrl}/api/jobs/sales/openapi/v1.json`, output
+  `src/shared/api/generated/jobs/`, same options as the other services but `baseUrl: ''` (the paths already start with
+  `/jobs/{service}/...`; httpClient adds `/api`). `service` is a path parameter, so one client serves every worker.
+  `npm run generate:api` now needs `Sales.Worker` running (the document comes from it through Web.Bff).
+- **Overview hook** (hand-written, no OpenAPI in Web.Bff): `modules/jobs/shared/api/jobsOverview.ts`
+  (`useJobsOverviewQuery`, `GET /jobs/overview`).
+- **Module `jobs`** (made with `npm run generate:module` / `generate:feature`), `navSection: 'common:nav.administration'`,
+  listed after `audit` in `app/modules.ts`, so the menu shows **Background jobs** after Security events.
+  - Routes: `/jobs` (overview), `/jobs/:service` (tabs Definitions / Runs, `?tab=runs`), `/jobs/:service/runs/:runId`
+    (run details); each lazy, `handle.permission` = `['*.Jobs.View', '*.Jobs.Manage']`.
+  - **Overview**: one card per service from the overview list (Running, Queued, Failed now, Scheduled, Succeeded/Failed
+    in 24 h, Servers, observed at), an **Unavailable** badge with a short text, **No access** for `forbidden` (no link),
+    an empty state, a load error with retry.
+  - **Definitions tab**: name (by language) + description + id, kind, schedule in words (`describeCron`: every minute,
+    every N minutes, hourly, daily, weekly with day lists or ranges, monthly; else the raw cron) with the cron and time
+    zone, next run, last run (state chip + link), Active/Paused. Buttons only from the DTO's `actions`: Run now, Run
+    at…, Pause (confirmed, danger) / Resume. After a start, an alert with "Open run #id".
+  - **Run form** (`RunJobDialog`): one control per input field (number, text, select from `allowedValues`, checkbox,
+    datetime-local, JSON textarea), hints for range and default, client checks for type, range, required, allowed
+    values, uuid, lengths and JSON; Run at… also needs a future time at most 366 days ahead. Empty optional fields are
+    left out, so the server's defaults apply. A 400 with field errors is shown on the fields.
+  - **Runs tab**: filters in the URL (definition, several states, trigger, from/to dates as a UTC range, page), "Clear
+    filters", table with run link, job, trigger, state chip, progress bar, created, finished, attempt; paging (20).
+    A Scheduled run whose time has passed shows **Due** ("due since …").
+  - **Run details**: state chip, due text, "Updates every few seconds" while not final; Retry / Cancel only from
+    `actions` (Cancel confirmed, with its own text for a Running run); a Failed alert with the message, a copyable
+    **error id** and trace id; sections Progress, Run (definition, trigger, requested by or "system", attempt of max,
+    created/scheduled/started/finished, server, operation id, trace id), Input (labelled values), Timeline (events with
+    attempt and reason) and Attempts (start, end, outcome, error id). 404 → "Run not found".
+  - **Actions**: every POST sends `Idempotency-Key`, made once per user action (`useIdempotencyKeys`) and kept for a
+    retry of the same action; a new key after success or any 4xx. A start invalidates runs, definitions and the
+    overview; pause/resume the definitions; retry/cancel runs, definitions and the overview; a 409 refetches the run.
+  - **Polling**: 5 s, `refetchIntervalInBackground: false` (only while the tab is visible); run details stop once the
+    run is final; no polling while a query has failed and has no data yet (`pollInterval`, see below).
+  - **i18n**: `shared/i18n/locales/{en,ar}/jobs.json` (states incl. Due, triggers, kinds, schedule phrases with Arabic
+    plural forms, every label, hint and error, `inputFields.olderThanDays|batchSize`). Ids, crons and numbers are in
+    `<bdi dir="ltr">` / LTR blocks inside RTL pages.
+- **Permissions**: `shared/auth/permissions.tsx` now matches `*` as one whole segment in route and menu rules
+  (`matchesPermission`), so the menu entry and routes need no service list and a new worker (J8) needs no React
+  change. `has()` / `hasAll()` / `<Can>` stay exact.
+
+Tests: 31 files, 241 tests (the jobs module 63 in 7 files: cron, runState, polling, runInput, overview, service jobs,
+run details; plus `permissions.test.tsx` and two new Sidebar tests). `npm run typecheck`, `npm run lint` (ESLint +
+stylelint), `npm test` and `npm run build` pass.
+
+Browser check (Vite on 5175 → a Web.Bff built from this branch on 5116 → Sales.Worker on 5188, Sales.Api and the rest
+as they were; admin signed in; screenshots in the session notes folder `J7-screenshots/`, 01–21):
+
+- Before any role: `/jobs` → 403 page and no menu entry (01).
+- Temporary role **"J7 jobs check (manage)"** (`Sales.Jobs.View` + `Sales.Jobs.Manage`) created and assigned to admin
+  in the Roles / User roles screens: the menu shows **المهام الخلفية / Background jobs** after Security events; the
+  overview card in Arabic RTL (02).
+- Definitions in English with schedule in words, cron, UTC, next/last run, buttons Run now / Run at… / Pause (03).
+- Run now: `olderThanDays = 0` → "Must be at least 1." (04); 1 / 50 → alert "Open run #101" (05); run #101 Queued →
+  Running → **Succeeded**, progress `inbox` 19 done, attempt 1 of 4, input, timeline and attempts (06).
+- Runs tab in Arabic RTL with chips and progress (07).
+- Pause `sales.jobs.history-purge` → confirm dialog (08) → Paused, next run "—" (09); Resume → Active, next run back
+  (10).
+- Run at… `sales.messaging.purge` +1 h (11) → run #102 Scheduled with only **Cancel** (12) → confirm (13) →
+  **Cancelled** with **Retry** (14) → Retry → Queued → Running → **Succeeded**; the timeline shows "Cancelled by …",
+  "Retried by …" (15).
+- Sales.Worker stopped: overview card **غير متاحة / Unavailable** with its text (16, after the BFF's 3 s timeout plus
+  Windows' refused-connection retry); service page: the unavailable alert, and the definitions load error with an
+  error reference and Try again (17).
+- **View only**: manage role replaced by **"J7 jobs check (view)"** (`Sales.Jobs.View`) (20): definitions without any
+  button (18), run details without Retry/Cancel. **POST rejected**: with Manage, the Run now dialog was opened; Manage
+  was then revoked in a second tab; submitting gave `POST /api/jobs/sales/definitions/sales.messaging.purge/runs` →
+  **403** and the dialog showed "Could not start the run" (19).
+- Cleanup: both temporary roles revoked from admin and deleted; `/jobs` → 403 and no menu entry again (21). My
+  Vite, Web.Bff and Sales.Worker were stopped; the processes that were already running were left as they were.
+
+Fixed during the browser check:
+
+- With the worker down, the definitions tab showed skeletons for good: React Query v5 puts a query without data back
+  to `pending` on every refetch, so the 5 s polling kept hiding the error. `pollInterval` (module `shared/lib`) turns
+  polling off while a query has failed and has no data (Try again, a refocus or an action's invalidation fetches it
+  again); once it has data, polling goes on through failures. Test added.
+- In RTL the visually hidden "Actions" header of the definitions table escaped the table's scroll box and added a
+  45 px horizontal page scroll; it now sits in a positioned span.
+
+Deviations:
+
+- **No forced-failure run in the browser.** The purge never fails on valid input, and a temporary Oracle trigger to
+  make it fail was not allowed in this session. Retry was checked on a cancelled run (same endpoint and button). The
+  failed-run screen (error alert, copyable error id and trace id, failed attempts) is covered by
+  `run-details.test.tsx` only.
+- "Restart Web.Bff": the running Web.Bff (5016) and Sales.Worker (5088) could not be stopped from this session, so (as
+  in J6) a Release Web.Bff of this branch ran on 5116 with the `sales-worker` cluster pointed at a Release
+  Sales.Worker on 5188, and a second Vite on 5175 used `BFF_URL=http://localhost:5116`.
+- Temporary roles were made through the app's own Roles / User roles screens, not by direct API calls.
+- `*` segment matching in permission rules (above) instead of a hand-kept service list.
+- Module-shared code cannot import generated types (ESLint boundary), so `modules/jobs/shared/lib/types.ts` has small
+  structural types (`RunState`, `RunTrigger`, `JobsSummary`, ...) that the generated DTOs satisfy.
+- The run form shows all client-side errors at once on submit (not field by field), then live after the first submit.
+- The cron describer is hand-written (no library); a cron it does not know is shown raw.
+- Timeline reasons ("Cancelled by …", "Retry attempt 1 of 3: …") come from the server in English and are shown as
+  they are in Arabic too.
+
+Notes for J8:
+
+- React needs nothing for `Inventory.Worker`: the overview lists it once `Jobs:Workers` has it, the menu and routes
+  match `Inventory.Jobs.*` through `*.Jobs.*`, and the one orval client serves `/jobs/inventory/...`. Only add
+  `inputFields.<name>` translations in `jobs.json` if Inventory's jobs have input fields with new names (otherwise
+  the name is humanized).
+- Orval still generates from the Sales document; if a later worker adds endpoints, generate from the BB.Jobs contract
+  (every worker shares it).
+- The overview takes about 3–5 s to show a stopped worker (3 s timeout; on Windows a refused loopback connection is
+  retried for about 2 s). Proxied calls to a stopped worker return 502, which the UI shows as a load error.
+- Many-pod check: open run details during the pod kill to see the attempt and server change in the timeline.
 
 ### Phase J8: Inventory.Worker and many-pod verification
 

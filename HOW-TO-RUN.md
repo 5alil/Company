@@ -131,7 +131,10 @@ cd ../frontend && npm install
    → "Sales jobs"), and `GET /api/jobs/overview` lists every job service the signed-in user may see, each `ok`,
    `unavailable` (worker stopped or slower than 3 s) or `forbidden`. A user needs `Sales.Jobs.View` (read) or
    `Sales.Jobs.Manage` (run, pause, retry, cancel); neither Platform Administrator nor the local demo role has them, so
-   give them through a role in the Authorization screens. They reach the catalog once Sales.Api has started.
+   give them through a role in the Authorization screens. They reach the catalog once Sales.Api has started. With one
+   of them, **Administration → Background jobs** (`/jobs`) appears in the app: the overview card per service, the
+   definitions (run now, run at, pause, resume) and runs of a service, and each run's details (retry, cancel). Only
+   the buttons the API allows are shown; View alone shows none.
 
 3. **Frontend:**
 
