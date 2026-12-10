@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **In progress** (2026-12-10). J0 done; **J1 done**: the published `DevDad.Hangfire.Oracle` 1.0.4 fails on Oracle (ORA-01745 in the delayed/recurring schedulers), so its v1.0.4 source is vendored as `BB.Jobs.OracleStorage` (fallback (b)); Hangfire 1.8.25 pinned. **J2 done**: the fork reviewed against Hangfire.SqlServer 1.8, 26 bugs fixed, the missing Hangfire 1.8 storage features implemented, 75 Oracle tests (every storage method + four end-to-end scenarios) passing three runs in a row. **J3 done**: `BB.Jobs` core (hosting, storage options, `--migrate`, readiness, definitions, the dispatcher, per-definition retries, overlap lock, timeout, recurring registration, progress, run history in `JOB_RUNS` / `JOB_RUN_EVENTS` / `JOB_SCHEDULES`, history purge, logs, metrics) and `BB.Jobs.Tests` (62 tests, 10 of them end to end on Oracle). **J4 done**: `Sales.Worker` (port 5088, Dockerfile, Helm values, compose with 2 replicas) running `sales.messaging.purge` (daily 02:00 UTC, batched delete of old outbox/inbox rows) and `sales.jobs.history-purge`; job tables in SALES; `Sales.Jobs.View` / `Sales.Jobs.Manage`; fork bug 27 fixed; J5–J8 not started |
+| Status | **In progress** (2026-12-10). J0 done; **J1 done**: the published `DevDad.Hangfire.Oracle` 1.0.4 fails on Oracle (ORA-01745 in the delayed/recurring schedulers), so its v1.0.4 source is vendored as `BB.Jobs.OracleStorage` (fallback (b)); Hangfire 1.8.25 pinned. **J2 done**: the fork reviewed against Hangfire.SqlServer 1.8, 26 bugs fixed, the missing Hangfire 1.8 storage features implemented, 75 Oracle tests (every storage method + four end-to-end scenarios) passing three runs in a row. **J3 done**: `BB.Jobs` core (hosting, storage options, `--migrate`, readiness, definitions, the dispatcher, per-definition retries, overlap lock, timeout, recurring registration, progress, run history in `JOB_RUNS` / `JOB_RUN_EVENTS` / `JOB_SCHEDULES`, history purge, logs, metrics) and `BB.Jobs.Tests` (62 tests, 10 of them end to end on Oracle). **J4 done**: `Sales.Worker` (port 5088, Dockerfile, Helm values, compose with 2 replicas) running `sales.messaging.purge` (daily 02:00 UTC, batched delete of old outbox/inbox rows) and `sales.jobs.history-purge`; job tables in SALES; `Sales.Jobs.View` / `Sales.Jobs.Manage`; fork bug 27 fixed; **J5 done**: `MapJobManagementEndpoints` (every §8 route under `/jobs/{service}`, View/Manage permissions, required `Idempotency-Key` on every POST, input validation from the input type, an audit entry per operator action, OpenAPI with strict number typing) wired into `Sales.Worker` with Swagger, 13 new BB.Jobs tests (9 on Oracle), and every route verified live with a real admin token; J6–J8 not started |
 | Date | 2026-12-10 |
 | Branch | `feature/background-jobs` (from `main` @ `11043fd`) |
 | Scope | Business background jobs with **Hangfire on Oracle**: one **`<Service>.Worker`** deployable per business service, Hangfire tables inside the service's own schema with the `HF_` prefix, a shared **`BB.Jobs`** building block, a job management API in every worker, routing and a cross-service overview in **`Web.Bff`**, and a **Jobs** screen in React (no Hangfire Dashboard) |
@@ -885,6 +885,172 @@ Notes for J5:
 - Integration tests: permissions (401/403), 404 for another service, 409 rules, idempotent POSTs, paging and filters, run details without stack traces.
 - **Done when:** every route works through Swagger on the worker.
 
+#### As built (phase J5, 2026-12-10)
+
+Built:
+
+- **`BB.Jobs/Management`** (BB.Jobs now references BB.Web, Platform.Authorization.Client and Platform.Audit.Client):
+  - `JobManagementEndpoints.MapJobManagementEndpoints(serviceName, viewPermission, managePermission)` maps the group
+    `/jobs/{service}` (tag `Jobs`) and returns it. At map time it fails fast if the registry, the store, the permission
+    checker, the idempotency store or `AuditRecorder` is missing, or if `serviceName` is not the one given to
+    `AddPlatformJobs`. A group filter answers 404 (`jobs.service.not-found`) for any other `{service}`.
+  - GETs need View **or** Manage; POSTs need Manage and `Idempotency-Key` (`WithIdempotency(required: true)`).
+  - `JobManagementDtos.cs` (shapes below), `JobInputSchema` (input fields from a definition's input type, and strict
+    input reading), `IJobManagementStore` / `EfJobManagementStore<TDbContext>` (queries on `JOB_RUNS`,
+    `JOB_RUN_EVENTS`, `JOB_SCHEDULES`; pause flag and its audit entry in one `SaveChanges`), `JobRunStates` (the
+    effective-state rule), `JobRunAttempts` (attempts from events).
+  - `AddPlatformJobs` also registers the store, `IRecurringJobSync` (the registrar's sync, called after pause/resume)
+    and sets `JsonNumberHandling.Strict` on the HTTP JSON options (no numbers as strings, also in OpenAPI).
+  - `JobRunState`, `JobTrigger`, `JobKind` serialize by name (`JsonStringEnumConverter<T>` on the enums). `JobInput`
+    also writes and reads enums in input by name.
+- **`BB.Web`:** `WithIdempotency(required: true)` answers 400 "Idempotency-Key is required." without the header and
+  marks the header required in OpenAPI. The default stays optional (create endpoints elsewhere are unchanged).
+- **`Platform.Audit.Client`:** `AuditRecorder` (scoped) writes an `AuditEntryRecorded` through the same outbox and
+  limits as the interceptor, for changes that are not an EF entity change (here: operator actions). The actor and
+  correlation logic moved to `Capture/AuditContext` and is shared with the interceptor. The caller saves.
+- **`Sales.Worker`:** `AddServiceApiDocs("Sales jobs", ...)`, `MapServiceApiDocs`,
+  `MapJobManagementEndpoints(SalesJobs.Service, SalesPermissions.JobsView, SalesPermissions.JobsManage)`, then
+  `VerifyEveryEndpointRequiresAPermission()`. Still no manifest.
+
+Routes (all under `/jobs/{service}`, errors are RFC 7807 with a `codes` array, validation errors are
+`ValidationProblemDetails` with `errors`):
+
+| Route | Success | Errors |
+|---|---|---|
+| `GET /summary` | 200 `JobsSummaryDto` | 401, 403, 404 |
+| `GET /definitions` | 200 `JobDefinitionDto[]` (registry order) | 401, 403, 404 |
+| `GET /definitions/{id}` | 200 `JobDefinitionDto` | 404 `jobs.definition.not-found` |
+| `POST /definitions/{id}/runs` | 202 `JobRunAcceptedDto`, `Location` = `statusUrl` | 400 `jobs.input.invalid` (errors `input` / `input.<field>`, `runAtUtc`), 400 no key, 409 `jobs.definition.manual-run-disabled`, 422 same key + other body |
+| `POST /definitions/{id}/pause`, `/resume` | 204 (also when already in that state) | 409 `jobs.definition.not-recurring` |
+| `GET /runs` | 200 `PagedResult<JobRunDto>` `{ items, totalCount, page, pageSize }` | 400 `jobs.runs.invalid-query` |
+| `GET /runs/{runId}` | 200 `JobRunDetailsDto` | 404 `jobs.run.not-found` |
+| `POST /runs/{runId}/retry` | 202 `JobRunAcceptedDto` (same run ID) | 409 `jobs.run.not-retryable` |
+| `POST /runs/{runId}/cancel` | 202 `JobRunAcceptedDto` | 409 `jobs.run.not-cancellable` |
+
+- `StartJobRunRequest { input?: object, runAtUtc?: date-time }`. No `runAtUtc` (or one within a minute) = run now
+  (trigger `Manual`); a later one = `Scheduled` (at most 366 days ahead; past times are rejected). Run-at uses the
+  same manual-run switch as run now.
+- `GET /runs` query: `page` (default 1), `pageSize` (default 20, 1–100), `definitionId`, `state` (repeat for several),
+  `trigger`, `fromUtc` (inclusive), `toUtc` (exclusive), on `CREATED_AT_UTC`. Order: created desc, run ID desc.
+- **State rule:** a run stored as `Scheduled` whose `scheduledForUtc` has passed is shown and filtered as `Queued`
+  (Hangfire's scheduler moves it within seconds; the UI must not show "scheduled" for a time in the past).
+- DTOs:
+  - `JobsSummaryDto { service, running, queued, scheduled, failed, succeededLast24Hours, failedLast24Hours, servers,
+    observedAtUtc }`. `failed` = runs whose current state is Failed (not retried since); `servers` = live Hangfire servers.
+  - `JobDefinitionDto { id, name, nameAr, description, descriptionAr, kind, cron, timeZone, manualRun,
+    allowConcurrent, retries, timeoutSeconds, queue, paused, pausedBy, pausedAtUtc, nextRunAtUtc,
+    lastRun { runId, state, createdAtUtc, finishedAtUtc }, inputFields[], actions { run, runAt, pause, resume } }`.
+  - `JobInputFieldDto { name, type (integer|number|boolean|string|array|object), format (date-time|date|duration|uuid),
+    required, nullable, default, minimum, maximum, minLength, maxLength, allowedValues }`. Ranges come from
+    `[Range]`, `[StringLength]`, `[MinLength]`, `[MaxLength]`; enums list their names.
+  - `JobRunDto { runId, definitionId, definitionName, definitionNameAr, trigger, state, operationId, requestedBy,
+    createdAtUtc, scheduledForUtc, startedAtUtc, finishedAtUtc, attempt, progress { step, done, total, atUtc },
+    errorId, errorMessage }`.
+  - `JobRunDetailsDto` = the same + `maxAttempts, traceId, serverName, input, updatedAtUtc, events[] { atUtc, state,
+    attempt, reason, errorId }, attempts[] { attempt, startedAtUtc, endedAtUtc, outcome, errorId, message },
+    actions { retry, cancel }`. `errorMessage` is the safe message already stored by J3; no stack trace anywhere.
+  - `actions` are what the caller may do now (permission + state), so the UI needs no rules of its own.
+- **Input validation:** the body must be an object; unknown fields, `null` for a non-nullable field, missing required
+  fields, wrong JSON types (strict: `"5"` is not a number, enums only by name) and DataAnnotations failures are
+  400 with one entry per field. Missing fields take the input type's defaults.
+- **Idempotency:** all five POSTs. The key is per user + method + path; the same key returns the first response
+  (`Idempotent-Replayed: true`), so a repeated run-now gives the same run.
+- **Audit (D-audit):** every operator action writes one entry through `AuditRecorder` (service `sales`, actor = the
+  user, correlation = the trace):
+  - accepted run → entity `JobRun` / run ID, `Created`, with `Action` (RunNow/RunAt), `Outcome` Accepted,
+    `Definition`, `Trigger`, `RunAtUtc`, `Input`;
+  - retry / cancel → `JobRun` `Updated` with `Action`, `Outcome`, `State` old → new;
+  - pause / resume → `JobSchedule` / definition ID `Updated` with `Paused` old → new (or `Outcome` NoChange);
+  - rejected requests (400 input, 409) → `Updated` on `JobDefinition` / `JobRun` / `JobSchedule` with
+    `Outcome` Rejected and `Reason`.
+  `JOB_RUNS.REQUESTED_BY` holds the user ID (`sub`) for manual, run-at and retried runs.
+
+Tests:
+
+- `BB.Jobs.Tests` +13 (75): `JobManagementTests` (4, input schema, due-state rule, attempts) and
+  `Oracle/JobManagementApiTests` (9, on a real Oracle with a TestServer host, `JobsApiTestHost`): 401/403, View vs
+  Manage, 404 for another service, missing key, every 409, idempotent run (same key → same run, one Hangfire job),
+  input errors (each audited as Rejected), run-at then cancel/retry rules, a failed run with its safe message and
+  error ID then retry keeping run ID and operation ID, cancel of a running job fires its token, pause/resume surviving
+  a registrar sync, paging and every filter, due `Scheduled` shown as `Queued`, summary counts, one audit entry per
+  action. The Hangfire log-provider reset is kept.
+- `Sales.Worker.Tests` +3 (17): every route's permission, the OpenAPI document (10 paths and operation IDs, tag,
+  required `Idempotency-Key`, 401/403/404 responses, integers typed as `integer`, enums as names, query parameters),
+  Swagger UI, 401 without a token.
+- `BB.Web.Tests` +1 (15): a required key refuses requests without one.
+- Full `Company.sln` Release build: 0 warnings. `dotnet test Company.sln` with the Oracle connection: all green except
+  `BB.Caching.Tests.RedisDownTests.Memory_still_caches_hits` and
+  `BB.Observability.Tests.ElasticsearchUnavailableTests` (timing under the full parallel run; both pass on their own,
+  code not touched by J5). `dotnet list package --vulnerable --include-transitive`: none.
+
+Live run (2026-12-10; `dotnet run` of Identity, AuthZ, Web.Bff, Sales.Api, Sales.Worker on 5088 and the Vite
+frontend; `admin` signed in through the login page, and the access token was taken from Web.Bff's
+`POST /bff/auth/refresh`; curl straight to the worker):
+
+- Without a token or with a bad one: 401 on every route. Swagger UI (`/swagger`) and `/openapi/v1.json` answer 200,
+  with the 10 paths and operation IDs.
+- `admin` alone: 403 everywhere, because Platform Administrator grants no business permission. The AuthZ catalog only
+  got `Sales.Jobs.View` / `Sales.Jobs.Manage` once Sales.Api started and published its manifest. A Sales.Worker alone
+  never declares them (D13).
+- Temporary role "J5 jobs check" assigned to admin (deleted afterwards; then 403 again):
+  - **View only:** `GET summary` / `definitions` 200, `POST .../runs` 403, and every `actions` flag false.
+  - **View + Manage** (same token, about 3 s after the role change):
+    - `summary` 200 (`succeededLast24Hours` 48, `servers` 1).
+    - `definitions` 200: both definitions, with input fields and their ranges. The purge has `olderThanDays` 1–3650,
+      default 7, and `batchSize` 1–10,000, default 1000.
+    - `/jobs/inventory/summary` 404 `jobs.service.not-found`.
+  - **Run now** `{olderThanDays: 7, batchSize: 500}` → 202 run 61. The same key again gave the same 202 and run 61.
+    Polling showed `Queued`, then `Succeeded` about a second later, with progress step `inbox`. The details had 3
+    events, 1 attempt, `requestedBy` = admin's `sub`, a trace ID, the input, no error and no stack trace.
+  - **Rejected requests:**
+    - Input with an unknown field, `olderThanDays: 0` and `batchSize: "5"` → 400 `jobs.input.invalid` with
+      `input.extra`. Errors come back in stages (shape, then the first type error, then ranges), so this reply named
+      only the unknown field.
+    - No `Idempotency-Key` → 400.
+    - `pageSize=500` → 400 `jobs.runs.invalid-query`.
+  - **Run at** +1 h → 202 run 62 (`Scheduled`):
+    - retry → 409 `jobs.run.not-retryable`;
+    - cancel → 202, and cancel again → 409 `jobs.run.not-cancellable`;
+    - retry → 202 with the same run 62 and the same operation ID; it ran to `Succeeded`.
+    - Its events: Scheduled → Cancelled ("Cancelled by `<sub>`") → Queued ("Retried by `<sub>`") → Running →
+      Succeeded.
+  - **Pause** → 204: `paused` true, `pausedBy` admin, `nextRunAtUtc` null, actions `resume` only. **Resume** → 204:
+    `nextRunAtUtc` back to 02:00 UTC.
+  - `GET /runs?definitionId=…&state=Succeeded&state=Cancelled&trigger=Manual&pageSize=5` → run 61 only.
+- **Audit:** 9 `AuditEntryRecorded` rows in the SALES outbox, all published to Kafka:
+  - run 61 Created/RunNow (the replayed request wrote none);
+  - the rejected input, on `JobDefinition`;
+  - run 62 Created/RunAt;
+  - retry Rejected, cancel Accepted, cancel Rejected, retry Accepted;
+  - pause and resume on `JobSchedule`.
+- Not exercised live: cancelling a *running* job and retrying a *failed* one. The purge finishes in about 100 ms on
+  this data and does not fail on valid input. Both are covered end to end on Oracle in `JobManagementApiTests`.
+
+Deviations from §8:
+
+- `Idempotency-Key` is required on all five POSTs (§8 named only run and retry), so a double click never pauses,
+  resumes or cancels twice with two audit entries.
+- `POST .../runs` also answers 400 for invalid input and 409 when the definition has manual runs turned off.
+- The audit store only keeps `Created` / `Updated` / `Deleted` with property changes, so an operator action is
+  recorded as a change of `JobRun` / `JobSchedule` / `JobDefinition` with `Action`, `Outcome` and `Reason` as
+  properties. If writing the audit entry fails after Hangfire already accepted the action, the 202/204 is still
+  returned and the failure is logged with an error ID (the action happened; a 500 would make the client retry it).
+
+Notes for J6:
+
+- The worker's OpenAPI is `GET /openapi/v1.json` (Swagger UI at `/swagger`), title "Sales jobs". Through the gateway:
+  `/api/jobs/sales/openapi/v1.json`. Paths are `/jobs/{service}/...` with `service` a path parameter, operation IDs
+  `GetJobsSummary`, `ListJobDefinitions`, `GetJobDefinition`, `StartJobRun`, `PauseJobDefinition`,
+  `ResumeJobDefinition`, `ListJobRuns`, `GetJobRun`, `RetryJobRun`, `CancelJobRun`.
+- The overview reads `GET /jobs/{service}/summary` → `JobsSummaryDto` (above); 401/403 from a worker mean "no
+  access", anything else failing means `unavailable`.
+- Token: the worker validates the user's own access token (`Authorization: Bearer`, issuer = Identity) and checks the
+  permission against its snapshot cache; the BFF forwards the same token it attaches to every proxied route. The
+  worker needs `sub` (it becomes `REQUESTED_BY` and the audit actor).
+- `statusUrl` / `Location` use the request's `PathBase`, so behind the gateway set the forwarded prefix
+  (`X-Forwarded-Prefix: /api`) or the URL comes back as `/jobs/sales/runs/{runId}`; the frontend may also build the
+  URL from `runId` itself.
+
 ### Phase J6: Web.Bff
 
 - YARP routes and clusters for `sales-worker`; Swagger UI entry.
@@ -920,6 +1086,8 @@ Notes for J5:
 | Realtime instead of polling | Workers write a "jobs changed" realtime message through the outbox; React invalidates queries (CACHING-REALTIME-PLAN §6). After J7 |
 | Platform jobs | `AuditRetentionJob`, `SnapshotReconciler` could move to the same model (an `Audit.Worker`) later |
 | Payments.Worker | When Payments has its first job |
+| Pause/resume across pods | Pause/resume saves the flag and then syncs Hangfire on the pod that took the request. Two operators pausing and resuming at the same moment on two pods can leave Hangfire out of step with the flag until the next sync, at the next pod start. The pause flag in `JOB_SCHEDULES` is always right, but meanwhile a paused job could still fire on schedule (the dispatcher does not check the flag). A distributed lock around the sync, or a paused check in the dispatcher, would close it |
+| All input errors in one reply | `JobInputSchema.Read` reports in stages: shape (unknown/null/missing fields), then the first JSON type error, then DataAnnotations ranges. The J7 form checks the same rules first; a per-field type check before deserializing would list everything at once |
 
 ---
 

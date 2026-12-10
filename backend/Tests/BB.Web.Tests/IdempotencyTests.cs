@@ -80,6 +80,11 @@ public sealed class IdempotencyTests : IAsyncLifetime
             var id = things.Next();
             return TypedResults.Created($"/things/{id}", new Thing(id, request.Name));
         }).WithIdempotency();
+        _app.MapPost("/required", (ThingRequest request, Things things) =>
+        {
+            var id = things.Next();
+            return TypedResults.Created($"/things/{id}", new Thing(id, request.Name));
+        }).WithIdempotency(required: true);
         _app.MapPost("/things/{group:int}", (int group, ThingRequest request, Things things) =>
             TypedResults.Ok(new Thing(things.Next(), $"{group}:{request.Name}"))).WithIdempotency();
         _app.MapPost("/invalid", (ThingRequest request, Things things) =>
@@ -146,6 +151,21 @@ public sealed class IdempotencyTests : IAsyncLifetime
         await Post("/things", "Pump");
 
         Assert.Equal(2, Things.Created);
+    }
+
+    [Fact]
+    public async Task A_required_key_refuses_requests_without_one()
+    {
+        var without = await Post("/required", "Pump");
+        Assert.Equal(HttpStatusCode.BadRequest, without.StatusCode);
+        Assert.Contains("Idempotency-Key is required", await without.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Equal(0, Things.Created);
+
+        var first = await Post("/required", "Pump", key: "k-req");
+        var second = await Post("/required", "Pump", key: "k-req");
+        Assert.Equal(HttpStatusCode.Created, first.StatusCode);
+        Assert.Equal("true", second.Headers.GetValues(IdempotencyEndpointExtensions.ReplayedHeaderName).Single());
+        Assert.Equal(1, Things.Created);
     }
 
     [Fact]

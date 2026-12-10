@@ -1,9 +1,13 @@
+using System.Text.Json.Serialization;
+
 namespace BB.Jobs.History;
 
 /// <summary>
 /// The state of a run as the UI and the API see it (docs/BACKGROUND-JOBS-PLAN.md §7 "Run identity and states"), mapped
 /// from Hangfire's states by <see cref="JobStateMapper"/>. Stored by name in JOB_RUNS.STATE and JOB_RUN_EVENTS.STATE.
+/// Serialized by name in the management API.
 /// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter<JobRunState>))]
 public enum JobRunState
 {
     /// <summary>Waits for its time (run at, or a retry after a failure).</summary>
@@ -26,7 +30,8 @@ public enum JobRunState
     Cancelled,
 }
 
-/// <summary>What created a run (JOB_RUNS.TRIGGER).</summary>
+/// <summary>What created a run (JOB_RUNS.TRIGGER). Serialized by name in the management API.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<JobTrigger>))]
 public enum JobTrigger
 {
     /// <summary>The definition's cron schedule.</summary>

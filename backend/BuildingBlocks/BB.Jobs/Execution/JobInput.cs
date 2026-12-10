@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using BB.Jobs.History;
 
 namespace BB.Jobs.Execution;
@@ -11,8 +12,11 @@ namespace BB.Jobs.Execution;
 /// </summary>
 public static class JobInput
 {
-    /// <summary>Unknown members are ignored: a run queued by a newer worker still runs on an older one (additive changes only).</summary>
-    public static JsonSerializerOptions SerializerOptions { get; } = new(JsonSerializerDefaults.Web);
+    /// <summary>
+    /// Unknown members are ignored: a run queued by a newer worker still runs on an older one (additive changes only).
+    /// Enumerations are written by name (and read by name or number), as the management API shows them.
+    /// </summary>
+    public static JsonSerializerOptions SerializerOptions { get; } = new(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } };
 
     /// <summary>The input as stored; <c>{}</c> (every default) for null. Throws <see cref="JobInputException"/> when it breaks a rule.</summary>
     public static string Serialize(Type inputType, object? input)

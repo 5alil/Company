@@ -5,10 +5,12 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
-  <!-- Job wiring and input mapping of Sales.Worker (docs/BACKGROUND-JOBS-PLAN.md §6). No database: the hosts are built,
-       never started; the use case is tested in Sales.Application.Tests, the storage and BB.Jobs in their own suites. -->
+  <!-- Job wiring, input mapping and the management API's surface (OpenAPI document, permissions, 401) of Sales.Worker
+       (docs/BACKGROUND-JOBS-PLAN.md §6, §8). No database: hosts are built, or served on a test server without their hosted
+       services; the use case is tested in Sales.Application.Tests, the API's behaviour on Oracle in BB.Jobs.Tests. -->
   <ItemGroup>
     <PackageReference Include="coverlet.collector" />
+    <PackageReference Include="Microsoft.AspNetCore.TestHost" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" />

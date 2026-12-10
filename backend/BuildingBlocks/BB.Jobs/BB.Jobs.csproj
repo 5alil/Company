@@ -26,6 +26,10 @@
     <ProjectReference Include="..\BB.Infrastructure\BB.Infrastructure.csproj" />
     <ProjectReference Include="..\BB.Jobs.OracleStorage\BB.Jobs.OracleStorage.csproj" />
     <ProjectReference Include="..\BB.Observability\BB.Observability.csproj" />
+    <!-- The management API (Management/, J5): endpoints, idempotency, permissions, audit of operator actions. -->
+    <ProjectReference Include="..\BB.Web\BB.Web.csproj" />
+    <ProjectReference Include="..\..\Platform\Authorization\src\Platform.Authorization.Client\Platform.Authorization.Client.csproj" />
+    <ProjectReference Include="..\..\Platform\Audit\src\Platform.Audit.Client\Platform.Audit.Client.csproj" />
   </ItemGroup>
 
   <ItemGroup>

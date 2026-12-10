@@ -23,7 +23,8 @@ namespace BB.Web.Idempotency;
 /// <item>The same key with a different request (body, route values) → 422.</item>
 /// <item>The same key while the first request still runs → 409, try again shortly.</item>
 /// <item>5xx and exceptions are not kept: a retry runs again. Everything else (201, 400, 409 …) is.</item>
-/// <item>No header → the endpoint runs as before (the key is optional).</item>
+/// <item>No header → the endpoint runs as before (the key is optional), unless the endpoint requires one
+/// (<c>WithIdempotency(required: true)</c>, e.g. the job management API): then 400.</item>
 /// </list>
 /// Needs an <see cref="IIdempotencyStore"/> (BB.Infrastructure <c>AddIdempotencyStore&lt;TDbContext&gt;</c>).
 /// </summary>
@@ -37,13 +38,17 @@ public static class IdempotencyEndpointExtensions
 
     private const int MaxKeyLength = 128;
 
-    public static TBuilder WithIdempotency<TBuilder>(this TBuilder builder)
+    /// <param name="required">
+    /// True: a request without the header is refused with 400 (operator actions that must never run twice by accident).
+    /// False (default): the key is optional.
+    /// </param>
+    public static TBuilder WithIdempotency<TBuilder>(this TBuilder builder, bool required = false)
         where TBuilder : IEndpointConventionBuilder
     {
         builder.AddEndpointFilterFactory((factory, next) =>
         {
             var requestValues = RequestValueIndexes(factory.MethodInfo, factory.ApplicationServices.GetService<IServiceProviderIsService>());
-            return context => InvokeAsync(context, next, requestValues);
+            return context => InvokeAsync(context, next, requestValues, required);
         });
         builder.WithMetadata(new ProducesResponseTypeMetadata(StatusCodes.Status422UnprocessableEntity, typeof(ProblemDetails), ["application/problem+json"]));
         builder.AddOpenApiOperationTransformer((operation, _, _) =>
@@ -53,8 +58,8 @@ public static class IdempotencyEndpointExtensions
             {
                 Name = HeaderName,
                 In = ParameterLocation.Header,
-                Required = false,
-                Description = "One value per submit (a UUID), the same when that submit is retried. The first response is "
+                Required = required,
+                Description = (required ? "Required. " : string.Empty) + "One value per submit (a UUID), the same when that submit is retried. The first response is "
                     + "kept for 24 h and returned again for the same key (`Idempotent-Replayed: true`). 409: a request with "
                     + "this key is still running. 422: the key was used with a different request.",
                 Schema = new OpenApiSchema { Type = JsonSchemaType.String, MaxLength = MaxKeyLength },
@@ -89,11 +94,19 @@ public static class IdempotencyEndpointExtensions
         return services?.IsService(type) != true;
     }
 
-    private static async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next, int[] requestValues)
+    private static async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next, int[] requestValues, bool required)
     {
         var http = context.HttpContext;
         if (!http.Request.Headers.TryGetValue(HeaderName, out var values))
         {
+            if (required)
+            {
+                return TypedResults.Problem(
+                    statusCode: StatusCodes.Status400BadRequest,
+                    title: "Idempotency-Key is required.",
+                    detail: $"Send one value of 1-{MaxKeyLength} visible ASCII characters per action, e.g. a UUID, and the same value when the action is retried.");
+            }
+
             return await next(context);
         }
 

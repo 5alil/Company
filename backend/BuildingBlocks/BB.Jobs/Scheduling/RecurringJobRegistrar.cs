@@ -43,6 +43,16 @@ internal sealed class HangfireRecurringJobStore(JobStorage storage, IRecurringJo
     public void Remove(string recurringJobId) => manager.RemoveIfExists(recurringJobId);
 }
 
+/// <summary>
+/// Brings Hangfire's recurring jobs in line with the definitions and JOB_SCHEDULES right now (what every replica does at
+/// start). The management API calls it after a pause or resume, so the change takes effect at once on the shared storage;
+/// other replicas read JOB_SCHEDULES when they start, so a pause survives restarts.
+/// </summary>
+public interface IRecurringJobSync
+{
+    Task SyncAsync(CancellationToken cancellationToken);
+}
+
 /// <summary>What one registration did.</summary>
 /// <param name="Registered">Recurring definitions added to (or updated in) Hangfire.</param>
 /// <param name="Removed">Hangfire recurring jobs removed: paused definitions and ids no definition has any more.</param>
@@ -61,7 +71,7 @@ internal sealed partial class RecurringJobRegistrar(
     IRecurringJobStore recurringJobs,
     IJobScheduleStore schedules,
     IOptions<JobsOptions> options,
-    ILogger<RecurringJobRegistrar> logger) : BackgroundService
+    ILogger<RecurringJobRegistrar> logger) : BackgroundService, IRecurringJobSync
 {
     internal const string JobName = "jobs-recurring-registration";
 
@@ -96,6 +106,8 @@ internal sealed partial class RecurringJobRegistrar(
             }
         }
     }
+
+    Task IRecurringJobSync.SyncAsync(CancellationToken cancellationToken) => SyncAsync(cancellationToken);
 
     /// <summary>Brings Hangfire's recurring jobs in line with the definitions and JOB_SCHEDULES.</summary>
     internal async Task<RecurringJobSync> SyncAsync(CancellationToken cancellationToken)

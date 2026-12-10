@@ -1,9 +1,11 @@
+using System.Text.Json.Serialization;
 using BB.Application.Jobs;
 using BB.Infrastructure.Health;
 using BB.Infrastructure.Jobs;
 using BB.Jobs.Definitions;
 using BB.Jobs.Execution;
 using BB.Jobs.History;
+using BB.Jobs.Management;
 using BB.Jobs.Metrics;
 using BB.Jobs.Scheduling;
 using Hangfire;
@@ -124,7 +126,14 @@ public static class PlatformJobsExtensions
         services.AddSingleton<IRecurringJobStore, HangfireRecurringJobStore>();
         services.AddSingleton<RecurringJobRegistrar>();
         services.AddHostedService(sp => sp.GetRequiredService<RecurringJobRegistrar>());
+        services.AddSingleton<IRecurringJobSync>(sp => sp.GetRequiredService<RecurringJobRegistrar>());
         services.AddSingleton<IJobScheduler, JobScheduler>();
+
+        // The management API (MapJobManagementEndpoints): reads of the history, pause/resume and the audit of operator
+        // actions on the service's DbContext. Strict numbers: the OpenAPI document types integers as `integer` only, for
+        // the generated TS client (as every API of the platform does).
+        services.TryAddScoped<IJobManagementStore, EfJobManagementStore<TDbContext>>();
+        services.ConfigureHttpJsonOptions(json => json.SerializerOptions.NumberHandling = JsonNumberHandling.Strict);
 
         // Metrics and readiness.
         services.AddSingleton<JobsStatisticsSampler>();

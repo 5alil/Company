@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
+using BB.Infrastructure.Idempotency;
 using BB.Infrastructure.Jobs;
 using BB.Jobs.History;
+using BB.Messaging.Outbox;
 using Hangfire.Oracle.Core.Schema;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -90,15 +92,20 @@ public sealed class OracleFactAttribute : FactAttribute
 public sealed record TestTablePrefix(string Value);
 
 /// <summary>
-/// A service DbContext as a worker's would be: JOB_RUNS, JOB_RUN_EVENTS, JOB_SCHEDULES (<c>ApplyJobHistory</c>) and
-/// JOB_LOCK seeded with the lock names, every table, key and index renamed with the test's prefix.
+/// A service DbContext as a worker's would be: JOB_RUNS, JOB_RUN_EVENTS, JOB_SCHEDULES (<c>ApplyJobHistory</c>),
+/// JOB_LOCK seeded with the lock names, OUTBOX_MESSAGES and IDEMPOTENCY_KEYS, every table, key and index renamed with
+/// the test's prefix.
 /// </summary>
 public sealed class TestJobsDbContext(DbContextOptions<TestJobsDbContext> options, TestTablePrefix prefix, TestLockNames lockNames) : DbContext(options)
 {
     public static readonly string[] Tables =
     [
         JobRunConfiguration.TableName, JobRunEventConfiguration.TableName, JobScheduleConfiguration.TableName, JobLockConfiguration.TableName,
+        OutboxTable, IdempotencyRecordConfiguration.TableName,
     ];
+
+    /// <summary>The outbox (audit entries of the management API go there, as in a service).</summary>
+    public const string OutboxTable = "OUTBOX_MESSAGES";
 
     public string Prefix { get; } = prefix.Value;
 
@@ -106,6 +113,9 @@ public sealed class TestJobsDbContext(DbContextOptions<TestJobsDbContext> option
     {
         modelBuilder.ApplyJobHistory();
         modelBuilder.ApplyConfiguration(new JobLockConfiguration(lockNames.Names));
+        // What a service's context also has, for the management API: the outbox (audit) and Idempotency-Key requests.
+        modelBuilder.ApplyConfiguration(new OutboxMessageConfiguration());
+        modelBuilder.ApplyConfiguration(new IdempotencyRecordConfiguration());
 
         foreach (var entity in modelBuilder.Model.GetEntityTypes())
         {

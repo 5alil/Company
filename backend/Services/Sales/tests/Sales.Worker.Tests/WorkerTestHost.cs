@@ -1,6 +1,9 @@
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 
 namespace Sales.Worker.Tests;
 
@@ -28,7 +31,12 @@ public sealed class WorkerTestHost : IAsyncDisposable
 
     public IServiceProvider Services => App.Services;
 
-    public static WorkerTestHost Build(Dictionary<string, string?>? settings = null)
+    /// <param name="settings">Configuration on top of the test values.</param>
+    /// <param name="testServer">
+    /// Serve on a test server, with every hosted service removed (no Hangfire server, outbox publisher, Kafka consumer):
+    /// for requests that need neither Oracle nor Kafka (the OpenAPI document, 401s).
+    /// </param>
+    public static WorkerTestHost Build(Dictionary<string, string?>? settings = null, bool testServer = false)
     {
         // An empty content root: the worker's own appsettings files stay out of the test.
         var contentRoot = Directory.CreateTempSubdirectory("sales-worker-tests-").FullName;
@@ -59,6 +67,12 @@ public sealed class WorkerTestHost : IAsyncDisposable
         builder.Configuration.AddInMemoryCollection(values);
         builder.AddSalesWorker();
         List<ServiceDescriptor> registrations = [.. builder.Services];
+        if (testServer)
+        {
+            builder.WebHost.UseTestServer();
+            builder.Services.RemoveAll<IHostedService>();
+        }
+
         return new WorkerTestHost(builder.Build(), registrations, contentRoot);
     }
 

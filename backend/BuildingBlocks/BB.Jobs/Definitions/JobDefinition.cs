@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace BB.Jobs.Definitions;
 
 /// <summary>
@@ -73,7 +75,8 @@ public sealed record JobDefinition
     public bool ManualRun { get; init; } = true;
 }
 
-/// <summary>How a definition is started.</summary>
+/// <summary>How a definition is started. Serialized by name in the management API.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<JobKind>))]
 public enum JobKind
 {
     /// <summary>Only when an operator (or, later, the API) asks for a run.</summary>

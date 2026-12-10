@@ -61,20 +61,7 @@ public sealed class JobsTestHost : IAsyncDisposable
         var builder = Microsoft.Extensions.Hosting.Host.CreateApplicationBuilder(
             new HostApplicationBuilderSettings { DisableDefaults = true, EnvironmentName = "Production" });
 
-        var values = new Dictionary<string, string?>
-        {
-            ["ConnectionStrings:TestDb"] = OracleJobsDatabase.ConnectionString,
-            ["Jobs:Storage:QueuePollInterval"] = "00:00:00.200",
-            ["Jobs:Storage:MaxPoolSize"] = "10",
-            ["Jobs:Server:WorkerCount"] = "4",
-            ["Jobs:Server:SchedulePollingInterval"] = "00:00:01",
-            ["Jobs:Server:CancellationCheckInterval"] = "00:00:01",
-            ["Jobs:Server:StopTimeout"] = "00:00:03",
-            ["Jobs:Server:ShutdownTimeout"] = "00:00:10",
-            ["Jobs:Server:StatisticsInterval"] = "00:00:01",
-            ["Jobs:Server:RegistrationRetryDelay"] = "00:00:02",
-            ["Jobs:History:ProgressInterval"] = "00:00:00",
-        };
+        var values = Settings();
         foreach (var (key, value) in settings ?? [])
         {
             values[key] = value;
@@ -84,16 +71,7 @@ public sealed class JobsTestHost : IAsyncDisposable
         builder.Logging.SetMinimumLevel(LogLevel.Debug);
         builder.Logging.AddProvider(logs);
 
-        builder.Services.AddSingleton<JobRecorder>();
-        builder.Services.AddSingleton(new TestTablePrefix(prefix));
-        builder.Services.AddSingleton(sp => new TestLockNames(
-            PlatformJobs.LockNames(ServiceName, sp.GetRequiredService<JobDefinitionRegistry>().Definitions)));
-        builder.Services.AddDbContext<TestJobsDbContext>(options => options
-            .UseOracle(OracleJobsDatabase.ConnectionString, oracle => oracle.UseOracleSQLCompatibility(OracleSQLCompatibility.DatabaseVersion23))
-            .ReplaceService<IModelCacheKeyFactory, TestJobsDbContext.ModelCacheKeys>());
-
-        builder.AddPlatformJobs<TestJobsDbContext>(ServiceName, configure);
-        builder.Services.PostConfigure<JobsOptions>(options => options.Storage.TablePrefix = prefix);
+        AddTestWorker(builder, prefix, configure);
 
         var host = builder.Build();
         var testHost = new JobsTestHost(host, prefix, logs, output);
@@ -118,14 +96,48 @@ public sealed class JobsTestHost : IAsyncDisposable
         return testHost;
     }
 
-    /// <summary>What <c>--migrate</c> does for a worker: the HF_ objects, then (EF migrations in a service) the JOB_* tables.</summary>
-    public async Task MigrateAsync()
+    /// <summary>The configuration of every test worker: the scratch user, fast polling, progress written at once.</summary>
+    public static Dictionary<string, string?> Settings() => new()
     {
-        await Services.MigrateJobStorageAsync(CancellationToken.None);
-        await using var scope = Services.CreateAsyncScope();
+        ["ConnectionStrings:TestDb"] = OracleJobsDatabase.ConnectionString,
+        ["Jobs:Storage:QueuePollInterval"] = "00:00:00.200",
+        ["Jobs:Storage:MaxPoolSize"] = "10",
+        ["Jobs:Server:WorkerCount"] = "4",
+        ["Jobs:Server:SchedulePollingInterval"] = "00:00:01",
+        ["Jobs:Server:CancellationCheckInterval"] = "00:00:01",
+        ["Jobs:Server:StopTimeout"] = "00:00:03",
+        ["Jobs:Server:ShutdownTimeout"] = "00:00:10",
+        ["Jobs:Server:StatisticsInterval"] = "00:00:01",
+        ["Jobs:Server:RegistrationRetryDelay"] = "00:00:02",
+        ["Jobs:History:ProgressInterval"] = "00:00:00",
+    };
+
+    /// <summary>The test service's DbContext on the prefix, the recorder and <c>AddPlatformJobs</c>.</summary>
+    public static void AddTestWorker(IHostApplicationBuilder builder, string prefix, Action<JobsBuilder> configure)
+    {
+        builder.Services.AddSingleton<JobRecorder>();
+        builder.Services.AddSingleton(new TestTablePrefix(prefix));
+        builder.Services.AddSingleton(sp => new TestLockNames(
+            PlatformJobs.LockNames(ServiceName, sp.GetRequiredService<JobDefinitionRegistry>().Definitions)));
+        builder.Services.AddDbContext<TestJobsDbContext>(options => options
+            .UseOracle(OracleJobsDatabase.ConnectionString, oracle => oracle.UseOracleSQLCompatibility(OracleSQLCompatibility.DatabaseVersion23))
+            .ReplaceService<IModelCacheKeyFactory, TestJobsDbContext.ModelCacheKeys>());
+
+        builder.AddPlatformJobs<TestJobsDbContext>(ServiceName, configure);
+        builder.Services.PostConfigure<JobsOptions>(options => options.Storage.TablePrefix = prefix);
+    }
+
+    /// <summary>The Hangfire objects and the test context's tables of a prefix.</summary>
+    public static async Task MigrateAsync(IServiceProvider services)
+    {
+        await services.MigrateJobStorageAsync(CancellationToken.None);
+        await using var scope = services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<TestJobsDbContext>();
         await db.GetService<IRelationalDatabaseCreator>().CreateTablesAsync();
     }
+
+    /// <summary>What <c>--migrate</c> does for a worker: the HF_ objects, then (EF migrations in a service) the JOB_* tables.</summary>
+    public Task MigrateAsync() => MigrateAsync(Services);
 
     public async Task StartAsync()
     {
