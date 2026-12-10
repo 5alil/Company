@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Planned** (2026-12-10). J0 (this plan) written; J1–J7 not started |
+| Status | **In progress** (2026-12-10). J0 done; **J1 done**: the published `DevDad.Hangfire.Oracle` 1.0.4 fails on Oracle (ORA-01745 in the delayed/recurring schedulers), so its v1.0.4 source is vendored with a one-line fix as `BB.Jobs.OracleStorage` (fallback (b)); Hangfire 1.8.25 pinned. J2–J7 not started |
 | Date | 2026-12-10 |
 | Branch | `feature/background-jobs` (from `main` @ `11043fd`) |
 | Scope | Business background jobs with **Hangfire on Oracle**: one **`<Service>.Worker`** deployable per business service, Hangfire tables inside the service's own schema with the `HF_` prefix, a shared **`BB.Jobs`** building block, a job management API in every worker, routing and a cross-service overview in **`Web.Bff`**, and a **Jobs** screen in React (no Hangfire Dashboard) |
@@ -50,7 +50,7 @@ owning worker and offers one overview endpoint that asks every worker at once. T
 | D2 | One **`<Service>.Worker`** deployable per business service that has jobs (`Sales.Worker`, `Inventory.Worker`, later `Payments.Worker`). It is separate from `<Service>.Api`: its own image, Helm release, replicas and resources | Jobs run on the service's business without sharing the API's process, scaling or restarts |
 | D3 | The worker **references `<Service>.Application` and `<Service>.Infrastructure`**. The business logic of a job is a normal use case in `<Service>.Application/Features/...`; the job class in the worker only maps input and calls it | No duplicated business rules; the use case is unit-tested like any other and the API can reuse it |
 | D4 | Hangfire tables, indexes and sequences live **in the service's own schema** (`SALES`, `INVENTORY`) with the **`HF_` prefix**. `HF_` is reserved for the provider; our own job tables use `JOB_` | Isolation per service with no extra schema or user; names never clash with business tables |
-| D5 | Oracle provider: **`DevDad.Hangfire.Oracle`** (targets net8/net10, Oracle 19c+, has `SchemaName`, `TablePrefix` default `HF_`, `PrepareSchemaIfNecessary`), **subject to the J1 spike**. Rejected: `TH.Hangfire.Oracle` (GPL-2.0), `Hangfire.Oracle.Core` (old, no clear .NET 10 support). If the spike fails, see §4 "Fallback" | Hangfire has no first-party Oracle storage; the choice must be proven on our Oracle 23ai |
+| D5 | Oracle provider: **`BB.Jobs.OracleStorage`**, a vendored copy of the **`DevDad.Hangfire.Oracle` v1.0.4** source (MIT, upstream commit `6cb2b8c`, namespace `Hangfire.Oracle.Core` kept) with the J1 fix (bind names `:from`/`:to` → `:fromScore`/`:toScore` in `GetFirstByLowestScoreFromSet`). The published 1.0.4 package fails on every Oracle version (ORA-01745: the Delayed and Recurring schedulers never run). Go back to the package once upstream releases the fix and it passes the J1 checklist. Rejected: `TH.Hangfire.Oracle` / fsbflavio (GPL-2.0), `Hangfire.Oracle.Core` 1.3.24 (Hangfire 1.7, ODP.NET 2.19, deprecated `Dapper.Oracle`), `Uinfor.Hangfire.Oracle` (2021), `Hangfire.FluentNHibernateStorage` (NHibernate). Quartz.NET not needed. Decided in J1, see §14 "As built (phase J1)" | Hangfire has no first-party Oracle storage; this is the only MIT, .NET 10, Hangfire 1.8 provider, and with the fix it passed the whole J1 checklist on our Oracle 23ai |
 | D6 | Hangfire stays behind **our own abstractions** (`BB.Jobs`): job definitions, run IDs, states and the management API never expose Hangfire types | The provider (or engine) can change without touching the BFF, React or the jobs themselves |
 | D7 | Hangfire stores **one stable method** for every job: `JobDispatcher.RunAsync(definitionId, inputJson, ...)`. The business job class is resolved from the definition ID at run time | Queued jobs survive renames and rolling upgrades; storage never holds business type names |
 | D8 | Every job has a **stable definition ID** `<service>.<area>.<action>` (e.g. `sales.messaging.purge`), English and Arabic names, a typed input record and default settings (schedule, time zone, retries, concurrency) | The UI and the API speak in definitions, not in Hangfire method names |
@@ -124,8 +124,13 @@ Flow of one run:
 | Connection string | The service's own (`ConnectionStrings:SalesDb`) |
 | `SchemaName` | `SALES` / `INVENTORY` (from config, upper case) |
 | `TablePrefix` | `HF_` (fixed in `BB.Jobs`, not configurable per service) |
-| `PrepareSchemaIfNecessary` | `false` everywhere; objects are created by `--migrate` (Development may run `--migrate` at start, like the API) |
+| `PrepareSchemaIfNecessary` | `false` everywhere; objects are created by `--migrate` (Development may run `--migrate` at start, like the API) through `OracleSchemaManager.EnsureSchemaCreated(connection, "HF_", schema, timeout)` |
 | Job expiration (Hangfire's own) | 7 days (`Jobs:Storage:JobExpiration`); our history in `JOB_RUNS` is kept longer (§7) |
+| `InvisibilityTimeout` | **5 min** (provider default 30 min): how long a job fetched by a killed pod stays invisible before another pod runs it again (J1) |
+| `SlidingInvisibilityTimeout` | **1 min** (default 5 min): heartbeat that renews the fetch of a running job; must stay well below `InvisibilityTimeout` |
+| `DistributedLockTimeout` | **1 min** (default 10 min): the **lease** of a lock (renewed every third of it), not the wait. A lock held by a killed pod (including Hangfire's own scheduler locks) frees after at most this time |
+| `QueuePollInterval` | 5 s (default 15 s): each idle worker thread runs one fetch block per interval |
+| Server options | `WorkerCount` 5, `SchedulePollingInterval` 5 s, `CancellationCheckInterval` 5 s (default), `ShutdownTimeout` 30 s (§12) |
 
 ### J1 spike: what must be proven on Oracle 23ai before anything else is built
 
@@ -145,11 +150,13 @@ The spike is a throwaway console or test project (`backend/Tests/BB.Jobs.Spike`,
 
 In order of preference: (a) another Hangfire Oracle provider that passes the same list (e.g. `fsbflavio/Hangfire.Oracle`); (b) fork the chosen provider into the repository (`BB.Jobs.OracleStorage`) and fix what fails; (c) replace the engine with **Quartz.NET** (first-party Oracle ADO job store, `TablePrefix` supported). Thanks to D6/D7 the management API, BFF and React stay unchanged in every case; only `BB.Jobs` internals change.
 
+**J1 outcome: (b).** No acceptable provider for (a) exists (see D5); the DevDad fork needed a one-line fix and then passed everything.
+
 ---
 
 ## 5. BB.Jobs (new building block)
 
-`backend/BuildingBlocks/BB.Jobs/` (+ `backend/Tests/BB.Jobs.Tests/`). References Hangfire, the chosen provider, `BB.Application`, `BB.Infrastructure`, `BB.Observability`, `BB.Web`, `Platform.Authorization.Client`, `Platform.Audit.Client`.
+`backend/BuildingBlocks/BB.Jobs/` (+ `backend/Tests/BB.Jobs.Tests/`). References Hangfire, `BB.Jobs.OracleStorage` (the vendored provider, D5: its own project next to `BB.Jobs`, references `Hangfire.Core`, `Dapper`, `Oracle.ManagedDataAccess.Core`; keeps upstream's `LICENSE` and a `README.md` naming the upstream commit and every local change), `BB.Application`, `BB.Infrastructure`, `BB.Observability`, `BB.Web`, `Platform.Authorization.Client`, `Platform.Audit.Client`.
 
 | Folder | Content |
 |---|---|
@@ -188,7 +195,7 @@ app.VerifyEveryEndpointRequiresAPermission();
 app.Run();
 ```
 
-Architecture tests (`Solution.ArchitectureTests`): only `BB.Jobs` and `*.Worker` may reference Hangfire; `*.Api`, `*.Application` and `*.Domain` must not.
+Architecture tests (`Solution.ArchitectureTests`): only `BB.Jobs`, `BB.Jobs.OracleStorage` and `*.Worker` may reference Hangfire; `*.Api`, `*.Application` and `*.Domain` must not.
 
 ---
 
@@ -385,8 +392,53 @@ Done when this document is reviewed and committed.
 - The checklist of §4 on the local Oracle 23ai with `SALES` and `INVENTORY`.
 - **Done when:** results recorded in this document; provider and version pinned in `Directory.Packages.props` (or the fallback chosen and this plan updated).
 
+#### As built (phase J1, 2026-12-10)
+
+Spike: a throwaway console app (`backend/Tests/BB.Jobs.Spike`, never committed, deleted) that started Hangfire servers as
+separate processes on the local Oracle 23ai Free (`FREEPDB1`) with `SchemaName` = `SALES` / `INVENTORY`, `TablePrefix`
+= `HF_`, and drove every scenario from an orchestrator process. Spike settings: `QueuePollInterval` 1 s,
+`InvisibilityTimeout` 45 s, `SlidingInvisibilityTimeout` 10 s, `DistributedLockTimeout` 30 s, `SchedulePollingInterval`
+1 s, `CancellationCheckInterval` 1 s, 5 workers per server. All `HF_` objects were dropped afterwards, so J2 starts from
+`HF_`-free schemas.
+
+**Run 1, published `DevDad.Hangfire.Oracle` 1.0.4: fails.** Install, schema placement, isolation, fire-and-forget all
+passed, but `OracleStorageConnection.GetFirstByLowestScoreFromSet` binds `:from` and `:to`, which are Oracle reserved
+words: **ORA-01745 on every call** (reproduced with plain ODP.NET; `:fromScore`/`:toScore` work). Hangfire 1.8 calls that
+method on every poll of the **DelayedJobScheduler** and the **RecurringJobScheduler** (the provider does not offer the
+batched variant), so no delayed job, no retry and no recurring job is ever enqueued. Still present on upstream `main`
+(2026-11-21). Item 5 and the recurring part of item 3 fail.
+
+**Run 2, the same v1.0.4 source compiled inside the spike with the one-line fix: every item passes.**
+
+| §4 item | Result (run 2, fixed source) |
+|---|---|
+| 1. Objects only in the configured schema, `HF_` prefix | **Pass.** 11 tables, 9 sequences, 31 indexes per schema, all with `HF_` in the name (indexes and constraints are `PK_HF_*`, `IX_HF_*`, `UX_HF_*`, so they *contain* `HF_` rather than start with it), plus 7 system LOB segments (`SYS_LOB*`/`SYS_IL*`) for the NCLOB columns. Nothing created in any other owner (`ALL_OBJECTS` by creation time) |
+| 2. Two schemas isolated | **Pass.** Job 1 in `SALES` and job 1 in `INVENTORY` ran only on their own schema's server; `Servers()` and recurring jobs listed per schema only; the same lock name held in `SALES` did not block `INVENTORY`, but did block a second `SALES` owner |
+| 3. Two processes, one schema | **Pass.** 50 fire-and-forget jobs ran 50 times (25/25 across the two processes, no duplicates). A recurring job (`*/10 * * * * *`) registered by both processes: 7 occurrences in 72 s, one job per occurrence, each run once |
+| 4. Locks and kill -9 | **Pass.** A held lock blocks other owners; after the holder process was killed the lock was acquired 26.5 s later (lease 30 s). A job running on a killed process was picked up by the other process 43 s after the kill (`InvisibilityTimeout` 45 s) and succeeded; recurring kept firing on the survivor (max gap 30 s = the lease of Hangfire's scheduler lock). A 70 s job was **not** duplicated although it ran longer than the 45 s invisibility timeout (sliding renewal works) |
+| 5. Delayed, retries, requeue, delete | **Pass.** Scheduled +8 s ran after 8.3 s; `AutomaticRetry(Attempts = 2)` gave 3 attempts then `Failed`; `Requeue()` of a failed job ran it again with the same job ID → `Succeeded`; a deleted scheduled job never ran (`Deleted`) |
+| 6. Cancellation on delete | **Pass.** `Delete()` of a processing job cancelled its `CancellationToken` 0.1 s later (watcher interval 1 s); state `Deleted`, not restarted elsewhere |
+| 7. 1,000 jobs, 2 servers × 5 workers | **Pass.** Enqueue of 1,000 (4 client threads) 9.4 s; all executed 15 s after the first enqueue (~69 jobs/s), 515/485 per server, no duplicates. Server logs: **no ORA- errors, no deadlocks**; the only WARN/ERROR lines were the intentionally failing jobs. Polling load was not measured inside Oracle (the schema users have no `V$` access); by construction each idle worker thread runs one `SELECT ... FOR UPDATE SKIP LOCKED` block per `QueuePollInterval`, each server one delayed and one recurring poll per `SchedulePollingInterval`, plus a heartbeat (30 s), counter aggregation (5 min) and expired-record cleanup (30 min, under a lock) |
+| 8. License, frameworks, dependencies, source, release | MIT; `net8.0` + `net10.0`; Oracle 19c+. Depends on `Hangfire.Core` ≥ 1.8.24, `Oracle.ManagedDataAccess.Core` ≥ 23.26.300 (resolves to our pinned **23.26.400**), `Dapper` 2.1.79, `Newtonsoft.Json` 13.0.3; with our central pins `System.Security.Cryptography.Pkcs` resolves to 10.0.16; `dotnet list package --vulnerable` clean. Source on GitHub (`wouternijenhuis/Hangfire.Storage.Oracle`), single maintainer, 1.0.4 released 2026-08-27, last push 2026-12-01. One open issue (#11, schema split on 1.0.3, fixed in 1.0.4: install worked here) |
+| 9. Schema install and upgrade | Versioned and idempotent: `OracleSchemaManager.EnsureSchemaCreated(connection, prefix, schema, timeout)` (public; also what `PrepareSchemaIfNecessary` calls) creates what is missing, migrates a 1.0.3 schema in place, records version **2** in `HF_HASH` (`schema:version`) and verifies the result (0.5–0.8 s first time, 0.4 s when present). `OracleSchemaManager.TablesExist(...)` and `GetSchemaVersion(...)` exist for readiness checks. Upstream's upgrade rule: stop the workers, run one instance with the install, then start the rest, which is exactly `Sales.Worker --migrate` as a pre-upgrade Job. `DropSchema` and `Uninstall.sql` delete data: never use them as a rollback |
+
+Versions pinned in `backend/Directory.Packages.props` (not referenced by any project yet): `Hangfire.Core` 1.8.25,
+`Hangfire.AspNetCore` 1.8.25 (released 2026-08-28; the spike ran on Hangfire.Core 1.8.25), `Dapper` 2.1.79 (for
+`BB.Jobs.OracleStorage`). `DevDad.Hangfire.Oracle` is **not** pinned.
+
+What J2 must know:
+
+- **Create `BB.Jobs.OracleStorage`** from DevDad tag `v1.0.4` (commit `6cb2b8c`) with the fix (see §14 J2), and add a regression test for it.
+- **Timeouts:** the defaults (`InvisibilityTimeout` 30 min, `DistributedLockTimeout` 10 min) mean a pod killed mid-run delays its job by up to 30 min, and a scheduler lock held by a killed pod blocks delayed and recurring scheduling for up to 10 min. Use the values in §4 "Configuration". `DistributedLockTimeout` is the lease, not the wait; the wait is what Hangfire passes to `AcquireDistributedLock`.
+- **Missing tables:** with `PrepareSchemaIfNecessary = false` and no `HF_` tables the storage constructs fine and fails at first use with ORA-00942. The worker's readiness should check `OracleSchemaManager.TablesExist` and the schema version.
+- **Session schema and pool:** on every connection open the provider runs `ALTER SESSION SET CURRENT_SCHEMA = <SchemaName>`. Keep `SchemaName` equal to the connecting user (our case) so the session change is a no-op. It also adds pool settings to the connection string when absent (`Min Pool Size` 5, `Max Pool Size` 100, `Connection Lifetime` 120 s, statement cache 50). That makes it a separate ODP.NET pool from EF's, with ≥ 5 idle sessions per worker pod: set them explicitly in `Jobs:Storage`.
+- Serializer: `SetDataCompatibilityLevel(Version_180)`, `UseSimpleAssemblyNameTypeSerializer()`, `UseRecommendedSerializerSettings()` worked. Job IDs are numbers from `HF_JOB_SEQ` (strings in Hangfire's API), so the same run ID can exist in two services, as §7 already assumes ((service, runId)).
+- Cron with seconds (6 fields) works; the production definitions use 5 fields.
+- Hangfire logging went to the console for the spike; J2 should bridge Hangfire's `LogProvider` to `Microsoft.Extensions.Logging` (`Hangfire.AspNetCore` does this through `AddHangfire`).
+
 ### Phase J2: BB.Jobs core
 
+- `BB.Jobs.OracleStorage` project: copy `src/Hangfire.Oracle.Core/**` and `Scripts/*.sql` (embedded, logical names `Hangfire.Oracle.Core.Scripts.Install.sql` / `Uninstall.sql`) from DevDad tag `v1.0.4` (commit `6cb2b8c`), apply the J1 fix, keep `LICENSE`; add a regression test that calls `GetFirstByLowestScoreFromSet` against Oracle.
 - `BB.Jobs` project: hosting (`AddPlatformJobs<TDbContext>`), Oracle storage options, `--migrate` of the `HF_` objects, definitions and registry, `JobDispatcher`, retry filter, overlap lock, `RecurringJobRegistrar`, `JobContext` and progress, history entities + state filter, history purge job, logs and metrics.
 - `BB.Jobs.Tests`: dispatcher (unknown definition, input errors, skipped on lock, timeout, failure with error id), registrar (paused, removed definitions), state mapping. Integration tests against Oracle where the other building blocks have them.
 - Architecture test: Hangfire referenced only by `BB.Jobs` and `*.Worker`.
@@ -432,6 +484,7 @@ Done when this document is reviewed and committed.
 
 | Item | Notes |
 |---|---|
+| Upstream fix of the Oracle provider | Report the ORA-01745 bug (and offer the fix) to `wouternijenhuis/Hangfire.Storage.Oracle`, with the team's OK. When a fixed release passes the J1 checklist, replace `BB.Jobs.OracleStorage` with the package. Upstream is a single maintainer: the vendored copy is also our insurance |
 | Production Oracle privileges | Locally the app connects as the schema owner. If production uses a less privileged runtime user, `--migrate` must run as the owner and the runtime user needs DML on `HF_*` / `JOB_*` and access to the provider's sequences |
 | Migration order in Helm | The API release (EF, `JOB_*`) must run before the worker starts. Options: worker readiness waits for the tables, or one umbrella release per service. Decide in J3 |
 | `JOB_REQUESTS` (D14) | Build when the first API use case must start a job inside its transaction: EF entity in the service DbContext, `IJobRequests.Add` in Application, pump in the worker (poll 2 s, `IJobLock`, mark rows as moved) |
