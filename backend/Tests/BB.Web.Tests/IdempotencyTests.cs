@@ -41,7 +41,12 @@ public sealed class Things
 /// <summary>Round-3 B-03: <c>Idempotency-Key</c> through the real endpoint filter and the EF store (SQLite).</summary>
 public sealed class IdempotencyTests : IAsyncLifetime
 {
-    private readonly SqliteConnection _connection = new("Data Source=:memory:");
+    // One in-memory database per test, kept alive by _connection; every DbContext opens its own connection to it, as
+    // on Oracle, so concurrent requests (and the store's occasional cleanup) never share one connection.
+    private readonly string _database = $"Data Source=file:idempotency-{Guid.NewGuid():N}?mode=memory&cache=shared";
+    private readonly SqliteConnection _connection;
+
+    public IdempotencyTests() => _connection = new SqliteConnection(_database);
     private readonly ManualTime _time = new(new DateTimeOffset(2026, 12, 10, 8, 0, 0, TimeSpan.Zero));
     private WebApplication? _app;
     private HttpClient? _client;
@@ -56,7 +61,7 @@ public sealed class IdempotencyTests : IAsyncLifetime
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
-        builder.Services.AddDbContext<IdempotencyDbContext>(o => o.UseSqlite(_connection));
+        builder.Services.AddDbContext<IdempotencyDbContext>(o => o.UseSqlite(_database));
         builder.Services.AddSingleton<TimeProvider>(_time);
         builder.Services.AddIdempotencyStore<IdempotencyDbContext>(builder.Configuration);
         builder.Services.AddSingleton<Things>();
