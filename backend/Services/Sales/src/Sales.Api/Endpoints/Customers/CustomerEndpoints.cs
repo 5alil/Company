@@ -1,15 +1,16 @@
 using System.ComponentModel;
+using BB.Application.Paging;
 using BB.Web;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Platform.Authorization.Client.Enforcement;
 using Sales.Api.Permissions;
 using Sales.Api.Requests;
-using Sales.Application.Features.Customers;
 using Sales.Application.Features.Customers.Commands.CreateCustomer;
 using Sales.Application.Features.Customers.Commands.DeleteCustomer;
 using Sales.Application.Features.Customers.Commands.UpdateCustomer;
 using Sales.Application.Features.Customers.Queries.GetCustomerById;
 using Sales.Application.Features.Customers.Queries.ListCustomers;
+using Sales.Application.Features.Customers;
 
 namespace Sales.Api.Endpoints.Customers;
 
@@ -24,7 +25,11 @@ public static class CustomerEndpoints
         group.MapGet("/", ListCustomers)
             .WithName("ListCustomers")
             .WithSummary("List customers")
-            .WithDescription("One page of customers ordered by name. `search` matches name or email (case-insensitive) or phone.")
+            .WithDescription("One page of customers ordered by name (case-insensitive), then email. `search` matches the start of the name or "
+                + "email (case-insensitive) or of the phone. Pass the response's `nextCursor` as `cursor` for the next page "
+                + "(null on the last page). `totalCount` is filled only with `includeTotal=true`: ask for it once per search, "
+                + "not on every page. 400: the cursor is not valid.")
+            .ProducesValidationProblem(StatusCodes.Status400BadRequest)
             .RequirePermission(SalesPermissions.CustomersView, SalesPermissions.CustomersManage);
 
         group.MapGet("/{id:guid}", GetCustomerById)
@@ -61,13 +66,17 @@ public static class CustomerEndpoints
         return app;
     }
 
-    private static async Task<Ok<PagedResult<CustomerDto>>> ListCustomers(
-        [Description("Text to look for in name, email or phone.")] string? search,
-        [Description("1-based page number. Default 1.")] int? page,
+    private static async Task<Results<Ok<CursorPage<CustomerDto>>, ProblemHttpResult>> ListCustomers(
+        [Description("Start of the name, email or phone to look for.")] string? search,
+        [Description("The previous page's nextCursor; omit for the first page.")] string? cursor,
         [Description("Rows per page, 1-100. Default 10.")] int? pageSize,
+        [Description("Also count the matching customers (totalCount). Default false.")] bool? includeTotal,
         ListCustomersQueryHandler handler,
-        CancellationToken cancellationToken) =>
-        TypedResults.Ok(await handler.Handle(new ListCustomersQuery(search, page ?? 1, pageSize ?? 10), cancellationToken));
+        CancellationToken cancellationToken)
+    {
+        var result = await handler.Handle(new ListCustomersQuery(search, cursor, pageSize ?? 10, includeTotal ?? false), cancellationToken);
+        return result.IsSuccess ? TypedResults.Ok(result.Value) : result.ToProblem();
+    }
 
     private static async Task<Results<Ok<CustomerDto>, ProblemHttpResult>> GetCustomerById(
         [Description("Customer id.")] Guid id, GetCustomerByIdQueryHandler handler, CancellationToken cancellationToken)

@@ -18,6 +18,7 @@ const alex: WarehouseDto = { id: 'wh-2', code: 'WH-ALX-01', name: 'Alexandria Po
 function mockCustomersApi(initial: CustomerDto[] = [], warehouses: WarehouseDto[] = [cairo, alex]) {
   let customers = [...initial];
   const requests: CustomerRequest[] = [];
+  const listRequests: URLSearchParams[] = [];
   const toDto = (id: string, body: CustomerRequest): CustomerDto => {
     const warehouse = warehouses.find((w) => w.id === body.defaultWarehouseId);
     return {
@@ -35,7 +36,17 @@ function mockCustomersApi(initial: CustomerDto[] = [], warehouses: WarehouseDto[
 
   server.use(
     http.get(warehousesUrl, () => HttpResponse.json(warehouses)),
-    http.get(url, () => HttpResponse.json({ items: customers, totalCount: customers.length, page: 1, pageSize: 10 })),
+    // Cursor paging like the API: the cursor here is simply the index of the next row; the total only when asked.
+    http.get(url, ({ request }) => {
+      const query = new URL(request.url).searchParams;
+      listRequests.push(query);
+      const pageSize = Number(query.get('pageSize') ?? 10);
+      const start = Number(query.get('cursor') ?? 0);
+      const items = customers.slice(start, start + pageSize);
+      const nextCursor = start + pageSize < customers.length ? String(start + pageSize) : null;
+      const totalCount = query.get('includeTotal') === 'true' ? customers.length : null;
+      return HttpResponse.json({ items, nextCursor, totalCount });
+    }),
     http.post(url, async ({ request }) => {
       const body = (await request.json()) as CustomerRequest;
       requests.push(body);
@@ -58,7 +69,7 @@ function mockCustomersApi(initial: CustomerDto[] = [], warehouses: WarehouseDto[
       return new HttpResponse(null, { status: 204 });
     }),
   );
-  return { requests };
+  return { requests, listRequests };
 }
 
 const ahmed: CustomerDto = {
@@ -150,6 +161,28 @@ describe('customers', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(requests.at(-1)?.defaultWarehouseId).toBeNull());
+  });
+
+  it('pages with the cursor and counts once per search', async () => {
+    const many = Array.from({ length: 12 }, (_, i) => ({ ...ahmed, id: `id-${i}`, name: `Customer ${String(i).padStart(2, '0')}`, email: `c${i}@example.com` }));
+    const { listRequests } = mockCustomersApi(many);
+    const user = userEvent.setup();
+    renderWithProviders(<CustomersPage />, { permissions: manage });
+
+    expect(await screen.findByText('Customer 00')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    expect(await screen.findByText('Customer 11')).toBeInTheDocument();
+    expect(screen.queryByText('Customer 00')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: 'Previous' }));
+    expect(await screen.findByText('Customer 00')).toBeInTheDocument();
+
+    // Only first-page requests count; the second page reuses that total.
+    const pageTwo = listRequests.filter((q) => q.get('cursor') === '10');
+    expect(pageTwo).toHaveLength(1);
+    expect(pageTwo[0]?.get('includeTotal')).toBeNull();
+    expect(listRequests.filter((q) => q.get('includeTotal') === 'true').every((q) => q.get('cursor') === null)).toBe(true);
   });
 
   it('shows the server conflict on the email field', async () => {

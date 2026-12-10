@@ -1,6 +1,7 @@
+using BB.Application.Paging;
 using BB.Caching;
-using Inventory.Application.Features.Warehouses;
 using Inventory.Application.Features.Warehouses.Queries;
+using Inventory.Application.Features.Warehouses;
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.DependencyInjection;
 

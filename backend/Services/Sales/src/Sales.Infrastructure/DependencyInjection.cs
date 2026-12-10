@@ -48,7 +48,9 @@ public static class DependencyInjection
             .AddInterceptors(sp.GetRequiredService<AuditSaveChangesInterceptor>(), sp.GetRequiredService<OutboxSaveChangesInterceptor>()));
 
         services.AddScoped<ICustomerRepository, CustomerRepository>();
-        services.AddScoped<ICustomerReadStore, CustomerReadStore>();
+        // A customer by id goes through the cache (round-3 item 4); lists go to Oracle, on indexes.
+        services.AddKeyedScoped<ICustomerReadStore, CustomerReadStore>(CachedCustomerReadStore.SourceKey);
+        services.AddScoped<ICustomerReadStore, CachedCustomerReadStore>();
         services.AddScoped<IWarehouseRepository, WarehouseRepository>();
         // The warehouse list goes through the cache (L1 memory, L2 Redis, backplane); Oracle is the keyed "source" behind it.
         services.AddKeyedScoped<IWarehouseReadStore, WarehouseReadStore>(CachedWarehouseReadStore.SourceKey);

@@ -1,11 +1,11 @@
 using System.ComponentModel;
+using BB.Application.Paging;
 using BB.Web;
-using Identity.Api.OpenIdConnect;
 using Identity.Api.Authorization;
+using Identity.Api.OpenIdConnect;
 using Identity.Api.Requests;
 using Identity.Api.Responses;
 using Identity.Application.Abstractions;
-using Identity.Application.Features.Users;
 using Identity.Application.Features.Users.Commands.CreateUser;
 using Identity.Application.Features.Users.Commands.DisableUser;
 using Identity.Application.Features.Users.Commands.EnableUser;
@@ -16,6 +16,7 @@ using Identity.Application.Features.Users.Commands.UpdateUser;
 using Identity.Application.Features.Users.Queries.GetUserById;
 using Identity.Application.Features.Users.Queries.ListUserSessions;
 using Identity.Application.Features.Users.Queries.ListUsers;
+using Identity.Application.Features.Users;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Platform.Authorization.Client.Enforcement;
 

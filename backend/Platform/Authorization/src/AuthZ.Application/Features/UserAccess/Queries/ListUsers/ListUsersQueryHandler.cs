@@ -1,3 +1,5 @@
+using BB.Application.Paging;
+
 namespace AuthZ.Application.Features.UserAccess.Queries.ListUsers;
 
 /// <summary>Handles <see cref="ListUsersQuery"/>: page and size are clamped (size 1-100), search is trimmed.</summary>

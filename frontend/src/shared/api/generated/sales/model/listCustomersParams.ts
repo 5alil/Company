@@ -7,10 +7,12 @@
  */
 
 export type ListCustomersParams = {
-  /** Text to look for in name, email or phone. */
+  /** Start of the name, email or phone to look for. */
   search?: string;
-  /** 1-based page number. Default 1. */
-  page?: number;
+  /** The previous page's nextCursor; omit for the first page. */
+  cursor?: string;
   /** Rows per page, 1-100. Default 10. */
   pageSize?: number;
+  /** Also count the matching customers (totalCount). Default false. */
+  includeTotal?: boolean;
 };

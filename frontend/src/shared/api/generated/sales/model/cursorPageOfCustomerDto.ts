@@ -7,9 +7,10 @@
  */
 import type { CustomerDto } from './customerDto';
 
-export interface PagedResultOfCustomerDto {
+export interface CursorPageOfCustomerDto {
   items: CustomerDto[];
-  totalCount: number;
-  page: number;
-  pageSize: number;
+  /** @nullable */
+  nextCursor: string | null;
+  /** @nullable */
+  totalCount: number | null;
 }
