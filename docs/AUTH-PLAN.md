@@ -58,7 +58,7 @@ Swapping password login for SSO changes only the Identity service.
   `GET /bff/auth/login?returnUrl&state` → `/auth/callback?code&state` → `POST /bff/auth/token {code}` → `GET /bff/auth/me` → `POST /bff/auth/logout`.
   - Today MSW mocks these endpoints in development (`VITE_API_MOCKING=true`).
   - `RequireAuth`, `RequirePermission`, `<Can>` and `usePermissions` already exist.
-  - The access token is kept encrypted in `localStorage` (`shared/auth/tokenStorage.ts`). There is no refresh yet.
+  - The access token was first kept encrypted in `localStorage`; since round 3 (C-02) it is kept in memory only (`shared/auth/tokenStorage.ts`).
 - **Authorization: empty scaffold with the right shape.** `backend/Platform/Authorization` has `Roles`, `UserAccess`,
   `PermissionCatalog`, `EffectivePermissionsCalculator`, the events `PermissionsManifest` and `EffectivePermissionsSnapshot`,
   and `Platform.Authorization.Client` (`PermissionsRegistry`, `ManifestPublisher`, `SnapshotConsumer`, `PermissionCache`,
@@ -350,8 +350,8 @@ Both new services get Swagger through the gateway, like Sales and Inventory.
 - "No access yet" page for a signed-in user with no permissions (JIT SSO users).
 - `POST /bff/auth/refresh` in `authApi.ts`, called before expiry or on the first `401`.
 - Turn off the auth mock (`VITE_API_MOCKING=false`) once `Web.Bff` serves `/bff/auth`.
-- Once refresh exists, consider keeping the access token in memory only instead of `localStorage`; the refresh cookie
-  restores it after a page reload.
+- Done (round 3, C-02): the access token is kept in memory only, not in `localStorage`; the refresh cookie restores it
+  after a page reload.
 
 **New admin console** (generated with `npm run generate:module` / `generate:feature`). It appears in the sidebar as
 "Administration" only for users who have the admin permissions.
@@ -601,8 +601,8 @@ Every phase is delivered the same way:
     server's policy errors), "no access yet" page (signed in, no permissions), silent refresh in `httpClient`
     (single-flight; before a request leaves with a token that expires within 30 s, and once on the first `401`, then one
     retry), the session restored from the refresh cookie after a reload, and the `/bff/auth` MSW mock off by default
-    (`VITE_API_MOCKING=false`). The access token stays in the encrypted `localStorage` entry; memory-only storage (§11)
-    is still open.
+    (`VITE_API_MOCKING=false`). The access token is kept in memory only (round 3, C-02): a reload gets a new one from
+    the refresh cookie, and the old `localStorage` entry and its IndexedDB key are removed on start.
   - **Demo run (2026-12-08, browser pane, Identity started with `Identity__Tokens__AccessTokenLifetime=00:02:00`):**
     `/sales/customers` signed out → login page → `admin` signs in → back on Customers (3 rows from Oracle), Warehouses
     (3 rows); after ~100 s the next screen did `POST /bff/auth/refresh → 200` then `GET /api/sales/customers → 200`;
@@ -832,7 +832,7 @@ branch `feature/auth` and merged into `main`. Phase 5 (audit) was then built sep
 2. **Phase 6, corporate SSO,** once the SSO details in §15 item 1 are known.
 3. **Before the first deployment:** key rollover (§15 item 3); several `Web.Bff` instances need sticky sessions or a
    shared store and a shared Data Protection key ring (phase 2 notes).
-4. **Smaller follow-ups:** keep the access token in memory only instead of `localStorage` (§11); Identity has no way to
+4. **Smaller follow-ups:** ~~keep the access token in memory only instead of `localStorage` (§11)~~ done in round 3; Identity has no way to
    republish `identity.users.v1` after a Kafka wipe (phase 3 notes); the chosen language is not kept across a full page
    reload, and the Customers table keeps an empty "Actions" column for a read-only user (phase 4 notes).
 

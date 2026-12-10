@@ -3,7 +3,7 @@ import { server } from '@test/setup';
 import { httpRequest, onForbidden, onUnauthorized, setSessionRefresher, TRACEPARENT_HEADER } from './httpClient';
 import { ApiError, NetworkError } from './problemDetails';
 
-// tokenStorage in memory instead of IndexedDB + localStorage (not available in jsdom).
+// A token store per test file, with no expiry logic in the way.
 interface StoredToken {
   accessToken: string;
   expiresAt: number;
