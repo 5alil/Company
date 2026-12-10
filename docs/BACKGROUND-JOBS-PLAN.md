@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **In progress** (2026-12-10). J0 done; **J1 done**: the published `DevDad.Hangfire.Oracle` 1.0.4 fails on Oracle (ORA-01745 in the delayed/recurring schedulers), so its v1.0.4 source is vendored as `BB.Jobs.OracleStorage` (fallback (b)); Hangfire 1.8.25 pinned. **J2 done**: the fork reviewed against Hangfire.SqlServer 1.8, 26 bugs fixed, the missing Hangfire 1.8 storage features implemented, 75 Oracle tests (every storage method + four end-to-end scenarios) passing three runs in a row. J3–J8 not started |
+| Status | **In progress** (2026-12-10). J0 done; **J1 done**: the published `DevDad.Hangfire.Oracle` 1.0.4 fails on Oracle (ORA-01745 in the delayed/recurring schedulers), so its v1.0.4 source is vendored as `BB.Jobs.OracleStorage` (fallback (b)); Hangfire 1.8.25 pinned. **J2 done**: the fork reviewed against Hangfire.SqlServer 1.8, 26 bugs fixed, the missing Hangfire 1.8 storage features implemented, 75 Oracle tests (every storage method + four end-to-end scenarios) passing three runs in a row. **J3 done**: `BB.Jobs` core (hosting, storage options, `--migrate`, readiness, definitions, the dispatcher, per-definition retries, overlap lock, timeout, recurring registration, progress, run history in `JOB_RUNS` / `JOB_RUN_EVENTS` / `JOB_SCHEDULES`, history purge, logs, metrics) and `BB.Jobs.Tests` (62 tests, 10 of them end to end on Oracle); J4–J8 not started |
 | Date | 2026-12-10 |
 | Branch | `feature/background-jobs` (from `main` @ `11043fd`) |
 | Scope | Business background jobs with **Hangfire on Oracle**: one **`<Service>.Worker`** deployable per business service, Hangfire tables inside the service's own schema with the `HF_` prefix, a shared **`BB.Jobs`** building block, a job management API in every worker, routing and a cross-service overview in **`Web.Bff`**, and a **Jobs** screen in React (no Hangfire Dashboard) |
@@ -589,6 +589,139 @@ Notes for J3:
 - `BB.Jobs.Tests`: dispatcher (unknown definition, input errors, skipped on lock, timeout, failure with error id), registrar (paused, removed definitions), state mapping. Integration tests against Oracle where the other building blocks have them.
 - Architecture test: Hangfire referenced only by `BB.Jobs`, `BB.Jobs.OracleStorage`, `*.Worker` and the storage's test projects (`BB.Jobs.OracleStorage.Tests`, `.Tests.Host`).
 - **Done when:** a test host runs a recurring, a delayed and a fire-and-forget job end to end on Oracle and `JOB_RUNS` shows them.
+
+#### As built (phase J3, 2026-12-10)
+
+Projects (both in `Company.sln`; CI runs `dotnet test Company.sln`, so no CI change; no solution filter needs them
+until J4 adds `Sales.Worker` to `Sales.slnf`):
+
+- `backend/BuildingBlocks/BB.Jobs` (namespace `BB.Jobs.*`), folders as in §5 except `Management/` (J5) and
+  `Requests/` (later):
+  - `Definitions/`: `IJob<TInput>`, `JobDefinition` (record: `Id`, `Name`/`NameAr`, `Description`/`DescriptionAr`,
+    `Kind` OnDemand/Recurring, `Cron`, `TimeZone`, `Retries` 3, `RetryDelaysSeconds`, `AllowConcurrent` false,
+    `Timeout` 30 min, `Queue` `default`/`critical`, `ManualRun`), `JobsBuilder.Add<TJob, TInput>(definition)` (the job
+    class is scoped), `JobDefinitionRegistry`. The registry checks every definition at startup and reports all errors
+    at once: id `<service>.<area>.<name>` (lower case, dashes, at most 100 characters, prefixed with the service), names,
+    retries 0–10, delays, timeout, queue, a 5- or 6-field cron for recurring and none for on-demand, a known time zone, no
+    duplicates, and no `Jobs:Definitions` override for an unknown id. `Jobs:Definitions:<id>:Cron|TimeZone` overrides the
+    code's schedule; `Jobs:TimeZone` (default `UTC`) is the default time zone.
+  - `Execution/`: `JobDispatcher.RunAsync(definitionId, inputJson, PerformContext?, CancellationToken)`, the one method
+    Hangfire stores (`DispatcherJob.Create`). It runs every job inside a `BackgroundRun` (own trace, scope label `job`,
+    `job_run_id` scope field) and deserialises and validates the input (`System.Text.Json` web defaults +
+    DataAnnotations; at most 4,000 characters). Non-concurrent definitions run through `IJobLock` (`EfJobLock`, wait
+    zero); a run that does not get the lock ends as **Skipped** (a Succeeded Hangfire state with the result
+    `JobDispatcher.SkippedResult`). It enforces the definition's timeout with a linked token (→ `JobTimeoutException`)
+    and logs a failure once with an error id (`BackgroundRun.Fail`, next step "retried automatically (retry n of m)" or
+    "no automatic retry is left"). The id and a safe message travel to the history on the exception (`Exception.Data`)
+    and, for a retry, through `JobFailureHandoff` (retry filter → history filter by job id; Hangfire's election
+    `CustomData` is null for a worker's state change, found on Oracle). A cancel (Hangfire's token) is not a failure.
+    `JobContext.ReportProgressAsync(step, done, total, flush)` is throttled to `Jobs:History:ProgressInterval` (2 s) and
+    flushed at the end. `JobContext.Detached(...)` lets a test or a use case run a job without Hangfire.
+    `DefinitionRetryFilter` replaces Hangfire's global `AutomaticRetry(10)`: per definition `Attempts = Retries`, its
+    delays, `Fail` when exceeded, never for `UnknownJobDefinitionException` / `JobInputException`; jobs that are not the
+    dispatcher's get no retry. `JobRunCreationFilter` gives every run an `OperationId` and a trigger.
+  - `Scheduling/`: `RecurringJobRegistrar` (hosted service; at start, retried every `RegistrationRetryDelay` until it
+    works): `AddOrUpdate` for every recurring definition not paused in `JOB_SCHEDULES`, removal of every other id in
+    the `recurring-jobs` set (paused, removed, or now on-demand), an Error log naming missing `JOB_LOCK` rows.
+    `IJobScheduler` (`Enqueue`, `Schedule`, `Retry` from Failed/Cancelled, `Cancel` from Scheduled/Queued/Running), all
+    by run id = Hangfire job id, with `JobRunRequest(Trigger, RequestedBy, OperationId)` as the seam J5 calls.
+  - `History/`: `JobRun`, `JobRunEvent`, `JobSchedule` + `ApplyJobHistory()` (EF configurations for `JOB_RUNS`,
+    `JOB_RUN_EVENTS`, `JOB_SCHEDULES`: §7 columns, enums as strings, UTC conversions, `INPUT_JSON` NCLOB, indexes
+    `IX_JOB_RUNS_DEFINITION`, `IX_JOB_RUNS_STATE`, `IX_JOB_RUN_EVENTS_RUN`). `JobStateMapper` (Scheduled → Scheduled,
+    Enqueued/Awaiting → Queued, Processing → Running, Succeeded → Succeeded or Skipped, Failed → Failed, Deleted →
+    Cancelled). `JobHistoryStateFilter` (last filter, `IApplyStateFilter`) upserts the run and adds one event per state;
+    it counts attempts in the job parameter `Jobs.Attempt`, writes "Retry attempt n of m: <safe message>" on retries, and
+    never throws (one retry, then an Error log with an error id). `JobHistoryPurgeJob` is the
+    `<service>.jobs.history-purge` definition, registered by `AddPlatformJobs` for every worker (daily
+    `Jobs:History:PurgeCron` 02:30, keeps `Jobs:History:Days` 90, batches of 1,000, progress "runs"). A run that is not
+    final is kept until its last update is also older than the cutoff.
+  - `Hosting/`: `AddPlatformJobs<TDbContext>(serviceName, configure)` on `IHostApplicationBuilder`; `JobsOptions`
+    (`Jobs:Storage|Server|History|TimeZone|Definitions`, checked at start by `JobsOptionsValidator`, which calls
+    `OracleStorageOptions.Validate()`); the storage (`OracleStorage` on `ConnectionStrings:<Service>Db` or
+    `Jobs:Storage:ConnectionStringName`, the schema = `Jobs:Storage:SchemaName` or the connection's user, prefix `HF_`,
+    the §4 values, `PrepareSchemaIfNecessary` off, `JobExpirationTimeout` 7 days, and `Min Pool Size` 1 / `Max Pool
+    Size` 20 / `Connection Lifetime` 120 s set explicitly); the Hangfire 1.8 serializer settings; Hangfire's logs through
+    `Microsoft.Extensions.Logging` (Hangfire.AspNetCore's provider); job activation from DI scopes; a server on
+    `critical` + `default` (`Jobs:Server`: 5 workers, polling 5 s, cancellation check 5 s, stop 15 s, shutdown 30 s; the
+    host's shutdown timeout is raised to cover it); `IServiceProvider.MigrateJobStorageAsync()` for `--migrate`
+    (`OracleSchemaManager.EnsureSchemaCreated`, idempotent, logs the version before and after); the readiness check
+    `jobs-storage` (tag `ready`; Unhealthy until the `HF_` schema is at `CurrentSchemaVersion`, "Run the worker with
+    --migrate"). `PlatformJobs`: `HistoryPurgeId`, `LockNames`, `DefaultConnectionStringName`.
+  - `Metrics/`: meter `Company.Jobs` — `company.jobs.runs` (counter; `service`, `definition`, `outcome` =
+    succeeded|skipped|failed|timeout|cancelled), `company.jobs.run.duration` (histogram, s), and the gauges
+    `company.jobs.queued`, `company.jobs.failed.current`, `company.jobs.servers` (sampled from the monitoring API every
+    `StatisticsInterval` 15 s; one warning per outage).
+  - `BB.Observability.LogFields.JobRunId` (`job_run_id`) added.
+- `backend/Tests/BB.Jobs.Tests`: 62 tests. Unit tests (no database): dispatcher (success with
+  progress and log scopes, unknown definition with an error id, invalid inputs, skipped when the lock is held
+  elsewhere or ran recently, the lock used only for non-concurrent definitions, timeout, safe failure messages,
+  cancellation not a failure, own trace), registrar (registers non-paused, pause/resume, removes stale and on-demand
+  ids, missing locks, cron override), definitions and registry rules, state mapping, retry policy, failure hand-off,
+  `JobContext` throttling, input JSON, and hosting (§4 storage values, connection/schema/pool, filters and the
+  Hangfire→ILogger bridge, services/readiness/shutdown time, options validation, metrics). 10 Oracle tests on a real
+  worker host (`Oracle/JobsOnOracleTests`, run when `COMPANY_ORACLE_TEST_CONNECTION` is set, each on its own
+  `J<5 chars>_` prefix for the Hangfire objects and the four JOB tables, dropped afterwards): **the "done when"
+  scenario** (a recurring job every 2 s through the real `JOB_LOCK`, a fire-and-forget job and a job delayed by 3 s,
+  with triggers, states, events, progress, trace, server, operation id and requester checked in `JOB_RUNS` /
+  `JOB_RUN_EVENTS`), automatic retry with an error id and no exception detail in the history, Failed after retries
+  then an operator retry, unknown definition and bad input failed at once without retries, Skipped through
+  `JOB_LOCK`, timeout, operator cancel of a running job, paused recurring definition not registered, history purge in
+  batches, `--migrate` + readiness (Unhealthy before, Healthy after, idempotent, nothing left after the drop).
+  Results: BB.Jobs.Tests 62/62 on Oracle, three runs in a row (about 45 s each); BB.Jobs.OracleStorage.Tests 75/75 (fork unchanged);
+  Solution.ArchitectureTests 94/94; `dotnet build backend/Company.sln -c Release` 0 warnings, 0 errors;
+  `dotnet list package --vulnerable --include-transitive` clean for all 82 projects.
+- `Solution.ArchitectureTests/HangfireRulesTests.cs`: only `BB.Jobs`, `BB.Jobs.OracleStorage`, `*.Worker`,
+  `BB.Jobs.Tests`, `BB.Jobs.OracleStorage.Tests` and `.Tests.Host` may reference a `Hangfire.*` package or the fork
+  (csproj text, found on disk); no product assembly outside them compiles against Hangfire; `*.Api`, `*.Application`
+  and `*.Domain` reference neither Hangfire nor `BB.Jobs` (csproj text and assembly references).
+
+Deviations from the plan, and why:
+
+- Metric names are `company.jobs.*` (Prometheus `company_jobs_runs_total`, ...) instead of `jobs_*` in §12, following
+  [METRICS.md](METRICS.md): every meter of the repo is `Company.*` with `company.` instruments.
+- `BB.Jobs` does not reference `BB.Web`, `Platform.Authorization.Client` or `Platform.Audit.Client` yet: they serve
+  only the management endpoints (J5), which add them.
+- `AddPlatformJobs` extends `IHostApplicationBuilder` (works for `WebApplicationBuilder` and test hosts).
+- There is no "migrate at start" option. Like the APIs, a worker migrates when run with `--migrate`, and in Development
+  its `Program.cs` calls `MigrateJobStorageAsync()` before `Run()` (J4).
+- `AllowConcurrent` defaults to **false** for every definition (safer with several pods); a definition that may overlap
+  says so. Every non-concurrent definition, and the purge job, needs a `JOB_LOCK` row.
+- History writes are not in Hangfire's transaction: the state filter writes through the service's DbContext (its own
+  connection) while Hangfire applies the state, retries once, and logs on failure. A history row can therefore show a
+  state Hangfire then rolls back (rare: Hangfire's own commit failing); the next state change corrects it.
+- The attempt number is counted by BB.Jobs (`Jobs.Attempt` job parameter, written in Hangfire's transaction when the
+  run starts), not taken from Hangfire's `RetryCount`, so an operator retry of a Failed run counts as the next attempt.
+- A delayed run or an automatic retry goes **Scheduled → Running** in `JOB_RUN_EVENTS`, without Queued: Hangfire
+  1.8's delayed scheduler puts a due job straight into its queue on this storage (no Enqueued state is applied, so no
+  filter sees it). `JOB_RUNS` therefore shows Scheduled until a worker takes the run; the UI (J7) can show "due" for a
+  Scheduled run whose `SCHEDULED_FOR_UTC` has passed. Operator retries (`IJobScheduler.Retry`) do go through Queued.
+- The table prefix `HF_` is fixed (`JobStorageSettings.HangfireTablePrefix`); the property that changes it is internal
+  and exists only for the tests' isolated prefixes.
+
+Notes for J4:
+
+- `SalesDbContext` must apply `modelBuilder.ApplyJobHistory()` and `new JobLockConfiguration(PlatformJobs.LockNames("sales",
+  definitions))` (the definitions are code constants, e.g. a `SalesJobs` class); the EF migration then creates the
+  three tables and seeds `JOB_LOCK`. Because `ApplyJobHistory` lives in `BB.Jobs`, `Sales.Infrastructure` references
+  `BB.Jobs` (allowed by the architecture test: only `*.Api`, `*.Application`, `*.Domain` may not), or the worker
+  owns a derived context — decide in J4; `Sales.Api` must not reference `BB.Jobs`.
+- `Program.cs`: `builder.AddPlatformJobs<SalesDbContext>("sales", jobs => jobs.Add<...>(...))`;
+  `if (args.Contains("--migrate")) { <EF migrate>; await app.Services.MigrateJobStorageAsync(); return; }`; in
+  Development call both before `Run()`. Map `MapPlatformReadiness()` so `jobs-storage` is checked.
+- Connection string: `ConnectionStrings:SalesDb` (from `PlatformJobs.DefaultConnectionStringName("sales")`). The
+  storage has its own pool (`Min` 1, `Max` 20) on top of EF's: size the database sessions for both per pod.
+- The registrar logs `Recurring job <id> registered: <cron> (<zone>)` per definition and an Error if a `JOB_LOCK` row
+  is missing; check both in the first local run.
+- The seams for J5: `IJobScheduler` (+ `JobRunRequest`), `JobDefinitionRegistry` (list/describe), `JobSchedule`
+  (`Change(paused, by, at)`, then a new sync: `RecurringJobRegistrar.SyncAsync`, internal today, gets a public
+  entry point in J5), and `JOB_RUNS` /
+  `JOB_RUN_EVENTS` for reads. `JOB_REQUESTS` is not built.
+- Tests that start and dispose several worker hosts in one process (e.g. `WebApplicationFactory` in
+  `Sales.Worker` tests) must reset Hangfire's static log provider after each host (`LogProvider.SetCurrentLogProvider(null)`,
+  as `BB.Jobs.Tests`' `HangfireLogs.Reset()` does); otherwise Hangfire logs through the disposed host's logger factory
+  and throws `ObjectDisposedException`.
+- Running the tests: set `COMPANY_ORACLE_TEST_CONNECTION` and run `dotnet test backend/Tests/BB.Jobs.Tests`; each Oracle
+  test works on its own `J<5 chars>_` prefix (Hangfire objects and the four JOB tables) and drops it.
 
 ### Phase J4: Sales.Worker and the pilot job
 
