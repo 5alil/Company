@@ -20,6 +20,9 @@ public sealed class JobsOptions
     /// <summary><c>Jobs:History</c>: JOB_RUNS / JOB_RUN_EVENTS and progress.</summary>
     public JobHistorySettings History { get; set; } = new();
 
+    /// <summary><c>Jobs:Diagnostics</c>: the <c>&lt;service&gt;.diagnostics.fail</c> job (never in Production).</summary>
+    public JobDiagnosticsSettings Diagnostics { get; set; } = new();
+
     /// <summary>
     /// <c>Jobs:Definitions:&lt;id&gt;:Cron</c> / <c>:TimeZone</c>: per-environment schedule of a recurring definition.
     /// An id the worker does not define stops it at start.
@@ -138,4 +141,18 @@ public sealed class JobHistorySettings
 
     /// <summary>Runs deleted per batch by the purge.</summary>
     public int PurgeBatchSize { get; set; } = 1000;
+}
+
+/// <summary>
+/// <c>Jobs:Diagnostics</c> (docs/BACKGROUND-JOBS-PLAN.md J8): the <c>&lt;service&gt;.diagnostics.fail</c> job, which fails on
+/// purpose so the failure path (error id, retries, operator retry) can be checked end to end. See
+/// <see cref="Diagnostics.JobDiagnostics.IsEnabled"/> for when it is registered.
+/// </summary>
+public sealed class JobDiagnosticsSettings
+{
+    /// <summary>
+    /// Null (the default): on in Development only. <c>true</c>: also in another non-Production environment (a test
+    /// stage); in Production it stops the start. <c>false</c>: off everywhere.
+    /// </summary>
+    public bool? Enabled { get; set; }
 }

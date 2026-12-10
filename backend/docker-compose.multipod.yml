@@ -5,7 +5,7 @@
 #   docker compose -f docker-compose.multipod.yml up -d --build
 #   open http://localhost:5180
 #
-# Several replicas of Inventory, Sales, the Sales job server, Notification and Web.Bff, built from their Dockerfiles,
+# Several replicas of Inventory, Sales, the Sales and Inventory job servers, Notification and Web.Bff, built from their Dockerfiles,
 # behind one nginx that plays the production ingress (multipod/nginx.conf): /hubs straight to Notification, everything
 # else to Web.Bff, the SPA from frontend/dist. Identity and Authorization run once. The containers run as **Production**
 # (the settings C5 requires outside Development: a Data Protection certificate, a Redis password; Identity also needs
@@ -132,6 +132,18 @@ services:
     environment:
       <<: *dotnet-env
       ConnectionStrings__SalesDb: User Id=SALES;Password=SalesDev123;Data Source=host.docker.internal:1521/FREEPDB1
+
+  # Background jobs (phase J8): two Inventory job servers on the INVENTORY schema's HF_ tables, like sales-worker.
+  inventory-worker:
+    <<: *dotnet-service
+    build:
+      context: .
+      dockerfile: Services/Inventory/deploy/Dockerfile.worker
+    deploy:
+      replicas: 2
+    environment:
+      <<: *dotnet-env
+      ConnectionStrings__InventoryDb: User Id=INVENTORY;Password=InventoryDev123;Data Source=host.docker.internal:1521/FREEPDB1
 
   notification-api:
     <<: *dotnet-service

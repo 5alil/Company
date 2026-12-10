@@ -154,7 +154,10 @@
   },
   "inputFields": {
     "olderThanDays": "الأقدم من (أيام)",
-    "batchSize": "حجم الدفعة"
+    "batchSize": "حجم الدفعة",
+    "failTimes": "عدد المحاولات الفاشلة",
+    "message": "رسالة الفشل",
+    "durationSeconds": "المدة (ثوانٍ)"
   },
   "runs": {
     "filters": {

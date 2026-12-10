@@ -10,10 +10,11 @@ using Web.Bff.Tests.Support;
 namespace Web.Bff.Tests;
 
 /// <summary>
-/// docs/BACKGROUND-JOBS-PLAN.md §9 (phase J6): Web.Bff's own <c>ReverseProxy</c> routes for the Sales job worker, from
+/// docs/BACKGROUND-JOBS-PLAN.md §9 (phases J6, J8): Web.Bff's own <c>ReverseProxy</c> routes for the job workers, from
 /// its appsettings(.Development).json, forward <c>/api/jobs/sales/...</c> to the <c>sales-worker</c> cluster as
-/// <c>/jobs/sales/...</c> with the user's token and <c>X-Forwarded-Prefix: /api</c>, so the worker's links come back
-/// under <c>/api</c>. Only the cluster address is replaced by a <see cref="FakeWorker"/>.
+/// <c>/jobs/sales/...</c> (and <c>/api/jobs/inventory/...</c> to <c>inventory-worker</c>) with the user's token and
+/// <c>X-Forwarded-Prefix: /api</c>, so the worker's links come back under <c>/api</c>. Only the cluster addresses are
+/// replaced by a <see cref="FakeWorker"/>.
 /// </summary>
 public sealed class JobsRoutesTests : IAsyncLifetime
 {
@@ -130,6 +131,67 @@ public sealed class JobsRoutesTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Api_jobs_inventory_reaches_the_inventory_worker_as_jobs_inventory()
+    {
+        using var response = await Send(HttpMethod.Get, "/api/jobs/inventory/runs?page=2", Token);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("inventory-worker", response.Headers.GetValues("X-Upstream-Service").Single());
+        var seen = Assert.Single(_worker.Seen);
+        Assert.Equal("/jobs/inventory/runs", seen.Path);
+        Assert.Equal("/api", seen.ForwardedPrefix);
+        Assert.Equal("/api", seen.PathBase);
+        Assert.Equal(Token, seen.Authorization);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("?page=2", body.GetProperty("query").GetString());
+    }
+
+    [Fact]
+    public async Task Inventory_run_now_comes_back_under_api_jobs_inventory()
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/jobs/inventory/definitions/inventory.messaging.purge/runs")
+        {
+            Content = JsonContent.Create(new { input = new { olderThanDays = 7 } }),
+        };
+        request.Headers.Add("Authorization", Token);
+        request.Headers.Add("Idempotency-Key", "key-2");
+
+        using var response = await _gateway.GetTestClient().SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal("/api/jobs/inventory/runs/61", response.Headers.Location?.OriginalString);
+        Assert.Equal("key-2", Assert.Single(_worker.Seen).IdempotencyKey);
+    }
+
+    [Theory]
+    [InlineData("/api/jobs/inventory/openapi/v1.json", "/openapi/v1.json")]
+    [InlineData("/api/jobs/inventory/swagger/index.html", "/swagger/index.html")]
+    public async Task The_inventory_openapi_and_swagger_are_public(string path, string workerPath)
+    {
+        using var response = await Send(HttpMethod.Get, path, authorization: null);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("inventory-worker", response.Headers.GetValues("X-Upstream-Service").Single());
+        var seen = Assert.Single(_worker.Seen);
+        Assert.Equal(workerPath, seen.Path);
+        Assert.Equal("/api", seen.PathBase);
+    }
+
+    [Fact]
+    public async Task The_overview_shows_Sales_and_Inventory_to_a_user_who_may_see_both()
+    {
+        using var response = await Send(HttpMethod.Get, "/api/jobs/overview", Token, "Sales.Jobs.View,Inventory.Jobs.Manage");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var items = (await response.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray().ToList();
+        Assert.Equal(["sales", "inventory"], items.Select(i => i.GetProperty("service").GetString()));
+        Assert.Equal(["ok", "ok"], items.Select(i => i.GetProperty("status").GetString()));
+        Assert.Equal("المخزون", items[1].GetProperty("nameAr").GetString());
+        Assert.Equal("inventory", items[1].GetProperty("summary").GetProperty("service").GetString());
+        Assert.Equal(["/jobs/inventory/summary", "/jobs/sales/summary"], _worker.Seen.Select(s => s.Path).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
     public async Task A_stopped_worker_is_a_502_problem_with_an_error_id_from_the_gateway()
     {
         await using var gateway = await StartAsync(FakeWorker.ClosedAddress());
@@ -145,29 +207,63 @@ public sealed class JobsRoutesTests : IAsyncLifetime
         Assert.Equal("sales-worker", CapturingSink.Scalar(error, "Cluster"));
     }
 
-    [Fact]
-    public void The_sales_worker_cluster_is_the_container_in_production_and_port_5088_in_development()
+    [Theory]
+    [InlineData("sales", "http://localhost:5088/")]
+    [InlineData("inventory", "http://localhost:5072/")]
+    public void A_worker_cluster_is_the_container_in_production_and_its_local_port_in_development(string service, string development)
     {
-        static JsonElement Read(string file) =>
-            JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, file))).RootElement;
-        static string Address(JsonElement settings) => settings.GetProperty("ReverseProxy").GetProperty("Clusters")
-            .GetProperty("sales-worker").GetProperty("Destinations").GetProperty("primary").GetProperty("Address").GetString()!;
+        var cluster = $"{service}-worker";
 
-        var production = Read("appsettings.json");
-        Assert.Equal("http://sales-worker:8080/", Address(production));
-        Assert.Equal("http://localhost:5088/", Address(Read("appsettings.Development.json")));
-
-        var worker = Assert.Single(production.GetProperty("Jobs").GetProperty("Workers").EnumerateArray());
-        Assert.Equal("sales", worker.GetProperty("Service").GetString());
-        Assert.Equal("sales-worker", worker.GetProperty("Cluster").GetString());
-        Assert.Equal("Sales.Jobs.View", worker.GetProperty("ViewPermission").GetString());
-        Assert.Equal("Sales.Jobs.Manage", worker.GetProperty("ManagePermission").GetString());
+        Assert.Equal($"http://{cluster}:8080/", ClusterAddress(Settings("appsettings.json"), cluster));
+        Assert.Equal(development, ClusterAddress(Settings("appsettings.Development.json"), cluster));
     }
+
+    [Fact]
+    public void The_overview_lists_Sales_then_Inventory_with_their_permissions_and_names()
+    {
+        var workers = Settings("appsettings.json").GetProperty("Jobs").GetProperty("Workers").EnumerateArray().ToList();
+
+        Assert.Equal(
+            [
+                ("sales", "sales-worker", "Sales.Jobs.View", "Sales.Jobs.Manage", "Sales", "المبيعات"),
+                ("inventory", "inventory-worker", "Inventory.Jobs.View", "Inventory.Jobs.Manage", "Inventory", "المخزون"),
+            ],
+            workers.Select(w => (
+                w.GetProperty("Service").GetString(), w.GetProperty("Cluster").GetString(), w.GetProperty("ViewPermission").GetString(),
+                w.GetProperty("ManagePermission").GetString(), w.GetProperty("Name").GetString(), w.GetProperty("NameAr").GetString())));
+    }
+
+    [Theory]
+    [InlineData("jobs-inventory", "/api/jobs/inventory/{**catch-all}", "default", "/api")]
+    [InlineData("jobs-inventory-openapi", "/api/jobs/inventory/openapi/{**catch-all}", "anonymous", "/api/jobs/inventory")]
+    [InlineData("jobs-inventory-swagger", "/api/jobs/inventory/swagger/{**catch-all}", "anonymous", "/api/jobs/inventory")]
+    public void The_inventory_routes_are_the_sales_routes_for_the_inventory_worker(string route, string path, string policy, string removedPrefix)
+    {
+        var routes = Settings("appsettings.json").GetProperty("ReverseProxy").GetProperty("Routes");
+        var inventory = routes.GetProperty(route);
+        var sales = routes.GetProperty(route.Replace("inventory", "sales", StringComparison.Ordinal));
+
+        Assert.Equal("inventory-worker", inventory.GetProperty("ClusterId").GetString());
+        Assert.Equal(path, inventory.GetProperty("Match").GetProperty("Path").GetString());
+        Assert.Equal(policy, inventory.GetProperty("AuthorizationPolicy").GetString());
+        Assert.Equal(removedPrefix, inventory.GetProperty("Transforms")[0].GetProperty("PathRemovePrefix").GetString());
+        // Every transform as Sales' (token, X-Forwarded-*, prefix /api, gateway headers), with the worker's name.
+        Assert.Equal(
+            sales.GetProperty("Transforms").GetRawText().Replace("sales", "inventory", StringComparison.Ordinal),
+            inventory.GetProperty("Transforms").GetRawText());
+    }
+
+    private static JsonElement Settings(string file) =>
+        JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, file))).RootElement;
+
+    private static string ClusterAddress(JsonElement settings, string cluster) => settings.GetProperty("ReverseProxy").GetProperty("Clusters")
+        .GetProperty(cluster).GetProperty("Destinations").GetProperty("primary").GetProperty("Address").GetString()!;
 
     private Task<WebApplication> StartAsync(string workerAddress) =>
         JobsGateway.StartAsync(_sink, new Dictionary<string, string?>
         {
             ["ReverseProxy:Clusters:sales-worker:Destinations:primary:Address"] = workerAddress,
+            ["ReverseProxy:Clusters:inventory-worker:Destinations:primary:Address"] = workerAddress,
         }, useBffSettings: true);
 
     private Task<HttpResponseMessage> Send(HttpMethod method, string path, string? authorization, string? permissions = null)

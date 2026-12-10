@@ -150,7 +150,10 @@
   },
   "inputFields": {
     "olderThanDays": "Older than (days)",
-    "batchSize": "Batch size"
+    "batchSize": "Batch size",
+    "failTimes": "Failing attempts",
+    "message": "Failure message",
+    "durationSeconds": "Duration (seconds)"
   },
   "runs": {
     "filters": {

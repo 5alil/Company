@@ -3,6 +3,7 @@ using BB.Application.Jobs;
 using BB.Infrastructure.Health;
 using BB.Infrastructure.Jobs;
 using BB.Jobs.Definitions;
+using BB.Jobs.Diagnostics;
 using BB.Jobs.Execution;
 using BB.Jobs.History;
 using BB.Jobs.Management;
@@ -30,7 +31,8 @@ public static class PlatformJobsExtensions
     /// <item>Hangfire on the service's schema (<c>HF_</c> objects, <c>Jobs:Storage</c>, §4 values, own pool), the
     /// Hangfire 1.8 serializer settings, Hangfire's logs through <c>Microsoft.Extensions.Logging</c>;</item>
     /// <item>a Hangfire server on the <c>critical</c> and <c>default</c> queues (<c>Jobs:Server</c>);</item>
-    /// <item>the definitions (<paramref name="configure"/>, plus <c>&lt;service&gt;.jobs.history-purge</c>), the
+    /// <item>the definitions (<paramref name="configure"/>, plus <c>&lt;service&gt;.jobs.history-purge</c>, and
+    /// <c>&lt;service&gt;.diagnostics.fail</c> in Development, <see cref="JobDiagnostics"/>), the
     /// dispatcher, the per-definition retries, the overlap lock (<see cref="IJobLock"/> on
     /// <typeparamref name="TDbContext"/> unless one is registered), the run history (JOB_RUNS, JOB_RUN_EVENTS,
     /// JOB_SCHEDULES in <typeparamref name="TDbContext"/>), the recurring-job registration and
@@ -59,6 +61,12 @@ public static class PlatformJobsExtensions
         // Definitions: checked now, so a broken one stops the worker before it starts.
         var jobs = new JobsBuilder(services, serviceName);
         jobs.Add<JobHistoryPurgeJob, JobHistoryPurgeInput>(PlatformJobs.HistoryPurge(serviceName, configured.History));
+        // The job that fails on purpose: Development (and test stages that ask for it) only, never Production (J8).
+        if (JobDiagnostics.IsEnabled(builder.Environment, configured.Diagnostics))
+        {
+            jobs.Add<DiagnosticFailJob, DiagnosticFailInput>(PlatformJobs.DiagnosticFail(serviceName));
+        }
+
         configure?.Invoke(jobs);
         services.AddSingleton(new JobDefinitionRegistry(serviceName, jobs.Registrations, configured));
 

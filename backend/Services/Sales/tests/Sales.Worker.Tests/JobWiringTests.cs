@@ -34,8 +34,9 @@ public sealed class JobWiringTests
         var registry = host.Services.GetRequiredService<JobDefinitionRegistry>();
 
         Assert.Equal("sales", registry.ServiceName);
-        Assert.Equal(["sales.jobs.history-purge", "sales.messaging.purge"], registry.Definitions.Select(d => d.Id).Order().ToArray());
-        Assert.Equal(registry.Definitions.Select(d => d.Id).Order(), registry.Recurring.Select(d => d.Id).Order());
+        // Development: the diagnostic job too (DiagnosticJobTests); the two purges are the recurring ones.
+        Assert.Equal(["sales.diagnostics.fail", "sales.jobs.history-purge", "sales.messaging.purge"], registry.Definitions.Select(d => d.Id).Order().ToArray());
+        Assert.Equal(["sales.jobs.history-purge", "sales.messaging.purge"], registry.Recurring.Select(d => d.Id).Order().ToArray());
 
         Assert.True(registry.TryGet(SalesJobs.PurgeMessagesId, out var purge));
         Assert.Equal(JobKind.Recurring, purge.Kind);

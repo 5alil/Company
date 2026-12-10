@@ -7,6 +7,7 @@ One chart for every backend service and the SPA. Each one's settings are in its 
 | sales-api | `Services/Sales/deploy/helm/values.yaml` | yes |
 | sales-worker | `Services/Sales/deploy/helm/values.worker.yaml` | yes (SALES EF, then HF_); install after sales-api |
 | inventory-api | `Services/Inventory/deploy/helm/values.yaml` | yes |
+| inventory-worker | `Services/Inventory/deploy/helm/values.worker.yaml` | yes (INVENTORY EF, then HF_); install after inventory-api |
 | identity-api | `Platform/Identity/deploy/helm/values.yaml` | yes |
 | authz-api | `Platform/Authorization/deploy/helm/values.yaml` | yes |
 | audit-api | `Platform/Audit/deploy/helm/values.yaml` | yes |

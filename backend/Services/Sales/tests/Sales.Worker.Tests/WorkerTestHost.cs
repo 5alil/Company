@@ -32,17 +32,21 @@ public sealed class WorkerTestHost : IAsyncDisposable
     public IServiceProvider Services => App.Services;
 
     /// <param name="settings">Configuration on top of the test values.</param>
+    /// <param name="environment">
+    /// The host environment; Development (the default) also validates the container on build. Production checks what a
+    /// real deployment gets (e.g. no diagnostic job).
+    /// </param>
     /// <param name="testServer">
     /// Serve on a test server, with every hosted service removed (no Hangfire server, outbox publisher, Kafka consumer):
     /// for requests that need neither Oracle nor Kafka (the OpenAPI document, 401s).
     /// </param>
-    public static WorkerTestHost Build(Dictionary<string, string?>? settings = null, bool testServer = false)
+    public static WorkerTestHost Build(Dictionary<string, string?>? settings = null, bool testServer = false, string environment = "Development")
     {
         // An empty content root: the worker's own appsettings files stay out of the test.
         var contentRoot = Directory.CreateTempSubdirectory("sales-worker-tests-").FullName;
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
-            EnvironmentName = "Development",
+            EnvironmentName = environment,
             ApplicationName = typeof(SalesWorkerHost).Assembly.GetName().Name,
             ContentRootPath = contentRoot,
         });

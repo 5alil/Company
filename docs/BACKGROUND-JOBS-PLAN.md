@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **In progress** (2026-12-10). J0 done; **J1 done**: the published `DevDad.Hangfire.Oracle` 1.0.4 fails on Oracle (ORA-01745 in the delayed/recurring schedulers), so its v1.0.4 source is vendored as `BB.Jobs.OracleStorage` (fallback (b)); Hangfire 1.8.25 pinned. **J2 done**: the fork reviewed against Hangfire.SqlServer 1.8, 26 bugs fixed, the missing Hangfire 1.8 storage features implemented, 75 Oracle tests (every storage method + four end-to-end scenarios) passing three runs in a row. **J3 done**: `BB.Jobs` core (hosting, storage options, `--migrate`, readiness, definitions, the dispatcher, per-definition retries, overlap lock, timeout, recurring registration, progress, run history in `JOB_RUNS` / `JOB_RUN_EVENTS` / `JOB_SCHEDULES`, history purge, logs, metrics) and `BB.Jobs.Tests` (62 tests, 10 of them end to end on Oracle). **J4 done**: `Sales.Worker` (port 5088, Dockerfile, Helm values, compose with 2 replicas) running `sales.messaging.purge` (daily 02:00 UTC, batched delete of old outbox/inbox rows) and `sales.jobs.history-purge`; job tables in SALES; `Sales.Jobs.View` / `Sales.Jobs.Manage`; fork bug 27 fixed; **J5 done**: `MapJobManagementEndpoints` (every §8 route under `/jobs/{service}`, View/Manage permissions, required `Idempotency-Key` on every POST, input validation from the input type, an audit entry per operator action, OpenAPI with strict number typing) wired into `Sales.Worker` with Swagger, 13 new BB.Jobs tests (9 on Oracle), and every route verified live with a real admin token; **J6 done**: `Web.Bff` routes `jobs-sales*` to the `sales-worker` cluster (prefix `/api` forwarded, so `statusUrl` / `Location` come back under `/api`), "Sales jobs" in the gateway Swagger UI, and `GET /api/jobs/overview` (permission-filtered, concurrent, 3 s per worker, `ok` / `unavailable` / `forbidden`), 24 new `Web.Bff.Tests`, verified live through the new BFF with a signed-in admin and with the worker stopped; **J7 done**: the React **Jobs** module (Administration → Background jobs: overview cards, definitions with run now / run at / pause / resume and a form from the input fields, runs with filters and paging, run details with timeline, attempts, error id, retry / cancel; buttons only from the DTOs' `actions`, `Idempotency-Key` per action, 5 s polling while visible, en/ar RTL), orval `jobs` client, `*` segments in permission rules, 241 frontend tests, verified in the browser through the BFF (run → succeeded, pause/resume, cancel → retry, worker stopped, View only with a rejected POST; no forced-failure run, see J7 As built); J8 not started |
+| Status | **Done** (2026-12-10). J0 done; **J1 done**: the published `DevDad.Hangfire.Oracle` 1.0.4 fails on Oracle (ORA-01745 in the delayed/recurring schedulers), so its v1.0.4 source is vendored as `BB.Jobs.OracleStorage` (fallback (b)); Hangfire 1.8.25 pinned. **J2 done**: the fork reviewed against Hangfire.SqlServer 1.8, 26 bugs fixed, the missing Hangfire 1.8 storage features implemented, 75 Oracle tests (every storage method + four end-to-end scenarios) passing three runs in a row. **J3 done**: `BB.Jobs` core (hosting, storage options, `--migrate`, readiness, definitions, the dispatcher, per-definition retries, overlap lock, timeout, recurring registration, progress, run history in `JOB_RUNS` / `JOB_RUN_EVENTS` / `JOB_SCHEDULES`, history purge, logs, metrics) and `BB.Jobs.Tests` (62 tests, 10 of them end to end on Oracle). **J4 done**: `Sales.Worker` (port 5088, Dockerfile, Helm values, compose with 2 replicas) running `sales.messaging.purge` (daily 02:00 UTC, batched delete of old outbox/inbox rows) and `sales.jobs.history-purge`; job tables in SALES; `Sales.Jobs.View` / `Sales.Jobs.Manage`; fork bug 27 fixed; **J5 done**: `MapJobManagementEndpoints` (every §8 route under `/jobs/{service}`, View/Manage permissions, required `Idempotency-Key` on every POST, input validation from the input type, an audit entry per operator action, OpenAPI with strict number typing) wired into `Sales.Worker` with Swagger, 13 new BB.Jobs tests (9 on Oracle), and every route verified live with a real admin token; **J6 done**: `Web.Bff` routes `jobs-sales*` to the `sales-worker` cluster (prefix `/api` forwarded, so `statusUrl` / `Location` come back under `/api`), "Sales jobs" in the gateway Swagger UI, and `GET /api/jobs/overview` (permission-filtered, concurrent, 3 s per worker, `ok` / `unavailable` / `forbidden`), 24 new `Web.Bff.Tests`, verified live through the new BFF with a signed-in admin and with the worker stopped; **J7 done**: the React **Jobs** module (Administration → Background jobs: overview cards, definitions with run now / run at / pause / resume and a form from the input fields, runs with filters and paging, run details with timeline, attempts, error id, retry / cancel; buttons only from the DTOs' `actions`, `Idempotency-Key` per action, 5 s polling while visible, en/ar RTL), orval `jobs` client, `*` segments in permission rules, 241 frontend tests, verified in the browser through the BFF (run → succeeded, pause/resume, cancel → retry, worker stopped, View only with a rejected POST; no forced-failure run, see J7 As built); **J8 done**: `Inventory.Worker` (port 5072, `inventory.messaging.purge` daily 02:15 UTC and `inventory.jobs.history-purge`, `Inventory.Jobs.View` / `Manage`, Dockerfile, Helm, compose ×2, Web.Bff routes and overview entry), a Development-only diagnostic job `<service>.diagnostics.fail` (never in Production), jobs alerts and dashboard row; the many-pod checks passed (overview with Sales and Inventory, forced failure → error id → Retry → Succeeded in the browser, pod killed mid-run → resumed on the other pod as attempt 2 with the business effect once, rolling restart with queued and scheduled runs → nothing lost or duplicated, Oracle stopped and started → readiness 503 then back, nothing lost, one worker stopped → shown unavailable, compose ×2 per worker → each recurring occurrence once) |
 | Date | 2026-12-10 |
 | Branch | `feature/background-jobs` (from `main` @ `11043fd`) |
 | Scope | Business background jobs with **Hangfire on Oracle**: one **`<Service>.Worker`** deployable per business service, Hangfire tables inside the service's own schema with the `HF_` prefix, a shared **`BB.Jobs`** building block, a job management API in every worker, routing and a cross-service overview in **`Web.Bff`**, and a **Jobs** screen in React (no Hangfire Dashboard) |
@@ -1332,6 +1332,143 @@ Notes for J8:
 - Docs: README, HOW-TO-RUN, architecture diagram, METRICS.md.
 - **Done when:** the overview shows Sales and Inventory, the checks above pass, and the results are recorded here.
 
+#### As built (phase J8, 2026-12-10)
+
+What was built:
+
+- **Inventory permissions.** `InventoryPermissions` moved to `Inventory.Application/Permissions` (the worker needs the
+  codes, and must not reference the API) with `Inventory.Jobs.View` / `Inventory.Jobs.Manage`. Inventory.Api declares
+  all four in `InventoryPermissionManifest` (EN/AR names and descriptions) and stays the only publisher (D13).
+  `InventoryRealtimeTopics` moved to `Inventory.Infrastructure/Realtime` (git mv) for the same reason.
+- **Inventory.Infrastructure**, split as in J4: `AddInventoryInfrastructure` = `AddInventoryPersistence` (DbContext,
+  outbox, idempotency, `IJobLock`, `AddMessagePurge<InventoryDbContext>()`) + the API-only part. `InventoryDbContext`
+  maps the job history (`ApplyJobHistory`) and seeds `JOB_LOCK` from `InventoryJobs.LockNames`. Migration
+  `20261210162325_AddJobHistory` (`JOB_RUNS`, `JOB_RUN_EVENTS`, `JOB_SCHEDULES`, two `JOB_LOCK` rows).
+- **Jobs.** `InventoryJobs` (in `Inventory.Infrastructure/Jobs`, like `SalesJobs`): `inventory.messaging.purge`,
+  recurring daily **02:15 UTC** (a quarter of an hour after Sales' purge, so the two never load Oracle in the same
+  minute), retries 3, timeout 1 h; `inventory.jobs.history-purge` (02:30 UTC) comes from BB.Jobs. The use case
+  `PurgeMessagesCommand` (+ handler, validator) is a copy of Sales' in `Inventory.Application/Features/Maintenance` on
+  the same generic purge port (`IMessagePurge`); Inventory has no inbox yet, so its inbox step deletes 0 rows.
+- **Inventory.Worker** (`http://localhost:5072`, free before; Inventory.Api is 5071): the same host as Sales.Worker
+  (`AddInventoryWorker` / `UseInventoryWorker`, `--migrate`, `/health`, `/health/ready`, `/metrics`, management API
+  `MapJobManagementEndpoints("inventory", Inventory.Jobs.View, Inventory.Jobs.Manage)`, Swagger "Inventory jobs", no
+  Kafka consumers, no manifest). `Dockerfile.worker`, Helm `values.worker.yaml` (2 fixed replicas, grace 45 s, own
+  Secret and Kafka user, migrations hook, forwarded headers from the pod network), KafkaUser `inventory-worker` (writes
+  `inventory.warehouses.v1`, audit and realtime through the outbox, reads the permission snapshot, group prefix
+  `inventory-worker-`), `inventory-worker` ×2 in `docker-compose.multipod.yml`, CI image matrix entry, `Company.sln`
+  and `Inventory.slnf`, chart README row.
+- **Web.Bff.** Cluster `inventory-worker` (`http://inventory-worker:8080/`; Development `http://localhost:5072/`), routes
+  `jobs-inventory`, `jobs-inventory-openapi`, `jobs-inventory-swagger` (the Sales routes with the names changed), the
+  `Jobs:Workers` entry (`inventory`, Inventory / المخزون, after Sales) and "Inventory jobs" in the gateway Swagger UI.
+- **Diagnostic job** (BB.Jobs, every worker): `<service>.diagnostics.fail` ("Diagnostics: fail on purpose" / "تشخيص:
+  فشل متعمد", on demand, 2 automatic retries 5 s apart, concurrent, timeout 15 min). Input `FailTimes` (0–20, default 3),
+  `Message` (≤ 200), `DurationSeconds` (0–600, progress every second). Attempts `1..FailTimes` throw a
+  `JobFailedException` (a safe message, so it is shown), later ones succeed. Registered by `AddPlatformJobs` only when
+  `JobDiagnostics.IsEnabled`: on in Development (unless `Jobs:Diagnostics:Enabled=false`), off in other environments
+  unless `Jobs:Diagnostics:Enabled=true`, and **never in Production**: there `Enabled=true` stops the worker at start
+  with an error, so it cannot be switched on by mistake.
+- **Frontend.** No module change (as J7 planned): `inventory/permissions.ts` gained the jobs codes, `jobs.json` (en/ar)
+  the labels `failTimes`, `message`, `durationSeconds`.
+- **Metrics (§12).** `observability/metrics/alerts.yaml` and the PrometheusRule gained the group `company-jobs`:
+  `JobRunsFailed` (Hangfire's Failed jobs > 0 for 15 min), `JobServerMissing` (no live job server, or every worker pod
+  down, for 5 min, critical), `JobNotSucceeding` (a definition had attempts in 2 days but none succeeded, i.e. twice the
+  daily interval). Tests in `alerts.test.yaml` (promtool: all pass). The dashboard got a **Background jobs** row
+  (attempts by outcome, p95 duration, queued / failed / servers). `prometheus.local.yml` scrapes both workers.
+  `MetricsDeployRulesTests` now accepts the exporter's `_total` and histogram suffixes. METRICS.md documents it.
+- **Docs.** README (services table, full diagram text), HOW-TO-RUN (ports, run commands, diagnostic job, images,
+  migrations, many pods), backend README, `docs/architecture-full.svg` (each business service box now shows its worker,
+  `/api/jobs/{service}` on the gateway line), METRICS.md.
+
+Tests (totals after J8): Inventory.Worker.Tests 21 (new: wiring, crons, `JOB_LOCK` seed, hosted services, endpoint
+permissions, input, management API surface, diagnostics per environment), Inventory.Application.Tests 18 (purge
+handler added), Inventory.ArchitectureTests 14 (`JobBoundaryTests`: manifest with 4 permissions, job tables in the
+model without Hangfire), Sales.Worker.Tests 21 and BB.Jobs.Tests 96 (diagnostic job: fails `FailTimes` attempts then
+succeeds, registered in Development, never in Production, Production with `Enabled=true` fails at start, other
+environments only when asked), Web.Bff.Tests 85 (clusters per environment, overview order, inventory routes, run now
+`Location` under `/api/jobs/inventory`, public OpenAPI/Swagger, overview with both services), Solution.ArchitectureTests
+94 (the metrics rule now knows `_total` and histogram suffixes).
+
+Verification (Windows, local Oracle 23ai / Kafka / Redis, Release builds; screenshots in the session notes folder
+`J8-screenshots/`, 01–07). The UI checks ran on **two local processes per worker** (Sales.Worker on 5088/5089,
+Inventory.Worker on 5072/5073, Development, one Oracle schema each), behind a Web.Bff of this branch (5016, both
+destinations per cluster) and Vite (5174), with the admin signed in. The temporary role **"J8 jobs check (manage)"**
+(Sales + Inventory Jobs View/Manage) was created and given to admin in the Roles / User roles screens, and revoked and
+deleted at the end (`/jobs` → 403 again). The **packaged** check ran in `docker-compose.multipod.yml`.
+
+- **First start:** `HF_` in INVENTORY migrated 0 → 3, `AddJobHistory` applied; registrar: `inventory.messaging.purge
+  registered: 15 2 * * * (UTC)` and `inventory.jobs.history-purge ... 30 2 * * *`; no `JOB_LOCK` error; `/health/ready`
+  Healthy on every process. `Inventory.Jobs.*` appeared in the permission catalog (published by Inventory.Api).
+- **Overview shows Sales and Inventory** (01): both cards `ok`, Inventory with 2 servers.
+- **Forced failure in the browser** (02–04): `inventory.diagnostics.fail`, `FailTimes` 3, run #1. Attempts 1 and 2
+  failed and were retried automatically (error ids `MK3B-RYB8`, `CV87-MC4C`); attempt 3 ended **Failed** with error id
+  `T6GG-7GEP` and trace id `b4e0d4a6…3434`, both copyable; the worker log has "failed; no automatic retry is left".
+  **Retry** → Queued ("Retried by …") → attempt 4 **Succeeded**, on the other process, same run id and operation id.
+- **Purge business effect:** run inventory #2 (batch 1, 7 days) deleted exactly the 3,000 seeded old outbox rows and kept
+  the 200 recent ones and the real rows.
+- **Kill a pod during a long run** (05, 06): 30,000 old rows seeded; run inventory #21 (`batchSize` 1) running on the
+  5072 process, which was killed (`Stop-Process`, no shutdown) after 1,896 rows. After Hangfire's invisibility timeout
+  the 5073 process picked it up as **attempt 2** (16:42:40 UTC, 5 min after the start) and finished it: **Succeeded**,
+  30,000 old rows deleted in total (once: rows already deleted stay deleted, the rest are deleted by attempt 2), the 200
+  recent and the real rows kept. Run details show "Attempt 2 of 4", the new server, and the timeline Queued → Running
+  (attempt 1) → Running (attempt 2) → Succeeded.
+- **Rolling restart with queued and scheduled jobs** (Sales): 3 runs scheduled 5 min ahead and 12 started now (45 s
+  each, 10 running, 2 queued). Ctrl+C to the first process (graceful): Hangfire gave its 5 running jobs the 15 s
+  `StopTimeout`, then cancelled and **re-queued** them ("will be re-queued"); a new process on the same port took them at
+  once as attempt 2. Then the second process was stopped the same way (its 5 jobs had just finished) and replaced. All 15
+  ended **Succeeded**, each with exactly one Succeeded event; 15 Hangfire jobs for 15 runs; the 3 scheduled runs ran at
+  their time on the new processes.
+- **Oracle stopped and started:** 12 runs (Sales and Inventory: 4 running 90 s jobs and 2 scheduled 4 min ahead each).
+  `docker stop company-oracle` for about a minute: `/health/ready` 503 on all four processes, `/health` 200, no restart.
+  Running jobs went on ("Could not save the progress of the job run; the run goes on"), Hangfire's schedulers logged
+  the outage. 10 s after `docker start` every process was Ready again; the schedulers "recovered from the Failed
+  state". All 12 runs **Succeeded once** (the running ones on attempt 1, their end written when Oracle was back; the
+  scheduled ones on time).
+- **One worker stopped** (07): both Sales processes stopped → the overview shows Sales **Unavailable** and Inventory
+  `ok` with its numbers; `/api/jobs/sales/...` 502, `/api/jobs/inventory/...` fine. Sales restarted afterwards.
+- **Compose, packaged** (images from both `Dockerfile.worker`, Production, `deploy.replicas: 2`, only `certs-init` and
+  the two workers with `--no-deps`, every recurring cron overridden to every minute): all 4 containers Ready
+  (`/health/ready` 200), `company_jobs_servers` 2 per service. 7 occurrences × 2 definitions = **14 runs per service, one
+  each**, no duplicates. `docker kill` of the Sales container that had run the first 8 runs: the other container ran
+  every later occurrence (6 runs). No warning or error but ASP.NET Data Protection's two start-up warnings (as in J4).
+  Afterwards each worker was started once without the override, so the stored schedules are the daily ones again.
+- `dotnet build backend/Company.sln -c Release`: 0 warnings, 0 errors. `dotnet test Company.sln -c Release` with the
+  Oracle test connection: 1,017 passed in 36 projects, 1 skipped (the existing two-user Oracle test), 2 failed in
+  projects J8 did not touch: `BB.Observability.Tests.ElasticsearchUnavailableTests` (the known J5 timing flake) and
+  `BB.Caching.Tests.RedisDownTests.Memory_still_caches_hits`; both projects then passed alone twice (79/79, 42/42).
+  `dotnet list package --vulnerable --include-transitive`: no vulnerable package in any of the 86 projects. Frontend
+  `npm run typecheck`, `npm run lint`, `npm test` (31 files, 241 tests) and `npm run build` pass. promtool: the alert
+  rules check and every rule test pass.
+
+Deviations:
+
+- **The UI checks ran on two local processes per worker, not in compose.** The compose containers validate tokens
+  against `identity-api` inside Docker, while the signed-in admin's token comes from the local Identity; the multipod
+  stack has its own Identity and nginx, which would mean a second admin sign-in. The local pair gives the same
+  behaviour (one Oracle schema, two Hangfire servers); compose was used for the packaged Production images and their
+  recurring jobs.
+- The pod kill was a hard kill of a process (and, in compose, `docker kill`), and the rolling restart a Ctrl+C (the
+  SIGTERM equivalent) to one process at a time, not a Kubernetes rollout.
+- The diagnostic job lives in BB.Jobs and is added to every worker as `<service>.diagnostics.fail`, not only to Sales.
+- `InventoryPermissions` moved from Inventory.Api to Inventory.Application, and `InventoryRealtimeTopics` to
+  Infrastructure, so the worker can use them without referencing the API (the J4 pattern).
+- Inventory's purge use case is a copy of Sales' (shared port `IMessagePurge` in BB.Messaging); a shared use case
+  would put a MediatR handler into a building block.
+- `JobNotSucceeding` uses a fixed 2-day window (twice the daily interval of every recurring job today) rather than each
+  definition's own interval (see §15).
+- The error ids were checked in the UI and the worker log only; the Elasticsearch lookup was not done in this session.
+
+Seen during the checks (also in §15):
+
+- After an operator Retry of a run that used all its retries, run details show "Attempt 4 of 3".
+- An attempt lost with its pod shows no outcome ("—") in the Attempts table; "abandoned" would be clearer.
+- The UI language went back to Arabic on full page loads in this browser profile (not investigated; may be the
+  profile's language setting).
+- The jobs meter's own `service` attribute (`sales`) meets the scrape's `service` label (`sales-worker`); Prometheus keeps
+  the scrape's and renames the meter's to `exported_service`. The rules and the dashboard group by the scrape's label.
+- Flaky under the full parallel run, green alone: `Audit.IntegrationTests.RetentionJobTests...in_batches_and_keeps_the_rest`
+  (also failed once alone, then passed twice), `BB.Caching.Tests.RedisDownTests.Memory_still_caches_hits` and
+  `BB.Observability.Tests.ElasticsearchUnavailableTests` (the known J5 timing flake).
+
 ---
 
 ## 15. Still open
@@ -1349,6 +1486,13 @@ Notes for J8:
 | Payments.Worker | When Payments has its first job |
 | Pause/resume across pods | Pause/resume saves the flag and then syncs Hangfire on the pod that took the request. Two operators pausing and resuming at the same moment on two pods can leave Hangfire out of step with the flag until the next sync, at the next pod start. The pause flag in `JOB_SCHEDULES` is always right, but meanwhile a paused job could still fire on schedule (the dispatcher does not check the flag). A distributed lock around the sync, or a paused check in the dispatcher, would close it |
 | All input errors in one reply | `JobInputSchema.Read` reports in stages: shape (unknown/null/missing fields), then the first JSON type error, then DataAnnotations ranges. The J7 form checks the same rules first; a per-field type check before deserializing would list everything at once |
+| Run details after an operator retry | Retrying a run that used all its automatic retries shows "Attempt 4 of 3" (seen in J8). Show the operator attempts apart (e.g. "Attempt 4 (retry by operator)") or the max as attempts so far |
+| Lost attempts in run details | An attempt whose pod died has no outcome ("—") in the Attempts table. Record "Abandoned" when a later attempt of the same run starts on another server |
+| `JobNotSucceeding` per interval | The alert uses a fixed 2-day window (twice the daily interval of today's jobs). A `company_jobs_last_success_timestamp_seconds{definition}` gauge and each definition's interval would make it exact for any cron, and also catch a job that never runs |
+| Jobs meter `service` attribute | `Company.Jobs` instruments carry `service` (`sales`), which Prometheus renames to `exported_service` because the scrape sets `service` (`sales-worker`). Dropping the attribute (the scrape label is enough) would avoid the rename |
+| Many-pod check in Kubernetes | J8 used two local processes per worker and compose with 2 replicas. Repeat the pod kill and a real `helm upgrade` rollout in the first cluster (grace 45 s, `StopTimeout` 15 s, `ShutdownTimeout` 30 s) |
+| UI language on full page loads | In J8 the app came back in Arabic on every full page load in the browser pane's profile. Not investigated; check that the chosen language is kept (i18n detector / storage) |
+| Flaky tests | `Audit.IntegrationTests.RetentionJobTests` (failed once alone in J8, then passed), `BB.Caching.Tests.RedisDownTests.Memory_still_caches_hits` (full run only, J8) and `BB.Observability.Tests.ElasticsearchUnavailableTests` (parallel timing, J5) |
 
 ---
 

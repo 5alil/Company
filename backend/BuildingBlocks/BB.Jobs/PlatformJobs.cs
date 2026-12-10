@@ -10,6 +10,12 @@ public static class PlatformJobs
     public static string HistoryPurgeId(string serviceName) => $"{serviceName}.jobs.history-purge";
 
     /// <summary>
+    /// <c>&lt;service&gt;.diagnostics.fail</c>: the job that fails on purpose (Development and test stages only, never in
+    /// Production; <see cref="Diagnostics.JobDiagnostics"/>).
+    /// </summary>
+    public static string DiagnosticFailId(string serviceName) => $"{serviceName}.diagnostics.fail";
+
+    /// <summary>
     /// The JOB_LOCK rows a worker needs (<c>new JobLockConfiguration(PlatformJobs.LockNames("sales", SalesJobs.All))</c>
     /// in the service's DbContext): every definition that does not allow concurrent runs, and the history purge.
     /// </summary>
@@ -31,5 +37,22 @@ public static class PlatformJobs
         Cron = settings.PurgeCron,
         Retries = 2,
         Timeout = TimeSpan.FromHours(1),
+    };
+
+    internal static JobDefinition DiagnosticFail(string serviceName) => new()
+    {
+        Id = DiagnosticFailId(serviceName),
+        Name = "Diagnostics: fail on purpose",
+        NameAr = "تشخيص: فشل متعمد",
+        Description = "Test job (not in production): works for the given seconds, then fails on the first attempts as asked and succeeds after them. Checks error ids, retries and the retry button.",
+        DescriptionAr = "مهمة اختبار (ليست في بيئة الإنتاج): تعمل للمدة المحددة بالثواني، ثم تفشل في المحاولات الأولى المطلوبة وتنجح بعدها. لفحص معرّفات الأخطاء وإعادة المحاولة وزر إعادة المحاولة.",
+        Kind = JobKind.OnDemand,
+        // Two automatic retries 5 s apart: FailTimes 3 (the default) ends Failed after three attempts, and an operator
+        // retry (attempt 4) succeeds.
+        Retries = 2,
+        RetryDelaysSeconds = [5],
+        // Several runs may overlap (no JOB_LOCK row needed: the service's migrations know nothing of this job).
+        AllowConcurrent = true,
+        Timeout = TimeSpan.FromMinutes(15),
     };
 }
