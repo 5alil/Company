@@ -5,8 +5,10 @@
 # The rule that matters most: only authz-api may WRITE authz.effective-permissions.v1. Every pod builds its permission
 # cache from that topic, so a writer there can grant itself any permission.
 #
-# Every user also reads its own permission-cache group "<user>-permission-cache" (assigned partitions, never committed)
-# and the cluster metadata it needs (Describe on the topics it uses).
+# Consumer groups (round-3 D-01): every user may use any group named "<user>-..." (patternType: prefix), so a new
+# "{ClientId}-<purpose>" group in code (e.g. "-permission-cache", "-realtime-topics") cannot break a release. A service's
+# inbox group (Kafka:ConsumerGroupId, e.g. "sales-service") is granted by name. KafkaDeployRulesTests checks both.
+# Every user also has Describe on the topics it uses (cluster metadata).
 ---
 # Inventory
 apiVersion: kafka.strimzi.io/v1beta2
@@ -53,9 +55,9 @@ spec:
         operations: [Read, Describe]
       - resource:
           type: group
-          name: inventory-api-permission-cache
-          patternType: literal
-        operations: [Read]
+          name: inventory-api-
+          patternType: prefix
+        operations: [Read, Describe]
 ---
 # Sales
 apiVersion: kafka.strimzi.io/v1beta2
@@ -109,12 +111,12 @@ spec:
           type: group
           name: sales-service
           patternType: literal
-        operations: [Read]
+        operations: [Read, Describe]
       - resource:
           type: group
-          name: sales-api-permission-cache
-          patternType: literal
-        operations: [Read]
+          name: sales-api-
+          patternType: prefix
+        operations: [Read, Describe]
 ---
 # Identity
 apiVersion: kafka.strimzi.io/v1beta2
@@ -156,9 +158,9 @@ spec:
         operations: [Read, Describe]
       - resource:
           type: group
-          name: identity-api-permission-cache
-          patternType: literal
-        operations: [Read]
+          name: identity-api-
+          patternType: prefix
+        operations: [Read, Describe]
 ---
 # Authorization: the ONLY writer of authz.effective-permissions.v1
 apiVersion: kafka.strimzi.io/v1beta2
@@ -217,12 +219,12 @@ spec:
           type: group
           name: authz-service
           patternType: literal
-        operations: [Read]
+        operations: [Read, Describe]
       - resource:
           type: group
-          name: authz-api-permission-cache
-          patternType: literal
-        operations: [Read]
+          name: authz-api-
+          patternType: prefix
+        operations: [Read, Describe]
 ---
 # Audit
 apiVersion: kafka.strimzi.io/v1beta2
@@ -281,12 +283,12 @@ spec:
           type: group
           name: audit-service
           patternType: literal
-        operations: [Read]
+        operations: [Read, Describe]
       - resource:
           type: group
-          name: audit-api-permission-cache
-          patternType: literal
-        operations: [Read]
+          name: audit-api-
+          patternType: prefix
+        operations: [Read, Describe]
 ---
 # Notification
 apiVersion: kafka.strimzi.io/v1beta2
@@ -320,12 +322,12 @@ spec:
           type: group
           name: notification-realtime
           patternType: literal
-        operations: [Read]
+        operations: [Read, Describe]
       - resource:
           type: group
-          name: notification-api-permission-cache
-          patternType: literal
-        operations: [Read]
+          name: notification-api-
+          patternType: prefix
+        operations: [Read, Describe]
 ---
 # Web.Bff
 apiVersion: kafka.strimzi.io/v1beta2
@@ -347,6 +349,6 @@ spec:
         operations: [Read, Describe]
       - resource:
           type: group
-          name: web-bff-permission-cache
-          patternType: literal
-        operations: [Read]
+          name: web-bff-
+          patternType: prefix
+        operations: [Read, Describe]
