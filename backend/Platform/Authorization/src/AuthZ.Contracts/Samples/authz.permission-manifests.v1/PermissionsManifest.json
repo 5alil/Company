@@ -1,0 +1,14 @@
+{
+  "service": "Sales",
+  "version": "9c1f0d2b",
+  "permissions": [
+    {
+      "code": "Sales.Customers.View",
+      "displayNameEn": "View customers",
+      "displayNameAr": "عرض العملاء",
+      "descriptionEn": "See the customer list.",
+      "descriptionAr": "عرض قائمة العملاء."
+    }
+  ],
+  "publishedAtUtc": "2026-12-10T08:00:00Z"
+}
