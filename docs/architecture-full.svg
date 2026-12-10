@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1700" height="1404" viewBox="0 0 1700 1404" font-family="Segoe UI, system-ui, -apple-system, Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1700" height="1496" viewBox="0 0 1700 1496" font-family="Segoe UI, system-ui, -apple-system, Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
   <title id="title">Company: full platform architecture</title>
-  <desc id="desc">Browser and operator tools on top; the edge (ingress and the Web.Bff gateway) below them; the business services (Sales, Inventory) and platform services (Identity, Authorization, Audit, Notification) in the middle; Kafka with every topic, its producers and consumers below the services; Oracle, Redis (Valkey) and Elasticsearch with Kibana at the bottom.</desc>
+  <desc id="desc">Browser and operator tools on top; the edge (ingress and the Web.Bff gateway) below them; the business services (Sales, Inventory) and platform services (Identity, Authorization, Audit, Notification) in the middle; Kafka with every topic, its producers and consumers below the services; Oracle, Redis (Valkey) and Elasticsearch with Kibana at the bottom; Prometheus and Grafana scraping every service's /metrics below them.</desc>
   <defs>
     <marker id="a-http" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
@@ -12,9 +12,9 @@
       <path d="M0,0 L10,5 L0,10 z" fill="#ea580c"/>
     </marker>
   </defs>
-  <rect x="0.5" y="0.5" width="1699" height="1403" rx="16" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="0.5" y="0.5" width="1699" height="1495" rx="16" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
   <text x="40" y="46" font-size="22" font-weight="700" fill="#0f172a">Company · full platform architecture</text>
-  <text x="40" y="70" font-size="13" fill="#475569">Synchronous HTTP through one gateway · asynchronous integration through Kafka · shared state in Redis · technical logs in Elasticsearch · one Oracle schema per service</text>
+  <text x="40" y="70" font-size="13" fill="#475569">Synchronous HTTP through one gateway · asynchronous integration through Kafka · shared state in Redis · logs in Elasticsearch · metrics in Prometheus · one Oracle schema per service</text>
   <line x1="40" y1="102" x2="76" y2="102" stroke="#475569" stroke-width="2" marker-end="url(#a-http)"/>
   <text x="84" y="106" font-size="11.5" fill="#334155">HTTP</text>
   <line x1="140" y1="102" x2="176" y2="102" stroke="#0891b2" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#a-ws)"/>
@@ -31,20 +31,26 @@
   <rect x="1110" y="92" width="71" height="20" rx="10" fill="#fef9c3" stroke="#eab308" stroke-width="1"/>
   <text x="1145.5" y="106" font-size="10.5" font-weight="600" text-anchor="middle" font-family="Consolas, Menlo, monospace" fill="#713f12">logs → ES</text>
   <line x1="40" y1="124" x2="1660" y2="124" stroke="#e2e8f0"/>
-  <rect x="40" y="146" width="380" height="162" rx="12" fill="#f8fafc" stroke="#64748b" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <rect x="40" y="146" width="380" height="192" rx="12" fill="#f8fafc" stroke="#64748b" stroke-width="1.5" stroke-dasharray="5 4"/>
   <text x="58" y="172" font-size="15" font-weight="700" fill="#1e293b">Operators &amp; support</text>
-  <text x="58" y="200" font-size="12" font-weight="700" fill="#1e293b">Kibana</text>
-  <text x="150" y="200" font-size="11.5" font-weight="700" font-family="Consolas, Menlo, monospace" fill="#475569">:5601</text>
-  <text x="222" y="200" font-size="11.5" fill="#475569">logs, error id, request story</text>
-  <text x="58" y="226" font-size="12" font-weight="700" fill="#1e293b">Kafka UI</text>
-  <text x="150" y="226" font-size="11.5" font-weight="700" font-family="Consolas, Menlo, monospace" fill="#475569">:8080</text>
-  <text x="222" y="226" font-size="11.5" fill="#475569">topics, messages, consumer lag</text>
-  <text x="58" y="252" font-size="12" font-weight="700" fill="#1e293b">RedisInsight</text>
-  <text x="150" y="252" font-size="11.5" font-weight="700" font-family="Consolas, Menlo, monospace" fill="#475569">:5540</text>
-  <text x="222" y="252" font-size="11.5" fill="#475569">keys, backplane channels</text>
-  <text x="58" y="278" font-size="12" font-weight="700" fill="#1e293b">Swagger</text>
-  <text x="150" y="278" font-size="11.5" font-weight="700" font-family="Consolas, Menlo, monospace" fill="#475569">/swagger</text>
-  <text x="222" y="278" font-size="11.5" fill="#475569">one page for every service</text>
+  <text x="58" y="196" font-size="12" font-weight="700" fill="#1e293b">Kibana</text>
+  <text x="150" y="196" font-size="11.5" font-weight="700" font-family="Consolas, Menlo, monospace" fill="#475569">:5601</text>
+  <text x="222" y="196" font-size="11.5" fill="#475569">logs, error id, request story</text>
+  <text x="58" y="218" font-size="12" font-weight="700" fill="#1e293b">Kafka UI</text>
+  <text x="150" y="218" font-size="11.5" font-weight="700" font-family="Consolas, Menlo, monospace" fill="#475569">:8080</text>
+  <text x="222" y="218" font-size="11.5" fill="#475569">topics, messages, consumer lag</text>
+  <text x="58" y="240" font-size="12" font-weight="700" fill="#1e293b">RedisInsight</text>
+  <text x="150" y="240" font-size="11.5" font-weight="700" font-family="Consolas, Menlo, monospace" fill="#475569">:5540</text>
+  <text x="222" y="240" font-size="11.5" fill="#475569">keys, backplane channels</text>
+  <text x="58" y="262" font-size="12" font-weight="700" fill="#1e293b">Swagger</text>
+  <text x="150" y="262" font-size="11.5" font-weight="700" font-family="Consolas, Menlo, monospace" fill="#475569">/swagger</text>
+  <text x="222" y="262" font-size="11.5" fill="#475569">one page for every service</text>
+  <text x="58" y="284" font-size="12" font-weight="700" fill="#1e293b">Grafana</text>
+  <text x="150" y="284" font-size="11.5" font-weight="700" font-family="Consolas, Menlo, monospace" fill="#475569">:3000</text>
+  <text x="222" y="284" font-size="11.5" fill="#475569">dashboard "Company services"</text>
+  <text x="58" y="306" font-size="12" font-weight="700" fill="#1e293b">Prometheus</text>
+  <text x="150" y="306" font-size="11.5" font-weight="700" font-family="Consolas, Menlo, monospace" fill="#475569">:9090</text>
+  <text x="222" y="306" font-size="11.5" fill="#475569">targets, alert rules</text>
   <rect x="520" y="146" width="640" height="162" rx="12" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.5"/>
   <text x="538" y="174" font-size="16" font-weight="700" fill="#14532d">Browser · React 19 SPA</text>
   <text x="1142" y="174" font-size="13" font-weight="700" text-anchor="end" font-family="Consolas, Menlo, monospace" fill="#14532d">:5173 (Vite)</text>
@@ -100,7 +106,7 @@
   <text x="252.5" y="649" font-size="9.5" font-weight="700" text-anchor="middle" fill="#2563eb">BUSINESS</text>
   <text x="54" y="676" font-size="15" font-weight="700" fill="#1e3a8a">Sales.Api</text>
   <text x="54" y="696" font-size="12.5" font-weight="700" font-family="Consolas, Menlo, monospace" fill="#1e40af">:5087</text>
-  <text x="54" y="722" font-size="11.2" fill="#1e40af">• Customers: CRUD, search, paging</text>
+  <text x="54" y="722" font-size="11.2" fill="#1e40af">• Customers: CRUD, keyset paging, cache</text>
   <text x="54" y="741" font-size="11.2" fill="#1e40af">• Own copy of Inventory's warehouses</text>
   <text x="54" y="760" font-size="11.2" fill="#1e40af">• Default-warehouse drop-down</text>
   <text x="54" y="779" font-size="11.2" fill="#1e40af">• Never calls Inventory</text>
@@ -248,7 +254,7 @@
   <rect x="308" y="1254" width="65" height="20" rx="10" fill="#e0e7ff" stroke="#6366f1" stroke-width="1"/>
   <text x="340.5" y="1268" font-size="10.5" font-weight="600" text-anchor="middle" font-family="Consolas, Menlo, monospace" fill="#312e81">AUDITLOG</text>
   <text x="56" y="1298" font-size="11.2" fill="#3730a3">• One schema per service: no service reads another's tables</text>
-  <text x="56" y="1316" font-size="11.2" fill="#3730a3">• Outbox and inbox tables sit in the service's own schema</text>
+  <text x="56" y="1316" font-size="11.2" fill="#3730a3">• Outbox, inbox, Idempotency-Key and job-lock tables per schema</text>
   <text x="56" y="1334" font-size="11.2" fill="#3730a3">• EF Core migrations per service, applied on start in dev</text>
   <rect x="588.0" y="1214" width="524.0" height="136" rx="12" fill="#fef2f2" stroke="#dc2626" stroke-width="2"/>
   <text x="604.0" y="1240" font-size="15" font-weight="700" fill="#7f1d1d">Valkey (Redis protocol)</text>
@@ -269,6 +275,11 @@
   <text x="1152.0" y="1300" font-size="11.2" fill="#854d0e">• Error id (7K3Q-9XMA) and one trace id across HTTP and Kafka</text>
   <text x="1152.0" y="1318" font-size="11.2" fill="#854d0e">• Browser errors as web-frontend, sent through Web.Bff</text>
   <text x="1152.0" y="1336" font-size="11.2" fill="#854d0e">• Saved searches: Errors, Error by id, Request story, …</text>
-  <text x="40" y="1370" font-size="11" fill="#64748b">Shared building blocks in every service: BB.Domain · BB.Application · BB.Web · BB.Messaging (outbox / inbox) · BB.Security (JWT) · BB.Observability · BB.Redis · BB.Caching · Platform.Authorization / Audit / Notification clients</text>
-  <text x="40" y="1389" font-size="11" fill="#64748b">Also in the repo, not built yet: Payments.Api (scaffold); Files, MasterData, Scheduler, Workflow (folders reserved)</text>
+  <rect x="40" y="1366" width="1620" height="72" rx="12" fill="#f0fdfa" stroke="#0d9488" stroke-width="2"/>
+  <text x="56" y="1392" font-size="15" font-weight="700" fill="#134e4a">Prometheus + Grafana · metrics</text>
+  <text x="1644" y="1392" font-size="12.5" font-weight="700" text-anchor="end" font-family="Consolas, Menlo, monospace" fill="#115e59">:9090  :3000</text>
+  <text x="56" y="1416" font-size="11.2" fill="#115e59">• Every service and Web.Bff serve /metrics (OpenTelemetry), only to direct requests: never through the ingress or Web.Bff · k8s: one ServiceMonitor per service</text>
+  <text x="56" y="1432" font-size="11.2" fill="#115e59">• Requests per route, runtime, Oracle pool vs max, outbox backlog and age, Kafka consumer lag, permission cache age, cache hit ratio · alerts: backlog or lag growing 5 min</text>
+  <text x="40" y="1462" font-size="11" fill="#64748b">Shared building blocks in every service: BB.Domain · BB.Application · BB.Web · BB.Messaging (outbox / inbox) · BB.Security (JWT) · BB.Observability · BB.Redis · BB.Caching · Platform.Authorization / Audit / Notification clients</text>
+  <text x="40" y="1481" font-size="11" fill="#64748b">Also in the repo, not built yet: Payments.Api (scaffold); Files, MasterData, Scheduler, Workflow (folders reserved)</text>
 </svg>
