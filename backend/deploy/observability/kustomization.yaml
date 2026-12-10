@@ -1,0 +1,20 @@
+# Metrics for Kubernetes (round-3 A-08, docs/METRICS.md): the alert rules and the Grafana dashboard, for a cluster with
+# the Prometheus Operator and Grafana's dashboard sidecar (kube-prometheus-stack). The services' ServiceMonitors come
+# with their Helm releases (deploy/helm/platform-service, metrics.serviceMonitor).
+#
+#   kubectl apply -k backend/deploy/observability -n monitoring
+#
+# Add the labels your Prometheus's ruleSelector expects with `commonLabels` / `labels` here if it is not "all".
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - prometheus-rule.yaml
+configMapGenerator:
+  - name: company-services-dashboard
+    files:
+      - dashboards/company-services.json
+    options:
+      # Picked up by the Grafana sidecar of kube-prometheus-stack.
+      labels:
+        grafana_dashboard: "1"
+      disableNameSuffixHash: true

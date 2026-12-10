@@ -17,6 +17,12 @@
     <PackageReference Include="Serilog.Sinks.Console" />
   </ItemGroup>
 
+  <!-- Metrics (round-3 A-08): OpenTelemetry, read by Prometheus at /metrics. -->
+  <ItemGroup>
+    <PackageReference Include="OpenTelemetry.Exporter.Prometheus.AspNetCore" />
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
+  </ItemGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="BB.Observability.Tests" />
     <InternalsVisibleTo Include="Web.Bff.Tests" />

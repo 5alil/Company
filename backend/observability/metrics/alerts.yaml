@@ -1,0 +1,71 @@
+# Prometheus alert rules for the platform (round-3 A-08, docs/METRICS.md). The source: the local Prometheus
+# (docker-compose.metrics.yml) loads this file, and deploy/observability/prometheus-rule.yaml carries the same groups
+# for the Prometheus Operator (Solution.ArchitectureTests keeps the two equal).
+# Every series has a `service` label (the ServiceMonitor sets it in Kubernetes, the scrape config locally). Gauges are
+# reported by every pod of a service, so rules read them with max by (...).
+groups:
+  - name: company-messaging
+    rules:
+      - alert: OutboxBacklogGrowing
+        expr: |
+          max by (service, outbox) (company_outbox_pending) > 0
+          and
+          max by (service, outbox) (company_outbox_pending)
+            > max by (service, outbox) (company_outbox_pending offset 5m)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }}: outbox backlog growing for 5 minutes ({{ $value }} rows)"
+          description: "Rows in {{ $labels.outbox }} are added faster than they are sent to Kafka. Check Kafka, the outbox publisher's logs (labels.job: outbox-publisher) and the OUTBOX_LOCK holder."
+      - alert: OutboxStuck
+        expr: max by (service, outbox) (company_outbox_oldest_pending_age_seconds) > 300
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.service }}: an outbox row has waited more than 5 minutes"
+          description: "The oldest unsent row in {{ $labels.outbox }} is {{ $value | humanizeDuration }} old: nothing is being sent to Kafka."
+      - alert: KafkaConsumerLagGrowing
+        expr: |
+          sum by (service, consumer_group, topic) (max by (service, consumer_group, topic, partition) (company_kafka_consumer_lag)) > 0
+          and
+          sum by (service, consumer_group, topic) (max by (service, consumer_group, topic, partition) (company_kafka_consumer_lag))
+            > sum by (service, consumer_group, topic) (max by (service, consumer_group, topic, partition) (company_kafka_consumer_lag offset 5m))
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }}: consumer group {{ $labels.consumer_group }} falls behind on {{ $labels.topic }}"
+          description: "The lag has grown for 5 minutes ({{ $value }} messages). Check the consumer's logs for retries and dead-lettered messages."
+  - name: company-services
+    rules:
+      - alert: PermissionCacheStale
+        expr: max by (service) (company_permission_cache_age_seconds) > 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }}: permission snapshots not confirmed for {{ $value | humanizeDuration }}"
+          description: "The snapshot consumer has not caught up with authz.effective-permissions.v1; pods leave the load balancer once it passes Authorization:PermissionCache:StaleAfter."
+      - alert: HighServerErrorRate
+        expr: |
+          sum by (service) (rate(http_server_request_duration_seconds_count{http_response_status_code=~"5.."}[5m]))
+            / sum by (service) (rate(http_server_request_duration_seconds_count[5m])) > 0.05
+          and sum by (service) (rate(http_server_request_duration_seconds_count[5m])) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }}: more than 5% of requests fail with 5xx"
+          description: "Look up the errors in Kibana (log.level: error, service.name) by their error id."
+      - alert: OracleConnectionPoolNearlyFull
+        expr: |
+          max by (service, pod) (odp_number_of_active_connections)
+            / max by (service, pod) (company_db_pool_max_size) > 0.9
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} ({{ $labels.pod }}): Oracle pool more than 90% in use"
+          description: "Requests will start waiting for a connection (Database:ConnectionTimeout). Look for slow queries or raise Database:MaxPoolSize."

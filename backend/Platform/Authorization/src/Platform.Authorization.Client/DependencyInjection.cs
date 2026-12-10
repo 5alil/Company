@@ -42,6 +42,7 @@ public static class DependencyInjection
         services.AddSingleton<IPermissionChecker, PermissionChecker>();
         services.AddSingleton<IAuthorizationHandler, PermissionAuthorizationHandler>();
         services.AddHostedService<SnapshotConsumer>();
+        services.AddHostedService<PermissionCacheMetrics>();
         if (registry.Permissions.Count > 0)
         {
             services.AddHostedService<ManifestPublisher>();
