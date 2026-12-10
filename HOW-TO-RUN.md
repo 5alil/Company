@@ -30,6 +30,7 @@ on top of that.
 | `Audit.Api` | Audit trail | 5097 | Oracle `AUDITLOG`, Kafka, Redis |
 | `Notification.Api` | Realtime hub (SignalR) `/hubs/notification` | 5065 | Kafka, Redis |
 | `Sales.Api` | Customers (+ copy of warehouses) | 5087 | Oracle `SALES`, Kafka, Redis |
+| `Sales.Worker` | Sales background jobs (Hangfire): message purge, job history purge | 5088 | Oracle `SALES` (+ `HF_*` tables), Kafka, Redis |
 | `Inventory.Api` | Warehouses | 5071 | Oracle `INVENTORY`, Kafka, Redis |
 | Oracle Free 23 | One schema (user) per service | 1521 | — |
 | Kafka (KRaft) + Kafka UI | Events between services | 9092 / UI 8080 | — |
@@ -50,7 +51,7 @@ Every service except Identity also checks the access token against Identity (`Au
   Elasticsearch/Kibana).
 - **.NET SDK 10.0.404** or a later 10.0.x (`backend/global.json`).
 - **Node.js 22 LTS** or newer, with npm.
-- Free ports: 1521, 5016, 5061, 5063, 5065, 5071, 5087, 5097, 5173, 5540, 6379, 8080, 9092 (and 5601, 9200 for logs;
+- Free ports: 1521, 5016, 5061, 5063, 5065, 5071, 5087, 5088, 5097, 5173, 5540, 6379, 8080, 9092 (and 5601, 9200 for logs;
   3000, 9090 for metrics).
 
 ### 2.2 One-time setup
@@ -109,6 +110,7 @@ cd ../frontend && npm install
    dotnet run --project Platform/Authorization/src/AuthZ.Api                              # :5063
    dotnet run --project Services/Inventory/src/Inventory.Api --launch-profile http        # :5071
    dotnet run --project Services/Sales/src/Sales.Api --launch-profile http                # :5087
+   dotnet run --project Services/Sales/src/Sales.Worker --launch-profile http             # :5088  Sales jobs
    dotnet run --project Platform/Audit/src/Audit.Api                                      # :5097
    dotnet run --project Platform/Notification/src/Notification.Api --launch-profile http  # :5065  realtime
    dotnet run --project BFF/Web.Bff --launch-profile http                                 # :5016  gateway
@@ -116,7 +118,14 @@ cd ../frontend && npm install
 
    You only need the services you work on, plus Identity, Authorization and Web.Bff to sign in. Without Notification
    the app works, but screens do not refresh by themselves. Without Audit, changes are queued in each service's outbox
-   until it runs.
+   until it runs. Without `Sales.Worker` nothing breaks; Sales' recurring jobs (old outbox/inbox rows, job history) just
+   wait for it. In Development it applies the SALES migrations and its Hangfire tables (`HF_*`) on start; `/health`,
+   `/health/ready` and `/metrics` work as on the APIs. To try a recurring job now instead of at 02:00 UTC, override its
+   cron on the command line (a dotted id cannot be an environment variable):
+
+   ```bash
+   dotnet run --project Services/Sales/src/Sales.Worker --launch-profile http -- "--Jobs:Definitions:sales.messaging.purge:Cron=* * * * *"
+   ```
 
 3. **Frontend:**
 
@@ -209,6 +218,7 @@ configuration and secrets, and real TLS.
 ```bash
 # backend images, from backend/ (each Dockerfile builds one service)
 docker build -f Services/Sales/deploy/Dockerfile          -t <registry>/sales-api:<version> .
+docker build -f Services/Sales/deploy/Dockerfile.worker   -t <registry>/sales-worker:<version> .
 docker build -f Services/Inventory/deploy/Dockerfile      -t <registry>/inventory-api:<version> .
 docker build -f Platform/Identity/deploy/Dockerfile       -t <registry>/identity-api:<version> .
 docker build -f Platform/Authorization/deploy/Dockerfile  -t <registry>/authz-api:<version> .
@@ -237,7 +247,13 @@ dotnet ef migrations bundle --project Services/Sales/src/Sales.Infrastructure \
 ./efbundle-sales --connection "<SALES connection string>"
 ```
 
-Do the same for Inventory, Identity, Authorization and Audit. Notification has no database. Alternatively, produce an
+Do the same for Inventory, Identity, Authorization and Audit. Notification has no database.
+
+**Sales.Worker** (background jobs) shares the SALES migrations with Sales.Api and adds the Hangfire tables (`HF_*`).
+Its image's `--migrate` applies both, in that order, and its chart release (`values.worker.yaml`) runs it as the same
+kind of hook. Deploy `sales-api` first and `sales-worker` after it, never both releases at once. Without the chart, run
+`dotnet Sales.Worker.dll --migrate` with the SALES connection string after the EF bundle; the `HF_*` tables are not in
+the bundle. Alternatively, produce an
 idempotent SQL script with `dotnet ef migrations script --idempotent` and let a DBA apply it.
 
 ### 3.4 Kafka topics
@@ -318,6 +334,7 @@ PodDisruptionBudget on:
 | Web.Bff, Notification | Their state is in Redis, and this is tested (phase C6) |
 | Identity | Key ring and refresh locks in Redis; the seeder runs once per release in the migration Job |
 | Inventory, Sales, AuthZ, Audit | One pod at a time publishes the outbox (`OUTBOX_LOCK`); the audit retention job and AuthZ's snapshot reconciler run on one pod (`JOB_LOCK`) |
+| Sales.Worker | Hangfire hands each job to one server; every recurring occurrence runs once (checked with 2 replicas in phase J4), and a job that must not overlap also takes its `JOB_LOCK` row |
 
 ### 3.8 Smoke test after each deploy
 

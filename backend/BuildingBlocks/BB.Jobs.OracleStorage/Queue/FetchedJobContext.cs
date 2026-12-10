@@ -43,6 +43,12 @@ internal sealed class FetchedJobContext : IFetchedJob
 
     internal OracleStorage Storage => _storage;
 
+    /// <summary>
+    /// True when <see cref="RemoveFromQueue"/> found the queue row gone or taken by another fetch (logged as a warning).
+    /// Never set by Hangfire's second call after a transactional acknowledge.
+    /// </summary>
+    internal bool LostOnRemove { get; private set; }
+
     public FetchedJobContext(
         OracleStorage storage,
         long queueId,
@@ -68,6 +74,13 @@ internal sealed class FetchedJobContext : IFetchedJob
         {
             ThrowIfDisposed();
 
+            // Hangfire 1.8's worker always calls this after the state change, also when that change's transaction
+            // already removed the row (transactional acknowledge): nothing is left to do, and the fetch was not lost.
+            if (_removedFromQueue)
+            {
+                return;
+            }
+
             using var connection = _storage.CreateAndOpenConnection();
             var queueTableName = _storage.GetTableName("JOB_QUEUE");
 
@@ -84,6 +97,7 @@ internal sealed class FetchedJobContext : IFetchedJob
             _removedFromQueue = true;
             if (affected != 1)
             {
+                LostOnRemove = true;
                 _logger.WarnFormat("Job {0} was no longer owned by this fetch when it was removed from the queue.", JobId);
             }
         }

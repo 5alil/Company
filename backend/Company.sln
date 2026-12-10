@@ -186,6 +186,7 @@ EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "deploy", "deploy", "{FF85BD9A-A90C-468F-B3AB-58A92092F227}"
 	ProjectSection(SolutionItems) = preProject
 		Services\Sales\deploy\Dockerfile = Services\Sales\deploy\Dockerfile
+		Services\Sales\deploy\Dockerfile.worker = Services\Sales\deploy\Dockerfile.worker
 	EndProjectSection
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "helm", "helm", "{E5C02203-8506-4FD9-9F29-F74AF69BC389}"
@@ -344,6 +345,10 @@ EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BB.Jobs", "BuildingBlocks\BB.Jobs\BB.Jobs.csproj", "{E7E787E9-0B96-4F1A-9B2B-75523BF0C921}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BB.Jobs.Tests", "Tests\BB.Jobs.Tests\BB.Jobs.Tests.csproj", "{D2DF0815-D4FA-4FB5-A1A2-0F805A46EF31}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Sales.Worker", "Services\Sales\src\Sales.Worker\Sales.Worker.csproj", "{A048BE72-BA28-4302-AE6F-1F2745A1FB00}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Sales.Worker.Tests", "Services\Sales\tests\Sales.Worker.Tests\Sales.Worker.Tests.csproj", "{55F35D19-C201-4940-A0F0-DE34E8D852BF}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -1339,6 +1344,30 @@ Global
 		{D2DF0815-D4FA-4FB5-A1A2-0F805A46EF31}.Release|x64.Build.0 = Release|Any CPU
 		{D2DF0815-D4FA-4FB5-A1A2-0F805A46EF31}.Release|x86.ActiveCfg = Release|Any CPU
 		{D2DF0815-D4FA-4FB5-A1A2-0F805A46EF31}.Release|x86.Build.0 = Release|Any CPU
+		{A048BE72-BA28-4302-AE6F-1F2745A1FB00}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A048BE72-BA28-4302-AE6F-1F2745A1FB00}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A048BE72-BA28-4302-AE6F-1F2745A1FB00}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{A048BE72-BA28-4302-AE6F-1F2745A1FB00}.Debug|x64.Build.0 = Debug|Any CPU
+		{A048BE72-BA28-4302-AE6F-1F2745A1FB00}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{A048BE72-BA28-4302-AE6F-1F2745A1FB00}.Debug|x86.Build.0 = Debug|Any CPU
+		{A048BE72-BA28-4302-AE6F-1F2745A1FB00}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A048BE72-BA28-4302-AE6F-1F2745A1FB00}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A048BE72-BA28-4302-AE6F-1F2745A1FB00}.Release|x64.ActiveCfg = Release|Any CPU
+		{A048BE72-BA28-4302-AE6F-1F2745A1FB00}.Release|x64.Build.0 = Release|Any CPU
+		{A048BE72-BA28-4302-AE6F-1F2745A1FB00}.Release|x86.ActiveCfg = Release|Any CPU
+		{A048BE72-BA28-4302-AE6F-1F2745A1FB00}.Release|x86.Build.0 = Release|Any CPU
+		{55F35D19-C201-4940-A0F0-DE34E8D852BF}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{55F35D19-C201-4940-A0F0-DE34E8D852BF}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{55F35D19-C201-4940-A0F0-DE34E8D852BF}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{55F35D19-C201-4940-A0F0-DE34E8D852BF}.Debug|x64.Build.0 = Debug|Any CPU
+		{55F35D19-C201-4940-A0F0-DE34E8D852BF}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{55F35D19-C201-4940-A0F0-DE34E8D852BF}.Debug|x86.Build.0 = Debug|Any CPU
+		{55F35D19-C201-4940-A0F0-DE34E8D852BF}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{55F35D19-C201-4940-A0F0-DE34E8D852BF}.Release|Any CPU.Build.0 = Release|Any CPU
+		{55F35D19-C201-4940-A0F0-DE34E8D852BF}.Release|x64.ActiveCfg = Release|Any CPU
+		{55F35D19-C201-4940-A0F0-DE34E8D852BF}.Release|x64.Build.0 = Release|Any CPU
+		{55F35D19-C201-4940-A0F0-DE34E8D852BF}.Release|x86.ActiveCfg = Release|Any CPU
+		{55F35D19-C201-4940-A0F0-DE34E8D852BF}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -1469,5 +1498,7 @@ Global
 		{44EE5107-A970-4802-B32C-950A22E85E0C} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{E7E787E9-0B96-4F1A-9B2B-75523BF0C921} = {7266C4A9-E384-DC00-0EB6-47F6002CFBA7}
 		{D2DF0815-D4FA-4FB5-A1A2-0F805A46EF31} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+		{A048BE72-BA28-4302-AE6F-1F2745A1FB00} = {CB2729B8-184A-B50B-1FEF-B897B3EA99ED}
+		{55F35D19-C201-4940-A0F0-DE34E8D852BF} = {527CA2B8-E691-A6F6-FA52-F051D54E51E3}
 	EndGlobalSection
 EndGlobal

@@ -3,6 +3,7 @@ using Dapper;
 using Hangfire;
 using Hangfire.Common;
 using Hangfire.Oracle.Core;
+using Hangfire.Oracle.Core.Queue;
 using Hangfire.States;
 using Hangfire.Storage;
 using Oracle.ManagedDataAccess.Client;
@@ -354,6 +355,46 @@ public sealed class WriteOnlyTransactionTests : IClassFixture<StorageFixture>
         fetched.Dispose(); // must not requeue a job the transaction removed
         Assert.Equal(0, OracleTestDatabase.Count(P, "JOB_QUEUE", "QUEUE = :pQueue", new { pQueue = queue }));
         Assert.Equal(SucceededState.StateName, connection.GetJobData(id)!.State);
+    }
+
+    [OracleFact]
+    public void RemoveFromQueue_after_a_transactional_acknowledge_is_a_quiet_no_op()
+    {
+        // Hangfire 1.8's worker: the state change acknowledges the job in its transaction, then the worker still calls
+        // RemoveFromQueue() and Dispose() on the fetch (README bug 27).
+        var id = NewJob();
+        var queue = "ack2-" + Guid.NewGuid().ToString("N")[..8];
+        Commit(t => t.AddToQueue(queue, id));
+
+        using var connection = Connect();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var fetched = (FetchedJobContext)connection.FetchNextJob(new[] { queue }, cts.Token);
+        using (var transaction = (JobStorageTransaction)connection.CreateWriteTransaction())
+        {
+            transaction.RemoveFromQueue(fetched);
+            transaction.SetJobState(id, new SucceededState(null, 1, 1));
+            transaction.Commit();
+        }
+
+        fetched.RemoveFromQueue();
+        fetched.Dispose();
+
+        Assert.False(fetched.LostOnRemove);
+        Assert.Equal(0, OracleTestDatabase.Count(P, "JOB_QUEUE", "QUEUE = :pQueue", new { pQueue = queue }));
+        Assert.Equal(SucceededState.StateName, connection.GetJobData(id)!.State);
+
+        // A fetch that really lost its row (another fetch took it) is still reported.
+        var other = NewJob();
+        Commit(t => t.AddToQueue(queue, other));
+        var lost = (FetchedJobContext)connection.FetchNextJob(new[] { queue }, cts.Token);
+        using (var db = OracleTestDatabase.Open())
+        {
+            db.Execute($"UPDATE {P}JOB_QUEUE SET FETCH_TOKEN = 'someone-else' WHERE ID = :pId", new { pId = lost.QueueId });
+        }
+
+        lost.RemoveFromQueue();
+        lost.Dispose();
+        Assert.True(lost.LostOnRemove);
     }
 
     [OracleFact]

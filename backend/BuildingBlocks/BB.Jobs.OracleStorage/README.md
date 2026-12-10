@@ -60,6 +60,7 @@ Until then, fix bugs here, add a test for each one in the test project, and list
 | 24 | Expiration | Logged a warning on every run where another server held its lock; left queue rows of expired jobs behind; never removed lock rows of crashed owners. | Lock `locks:expirationmanager`, busy → debug log and skip; queue rows deleted with their jobs (states and parameters cascade); expired lock rows removed. |
 | 25 | Counters | Two servers aggregating at once could fail with ORA-00001 or deadlock; one `MERGE` per row. | Aggregation runs under `locks:counters:aggregate`; one set-based `MERGE` per batch with ORA-00001 handling. |
 | 26 | Options | `SlidingInvisibilityTimeout >= InvisibilityTimeout` was accepted (a long job would be fetched twice). | `Validate()` (now public) rejects it. |
+| 27 | Queues (found in J4) | Hangfire 1.8's worker calls `IFetchedJob.RemoveFromQueue()` after every state change, also when the change's transaction already removed the queue row (transactional acknowledge, J2). The second `DELETE` found nothing and logged "no longer owned by this fetch" for every successful run, hiding real lost fetches. | `RemoveFromQueue()` after a committed transactional acknowledge does nothing; the warning stays for a fetch that really was lost. Test: `RemoveFromQueue_after_a_transactional_acknowledge_is_a_quiet_no_op`. |
 
 ### Hangfire 1.8 features added
 

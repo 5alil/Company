@@ -70,6 +70,7 @@ jobs:
       matrix:
         include:
           - { name: sales-api, context: backend, file: backend/Services/Sales/deploy/Dockerfile }
+          - { name: sales-worker, context: backend, file: backend/Services/Sales/deploy/Dockerfile.worker }
           - { name: inventory-api, context: backend, file: backend/Services/Inventory/deploy/Dockerfile }
           - { name: identity-api, context: backend, file: backend/Platform/Identity/deploy/Dockerfile }
           - { name: authz-api, context: backend, file: backend/Platform/Authorization/deploy/Dockerfile }

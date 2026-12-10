@@ -118,6 +118,41 @@ spec:
           patternType: prefix
         operations: [Read, Describe]
 ---
+# Sales.Worker (docs/BACKGROUND-JOBS-PLAN.md D12, D13): the outbox publisher (audit entries, realtime changes written by
+# jobs) and the permission snapshot. No business consumer group and no manifest topics: those stay with sales-api.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: sales-worker
+  labels:
+    strimzi.io/cluster: company-kafka
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: audit.entries.v1
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: notification.realtime.v1
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: authz.effective-permissions.v1
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: group
+          name: sales-worker-
+          patternType: prefix
+        operations: [Read, Describe]
+---
 # Identity
 apiVersion: kafka.strimzi.io/v1beta2
 kind: KafkaUser

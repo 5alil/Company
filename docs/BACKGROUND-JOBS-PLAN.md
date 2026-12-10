@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **In progress** (2026-12-10). J0 done; **J1 done**: the published `DevDad.Hangfire.Oracle` 1.0.4 fails on Oracle (ORA-01745 in the delayed/recurring schedulers), so its v1.0.4 source is vendored as `BB.Jobs.OracleStorage` (fallback (b)); Hangfire 1.8.25 pinned. **J2 done**: the fork reviewed against Hangfire.SqlServer 1.8, 26 bugs fixed, the missing Hangfire 1.8 storage features implemented, 75 Oracle tests (every storage method + four end-to-end scenarios) passing three runs in a row. **J3 done**: `BB.Jobs` core (hosting, storage options, `--migrate`, readiness, definitions, the dispatcher, per-definition retries, overlap lock, timeout, recurring registration, progress, run history in `JOB_RUNS` / `JOB_RUN_EVENTS` / `JOB_SCHEDULES`, history purge, logs, metrics) and `BB.Jobs.Tests` (62 tests, 10 of them end to end on Oracle); J4–J8 not started |
+| Status | **In progress** (2026-12-10). J0 done; **J1 done**: the published `DevDad.Hangfire.Oracle` 1.0.4 fails on Oracle (ORA-01745 in the delayed/recurring schedulers), so its v1.0.4 source is vendored as `BB.Jobs.OracleStorage` (fallback (b)); Hangfire 1.8.25 pinned. **J2 done**: the fork reviewed against Hangfire.SqlServer 1.8, 26 bugs fixed, the missing Hangfire 1.8 storage features implemented, 75 Oracle tests (every storage method + four end-to-end scenarios) passing three runs in a row. **J3 done**: `BB.Jobs` core (hosting, storage options, `--migrate`, readiness, definitions, the dispatcher, per-definition retries, overlap lock, timeout, recurring registration, progress, run history in `JOB_RUNS` / `JOB_RUN_EVENTS` / `JOB_SCHEDULES`, history purge, logs, metrics) and `BB.Jobs.Tests` (62 tests, 10 of them end to end on Oracle). **J4 done**: `Sales.Worker` (port 5088, Dockerfile, Helm values, compose with 2 replicas) running `sales.messaging.purge` (daily 02:00 UTC, batched delete of old outbox/inbox rows) and `sales.jobs.history-purge`; job tables in SALES; `Sales.Jobs.View` / `Sales.Jobs.Manage`; fork bug 27 fixed; J5–J8 not started |
 | Date | 2026-12-10 |
 | Branch | `feature/background-jobs` (from `main` @ `11043fd`) |
 | Scope | Business background jobs with **Hangfire on Oracle**: one **`<Service>.Worker`** deployable per business service, Hangfire tables inside the service's own schema with the `HF_` prefix, a shared **`BB.Jobs`** building block, a job management API in every worker, routing and a cross-service overview in **`Web.Bff`**, and a **Jobs** screen in React (no Hangfire Dashboard) |
@@ -731,6 +731,154 @@ Notes for J4:
 - `Sales.Worker` project, Dockerfile, Helm values, compose entry, launch settings, solution and filter entries.
 - **Done when:** the worker starts locally and in compose with 2 replicas, the recurring job runs once per occurrence, processed outbox/inbox rows older than the cutoff are gone, and logs/metrics show the run.
 
+#### As built (phase J4, 2026-12-10)
+
+Built:
+
+- **Registration split.** `AddSalesInfrastructure` is now `AddSalesPersistence(configuration).AddSalesKafkaConsumers()`.
+  - `AddSalesPersistence` is used by both hosts. It covers the DbContext and its interceptors, repositories, read
+    stores, caching, the clock, idempotency, audit, the purge port, and the Kafka *producer* with the outbox publisher.
+    The outbox publisher needs the producer, so the producer is not API-only.
+  - `AddSalesKafkaConsumers` is API-only: `InventoryWarehouseEventsConsumer`.
+  - Sales.Api registers the same services as before. Only the order of its hosted services changed.
+- **Permissions.**
+  - The codes are constants in `Sales.Application/Permissions/SalesPermissions.cs`, which both hosts reference.
+    `Sales.Jobs.View` and `Sales.Jobs.Manage` are new.
+  - The declaration (EN/AR names and descriptions) stays in the API as `Sales.Api/Permissions/SalesPermissionManifest`.
+    The worker calls `AddPlatformAuthorization` without declaring anything, so it publishes no manifest (D13).
+  - `frontend/src/modules/sales/permissions.ts` gained `jobs.view` / `jobs.manage`.
+  - `SalesRealtimeTopics` moved to `Sales.Infrastructure/Realtime`.
+  - `Platform.Notification.Client` gained `AddPlatformRealtimeNotifier` (registry and notifier, no topic-manifest
+    publisher). The worker needs `IRealtimeNotifier` for the shared handlers. `AddPlatformRealtime` = that + the
+    manifest publisher.
+- **Job history in SALES.**
+  - `SalesDbContext` applies `ApplyJobHistory()` and `JobLockConfiguration(SalesJobs.LockNames)`.
+  - Migration `20261210130307_AddJobHistory` creates `JOB_LOCK`, `JOB_RUNS`, `JOB_RUN_EVENTS` and `JOB_SCHEDULES` and
+    seeds the lock rows `sales.messaging.purge` and `sales.jobs.history-purge`. Sales had no `JOB_LOCK` table before.
+- **Purge use case.**
+  - `BB.Application.Messaging.IMessagePurge` (port).
+  - `BB.Messaging.Retention.EfMessagePurge<TDbContext>`, registered with `AddMessagePurge<TDbContext>()`. It deletes in
+    batches with `ExecuteDeleteAsync`, oldest first: published outbox rows (`PROCESSED_AT_UTC` set and before the
+    cutoff), then inbox rows handled before the cutoff. A context without the entity returns 0.
+  - `Sales.Application/Features/Maintenance/Commands/PurgeMessages`: command `(OlderThanDays = 7, BatchSize = 1000)`,
+    validator (days 1–3650, batch 1–10,000) and handler. The handler loops over batches until a batch comes back
+    short, reports progress after every batch (step `outbox` / `inbox`) and checks the token between batches.
+- **Jobs.**
+  - `Sales.Infrastructure/Jobs/SalesJobs.cs` defines `sales.messaging.purge` (recurring `0 2 * * *` UTC, 3 retries,
+    1 h timeout, EN/AR names and descriptions). `sales.jobs.history-purge` comes from BB.Jobs (`30 2 * * *`).
+  - `Sales.Worker/Jobs/PurgeMessagesJob` binds `PurgeMessagesInput(OlderThanDays, BatchSize)`; its DataAnnotations
+    ranges equal the command's. It runs the handler, reports progress (flushing at the end of each step), throws
+    `JobInputException` (no retry) on invalid input, and logs the counts.
+- **`Sales.Worker`** (Web SDK, http://localhost:5088):
+  - `SalesWorkerHost.AddSalesWorker` registers observability, application, persistence, authentication, authorization
+    (permission cache, no manifest), the realtime notifier and `AddPlatformJobs<SalesDbContext>("sales", ...)`.
+  - `UseSalesWorker` maps `/health`, `/health/ready` (Oracle, permission cache, `jobs-storage`) and `/metrics`, and
+    runs `VerifyEveryEndpointRequiresAPermission`.
+  - `Program.cs`: `--migrate` runs the SALES EF migration and then `MigrateJobStorageAsync`, and exits. Development
+    runs both on start.
+  - Config: `appsettings.json` (Kafka `ClientId` `sales-worker`, `Jobs:TimeZone` UTC, history 90 days) and
+    `appsettings.Development.json`.
+- **Deploy.**
+  - `Services/Sales/deploy/Dockerfile.worker`.
+  - `deploy/helm/values.worker.yaml`: 2 fixed replicas, no autoscaling, own Secret and Kafka user,
+    `terminationGracePeriodSeconds: 45`. The chart gained the `terminationGracePeriodSeconds` value (default 30) and
+    its README a row for the worker.
+  - KafkaUser `sales-worker` in `deploy/kafka/kafka-users.yaml`: write audit and realtime, read the permission
+    snapshot, group prefix `sales-worker-`.
+  - `sales-worker` in `docker-compose.multipod.yml` with `deploy.replicas: 2`.
+  - CI image matrix entry.
+  - `Company.sln` and `Sales.slnf` entries; `DeployRulesTests` now checks `values*.yaml`.
+- **Tests.**
+  - `Sales.Worker.Tests` (14):
+    - the container is complete (ValidateOnBuild) and resolves the job;
+    - definitions, and a cron override through config;
+    - the `JOB_LOCK` seed rows equal `SalesJobs.LockNames`;
+    - the worker's hosted services: the outbox publisher and the registrar, but no Kafka consumers, lag monitor or
+      manifest publishers;
+    - the endpoints pass the permission check;
+    - input JSON defaults, ranges and mapping;
+    - the job runs the use case with progress;
+    - bad input gives `JobInputException`.
+    - Each host resets Hangfire's log provider on dispose.
+  - `Sales.Application.Tests` `PurgeMessagesCommandHandlerTests`: batches and progress, cutoff, invalid input,
+    validator limits, cancellation between batches.
+  - `Sales.ArchitectureTests` `JobBoundaryTests`: the manifest declares the four permissions with Arabic names, and
+    building the SALES model loads no Hangfire assembly.
+  - `BB.Messaging.Tests` `MessagePurgeTests`: SQLite, plus one Oracle test on its own tables.
+- **Fork bug 27** (`BB.Jobs.OracleStorage` README):
+  - Hangfire 1.8's `Worker` always calls `RemoveFromQueue()` after a state change, even when the transactional
+    acknowledge already removed the row. The fork then logged "no longer owned" as a Warning on every run.
+  - `FetchedJobContext.RemoveFromQueue` is now a no-op after a committed acknowledge. A new test in
+    `WriteOnlyTransactionTests` covers both the quiet case and a really lost fetch.
+
+Decisions:
+
+- **Reference decision.** `Sales.Infrastructure` references `BB.Jobs`. The alternative, a worker-owned derived
+  `DbContext`, would split the EF migration history of one schema (D11). `Sales.Api`, `Sales.Application` and
+  `Sales.Domain` still reference neither Hangfire nor `BB.Jobs` directly (`HangfireRulesTests`).
+  - The Hangfire DLLs now reach Sales.Api's output transitively but are never loaded: the job-history configuration
+    only touches EF types (`JobBoundaryTests`).
+  - Consequence: `SalesJobs` (the definitions) lives in `Sales.Infrastructure/Jobs`, not in the worker as §6 had it,
+    because the DbContext seeds `JOB_LOCK` from it. The job classes (`IJob<T>`) stay in the worker.
+- **Migration order in Helm (§15).** The worker's `--migrate` applies the SALES EF migrations and then `HF_*`, so its
+  hook needs nothing from the API release and both steps are idempotent. The pipeline deploys `sales-api` first and
+  `sales-worker` after it, one release at a time, so two migration Jobs never run against SALES at once. A worker on
+  an older image than the API meets a schema it already knows (migrations stay backward compatible for one release,
+  as for the API pods). There is no readiness wait for the tables and no umbrella release.
+- **Fixed replica count for workers.** Two pods, no HPA: throughput is set by Hangfire's worker count, not by CPU.
+
+Verification (Windows, local Oracle 23ai / Kafka / Redis / Elasticsearch, Release build, Development):
+
+- First start: `HF_` migrated 0 → 3 and `AddJobHistory` applied. The registrar logged
+  `Recurring job sales.jobs.history-purge registered: 30 2 * * * (UTC)` and
+  `Recurring job sales.messaging.purge registered: 0 2 * * * (UTC)`, with no missing-`JOB_LOCK` error. `/health` was
+  OK, `/health/ready` Healthy (Oracle, permission cache, `jobs-storage`), and `/metrics` showed `company_jobs_*`.
+- Purge, on seeded rows (outbox: 2,500 published 10 days ago and 300 published 2 days ago; inbox: 1,200 / 200):
+  - The first run deleted the 2,500 + 1,200 old rows in batches of 1,000.
+  - It kept the 300 + 200 recent rows and the real rows (15 outbox, 19 inbox).
+  - `JOB_RUNS` / `JOB_RUN_EVENTS` show Queued ("Triggered by recurring job scheduler") → Running → Succeeded, with
+    progress per step. `JOB_LOCK.LAST_RUN_UTC` was updated.
+- Two replicas (two processes on 5088/5089, both crons overridden to every minute):
+  - First session: 8 occurrences × 2 definitions gave exactly 16 runs, no duplicates and no errors. All 16 ran on one
+    process; the other was Ready and counted in `company_jobs_servers` = 2.
+  - That session logged the bug 27 warning 16 times.
+  - After the fork fix, a second session (one process with text logs, one with ECS): 9 occurrences × 2 = 18 runs,
+    one each, split 9/9 between the two servers, with no Warning or Error.
+  - The logs carry `labels.job` (`sales.messaging.purge`, `sales.jobs.history-purge`, and `jobs-recurring-registration`
+    for the registrar) and `labels.job_run_id`.
+- Compose (`docker-compose.multipod.yml`, image from `Dockerfile.worker`, Production, `deploy.replicas: 2`, both crons
+  every minute through `Jobs__Definitions__<id>__Cron`):
+  - Both containers were Ready (`/health/ready` 200 Healthy) and `company_jobs_servers` was 2.
+  - 6 occurrences × 2 = 12 runs, one each, 9 on one replica and 3 on the other.
+  - No Warning or Error except ASP.NET Data Protection's two start-up warnings. These are not specific to the worker:
+    authentication starts Data Protection, and Sales.Api has no Redis key ring either.
+  - A restart without the override registered the 02:00 / 02:30 schedules again.
+- `dotnet build backend/Company.sln -c Release`: 0 warnings, 0 errors. `dotnet test Company.sln -c Release` with the Oracle test connection: 912 passed in 35 projects, 0 failed, 1 skipped (the existing two-user Oracle test). This includes Sales.Worker.Tests 14, Sales.Application.Tests 12, Sales.ArchitectureTests 14, Sales.IntegrationTests 11, BB.Jobs.Tests 62, BB.Jobs.OracleStorage.Tests 75, BB.Messaging.Tests 44, Platform.Notification.Client.Tests 19 and Solution.ArchitectureTests 94.
+  `dotnet list package --vulnerable --include-transitive`: no vulnerable package in any of the 84 projects. Frontend
+  `npm run typecheck` and the Sales module tests (17) pass.
+
+Deviations:
+
+- `SalesJobs` is in `Sales.Infrastructure/Jobs`, not `Sales.Worker` (see the reference decision).
+- The worker has no OpenAPI/Swagger yet: it has no endpoints of its own until J5.
+- The Kafka producer is registered by the persistence part, not the API-only part (the outbox publisher needs it).
+- Sales.Api's hosted services start in a slightly different order (persistence first, then the consumers).
+- The chart's grace period became a value, a small change outside the Sales folder.
+- Compose verified with only `certs-init` and the two workers (`--no-deps`): the workers need Oracle, Kafka and
+  Redis, but no other container until J5 adds endpoints that are called through Web.Bff.
+
+Notes for J5:
+
+- The worker already has authentication, the permission cache and `VerifyEveryEndpointRequiresAPermission`. Add
+  `AddServiceApiDocs` / Swagger together with `MapJobManagementEndpoints`.
+- Permission codes are `SalesPermissions.JobsView` / `JobsManage` in `Sales.Application.Permissions`. Sales.Api
+  declares them; the worker must never declare a manifest.
+- `PurgeMessagesInput` is the first input with DataAnnotations ranges. The run form (J7) can read them from the
+  definition's input schema.
+- `WorkerTestHost` in `Sales.Worker.Tests` builds the real host on an empty content root with in-memory config. Reuse
+  it, or a `WebApplicationFactory`, for the endpoint tests, and keep the Hangfire log-provider reset.
+- SQL on `JOB_RUNS`: `TRIGGER` is a reserved word in Oracle; quote it.
+
 ### Phase J5: Management API
 
 - `MapJobManagementEndpoints` with every route of §8, idempotency, permission checks, audit, OpenAPI.
@@ -765,7 +913,7 @@ Notes for J4:
 |---|---|
 | Upstream fix of the Oracle provider | Report the ORA-01745 bug (and offer the fix) to `wouternijenhuis/Hangfire.Storage.Oracle`, with the team's OK. J2 fixed 25 more bugs in the fork (README of `BB.Jobs.OracleStorage`); offer those too. Replace the fork with the package only under the README's rule (an upstream release with the fixes, and `BB.Jobs.OracleStorage.Tests` passing against it three times in a row). Upstream is a single maintainer: the vendored copy is also our insurance |
 | Production Oracle privileges | Locally the app connects as the schema owner. If production uses a less privileged runtime user, `--migrate` must run as the owner and the runtime user needs DML on `HF_*` / `JOB_*` and access to the provider's sequences |
-| Migration order in Helm | The API release (EF, `JOB_*`) must run before the worker starts. Options: worker readiness waits for the tables, or one umbrella release per service. Decide in J4 |
+| Migration order in Helm | **Decided in J4.** The worker's `--migrate` hook applies the service's EF migrations (incl. `JOB_*`) and then `HF_*`, so it does not depend on the API release; the pipeline deploys `<service>-api` first and `<service>-worker` after it, one release at a time, so two migration Jobs never run against one schema together. No readiness wait, no umbrella release |
 | `JOB_REQUESTS` (D14) | Build when the first API use case must start a job inside its transaction: EF entity in the service DbContext, `IJobRequests.Add` in Application, pump in the worker (poll 2 s, `IJobLock`, mark rows as moved) |
 | First business job per service | The pilot is housekeeping (D17). Pick the first real business job for Sales, Inventory and Payments with the team |
 | Changing a cron from the UI | Not in v1 (D10). Would add `CRON` / `TIME_ZONE` override columns to `JOB_SCHEDULES` and an audited endpoint |
