@@ -40,12 +40,20 @@ function toRequest(values: CustomerFormValues): CustomerRequest {
 export function CustomersPage() {
   const { t } = useTranslation('sales');
   const [search, setSearch] = useState('');
-  const [page, setPage] = useState(1);
+  // Cursor paging (round-3 item 4): cursors[i] loads page i + 2; going back drops the last one.
+  const [cursors, setCursors] = useState<string[]>([]);
   const [form, setForm] = useState<FormState>({ mode: 'closed' });
   const [toDelete, setToDelete] = useState<CustomerDto | null>(null);
   const debouncedSearch = useDebounce(search.trim(), 300);
 
-  const customersQuery = useCustomersQuery({ search: debouncedSearch || undefined, page, pageSize: PAGE_SIZE });
+  // The first page of a search also asks for the total; later pages read it from that page's cached result, so the
+  // count runs once per search, not on every page.
+  const firstPageParams = { search: debouncedSearch || undefined, pageSize: PAGE_SIZE, includeTotal: true };
+  const firstPageQuery = useCustomersQuery(firstPageParams);
+  const pageCursor = cursors.at(-1);
+  const customersQuery = useCustomersQuery(pageCursor ? { search: firstPageParams.search, pageSize: PAGE_SIZE, cursor: pageCursor } : firstPageParams);
+  const page = cursors.length + 1;
+  const totalCount = firstPageQuery.data?.totalCount ?? undefined;
   const createMutation = useCreateCustomerMutation();
   const updateMutation = useUpdateCustomerMutation();
   const deleteMutation = useDeleteCustomerMutation();
@@ -71,7 +79,7 @@ export function CustomersPage() {
       onSuccess: () => {
         setToDelete(null);
         // Deleting the last row of a page moves back one page.
-        if (customersQuery.data?.items.length === 1 && page > 1) setPage(page - 1);
+        if (customersQuery.data?.items.length === 1 && cursors.length > 0) setCursors(cursors.slice(0, -1));
       },
     });
   };
@@ -128,7 +136,7 @@ export function CustomersPage() {
         aria-label={t('customers.searchLabel')}
         onChange={(event) => {
           setSearch(event.target.value);
-          setPage(1);
+          setCursors([]);
         }}
       />
 
@@ -152,8 +160,17 @@ export function CustomersPage() {
               )
             }
           />
-          {data && data.totalCount > 0 && (
-            <Pagination page={data.page} pageSize={data.pageSize} totalCount={data.totalCount} onPageChange={setPage} />
+          {data && totalCount !== undefined && totalCount > 0 && (
+            <Pagination
+              page={page}
+              pageSize={PAGE_SIZE}
+              totalCount={totalCount}
+              hasNext={data.nextCursor !== null}
+              onPageChange={(next) => {
+                if (next > page && data.nextCursor) setCursors([...cursors, data.nextCursor]);
+                else if (next < page) setCursors(cursors.slice(0, -1));
+              }}
+            />
           )}
         </>
       )}

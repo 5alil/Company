@@ -42,6 +42,17 @@ public static class DependencyInjection
         return services;
     }
 
+    /// <summary>
+    /// Reports the lag of consumer group <paramref name="groupId"/> as <c>company.kafka.consumer.lag</c> (round-3 A-08).
+    /// <c>AddKafkaConsumer</c> already does it for the inbox group; this is for a consumer with a group of its own.
+    /// </summary>
+    public static IServiceCollection AddKafkaConsumerLag(this IServiceCollection services, Func<IServiceProvider, string?> groupId)
+    {
+        services.AddSingleton(new Inbox.KafkaLagGroup(groupId));
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<Microsoft.Extensions.Hosting.IHostedService, Inbox.KafkaConsumerLagMonitor>());
+        return services;
+    }
+
     /// <summary>Runs <typeparamref name="TConsumer"/> (a <see cref="Inbox.KafkaInboxConsumer{TDbContext}"/>) for the life of the app.</summary>
     public static IServiceCollection AddKafkaConsumer<TConsumer>(this IServiceCollection services)
         where TConsumer : class, Microsoft.Extensions.Hosting.IHostedService
@@ -49,6 +60,11 @@ public static class DependencyInjection
         if (services.All(d => d.ImplementationType != typeof(TConsumer)))
         {
             services.AddHostedService<TConsumer>();
+        }
+
+        if (services.All(d => d.ServiceType != typeof(Inbox.KafkaLagGroup)))
+        {
+            services.AddKafkaConsumerLag(provider => provider.GetRequiredService<IOptions<KafkaOptions>>().Value.ConsumerGroupId);
         }
 
         return services;

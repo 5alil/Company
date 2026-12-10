@@ -25,11 +25,11 @@ import type {
 } from '@tanstack/react-query';
 
 import type {
+  CursorPageOfCustomerDto,
   CustomerDto,
   CustomerRequest,
   HttpValidationProblemDetails,
   ListCustomersParams,
-  PagedResultOfCustomerDto,
   ProblemDetails,
   WarehouseDto
 } from './model';
@@ -90,12 +90,12 @@ export const getListCustomersUrl = (params?: ListCustomersParams,) => {
 }
 
 /**
- * One page of customers ordered by name. `search` matches name or email (case-insensitive) or phone.
+ * One page of customers ordered by name (case-insensitive), then email. `search` matches the start of the name or email (case-insensitive) or of the phone. Pass the response's `nextCursor` as `cursor` for the next page (null on the last page). `totalCount` is filled only with `includeTotal=true`: ask for it once per search, not on every page. 400: the cursor is not valid.
  * @summary List customers
  */
-export const listCustomers = async (params?: ListCustomersParams, options?: Parameters<typeof httpRequest>[1]): Promise<PagedResultOfCustomerDto> => {
+export const listCustomers = async (params?: ListCustomersParams, options?: Parameters<typeof httpRequest>[1]): Promise<CursorPageOfCustomerDto> => {
 
-  return httpRequest<PagedResultOfCustomerDto>(getListCustomersUrl(params),
+  return httpRequest<CursorPageOfCustomerDto>(getListCustomersUrl(params),
   {
     ...options,
     method: 'GET'
@@ -115,7 +115,7 @@ export const getListCustomersQueryKey = (params?: ListCustomersParams,) => {
     }
 
 
-export const getListCustomersQueryOptions = <TData = Awaited<ReturnType<typeof listCustomers>>, TError = ProblemDetails>(params?: ListCustomersParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listCustomers>>, TError, TData>>, request?: SecondParameter<typeof httpRequest>}
+export const getListCustomersQueryOptions = <TData = Awaited<ReturnType<typeof listCustomers>>, TError = HttpValidationProblemDetails | ProblemDetails>(params?: ListCustomersParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listCustomers>>, TError, TData>>, request?: SecondParameter<typeof httpRequest>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
@@ -134,14 +134,14 @@ const {query: queryOptions, request: requestOptions} = options ?? {};
 }
 
 export type ListCustomersQueryResult = NonNullable<Awaited<ReturnType<typeof listCustomers>>>
-export type ListCustomersQueryError = ProblemDetails
+export type ListCustomersQueryError = HttpValidationProblemDetails | ProblemDetails
 
 
 /**
- * One page of customers ordered by name. `search` matches name or email (case-insensitive) or phone.
+ * One page of customers ordered by name (case-insensitive), then email. `search` matches the start of the name or email (case-insensitive) or of the phone. Pass the response's `nextCursor` as `cursor` for the next page (null on the last page). `totalCount` is filled only with `includeTotal=true`: ask for it once per search, not on every page. 400: the cursor is not valid.
  * @summary List customers
  */
-export function useListCustomers<TData = Awaited<ReturnType<typeof listCustomers>>, TError = ProblemDetails>(
+export function useListCustomers<TData = Awaited<ReturnType<typeof listCustomers>>, TError = HttpValidationProblemDetails | ProblemDetails>(
  params: undefined |  ListCustomersParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof listCustomers>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof listCustomers>>,
@@ -152,10 +152,10 @@ export function useListCustomers<TData = Awaited<ReturnType<typeof listCustomers
  , queryClient?: QueryClient
   ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * One page of customers ordered by name. `search` matches name or email (case-insensitive) or phone.
+ * One page of customers ordered by name (case-insensitive), then email. `search` matches the start of the name or email (case-insensitive) or of the phone. Pass the response's `nextCursor` as `cursor` for the next page (null on the last page). `totalCount` is filled only with `includeTotal=true`: ask for it once per search, not on every page. 400: the cursor is not valid.
  * @summary List customers
  */
-export function useListCustomers<TData = Awaited<ReturnType<typeof listCustomers>>, TError = ProblemDetails>(
+export function useListCustomers<TData = Awaited<ReturnType<typeof listCustomers>>, TError = HttpValidationProblemDetails | ProblemDetails>(
  params?: ListCustomersParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listCustomers>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof listCustomers>>,
@@ -166,18 +166,18 @@ export function useListCustomers<TData = Awaited<ReturnType<typeof listCustomers
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * One page of customers ordered by name. `search` matches name or email (case-insensitive) or phone.
+ * One page of customers ordered by name (case-insensitive), then email. `search` matches the start of the name or email (case-insensitive) or of the phone. Pass the response's `nextCursor` as `cursor` for the next page (null on the last page). `totalCount` is filled only with `includeTotal=true`: ask for it once per search, not on every page. 400: the cursor is not valid.
  * @summary List customers
  */
-export function useListCustomers<TData = Awaited<ReturnType<typeof listCustomers>>, TError = ProblemDetails>(
+export function useListCustomers<TData = Awaited<ReturnType<typeof listCustomers>>, TError = HttpValidationProblemDetails | ProblemDetails>(
  params?: ListCustomersParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listCustomers>>, TError, TData>>, request?: SecondParameter<typeof httpRequest>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * One page of customers ordered by name. `search` matches name or email (case-insensitive) or phone.
+ * One page of customers ordered by name (case-insensitive), then email. `search` matches the start of the name or email (case-insensitive) or of the phone. Pass the response's `nextCursor` as `cursor` for the next page (null on the last page). `totalCount` is filled only with `includeTotal=true`: ask for it once per search, not on every page. 400: the cursor is not valid.
  * @summary List customers
  */
-export function useListCustomers<TData = Awaited<ReturnType<typeof listCustomers>>, TError = ProblemDetails>(
+export function useListCustomers<TData = Awaited<ReturnType<typeof listCustomers>>, TError = HttpValidationProblemDetails | ProblemDetails>(
  params?: ListCustomersParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof listCustomers>>, TError, TData>>, request?: SecondParameter<typeof httpRequest>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {

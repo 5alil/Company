@@ -7,6 +7,9 @@ image:
 runAsUser: 101
 kafka:
   enabled: false
+# nginx serves no /metrics.
+metrics:
+  enabled: false
 resources:
   requests:
     cpu: 20m

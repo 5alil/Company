@@ -18,6 +18,3 @@ public sealed record UserDto(
     DateTime? UpdatedAtUtc,
     DateTime? LastSignInAtUtc,
     long Version);
-
-/// <summary>One page of results.</summary>
-public sealed record PagedResult<T>(IReadOnlyList<T> Items, int TotalCount, int Page, int PageSize);

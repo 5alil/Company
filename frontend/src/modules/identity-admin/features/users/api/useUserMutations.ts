@@ -8,6 +8,7 @@ import {
   updateUser,
 } from '@shared/api/generated/identity/identity';
 import type { CreateUserRequest, UpdateUserRequest } from '@shared/api/generated/identity/model';
+import { useIdempotencyKeys } from '@shared/api/idempotency';
 import { isConcurrencyConflict } from '@shared/api/problemDetails';
 import { identityAdminKeys } from '../../../shared/api/queryKeys';
 
@@ -23,7 +24,15 @@ function useInvalidateUsers() {
 
 export function useCreateUserMutation() {
   const invalidate = useInvalidateUsers();
-  return useMutation({ mutationFn: (request: CreateUserRequest) => createUser(request), onSuccess: invalidate });
+  // Pressing Save again after a lost answer sends the same key: one user (round-3 B-03).
+  const keys = useIdempotencyKeys();
+  return useMutation({
+    mutationFn: (request: CreateUserRequest) => createUser(request, { headers: keys.headersFor(request) }),
+    onSuccess: () => {
+      keys.reset();
+      return invalidate();
+    },
+  });
 }
 
 export function useUpdateUserMutation() {

@@ -35,6 +35,15 @@ jobs:
           name: backend-test-results
           path: backend/TestResults
 
+  # Round-3 A-08: the Prometheus alert rules parse and fire as their unit tests expect (docs/METRICS.md).
+  alert-rules:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          docker run --rm -v "$PWD/backend/observability/metrics:/rules" --entrypoint promtool prom/prometheus:v3.5.0 check rules /rules/alerts.yaml
+          docker run --rm -v "$PWD/backend/observability/metrics:/rules" --entrypoint promtool prom/prometheus:v3.5.0 test rules /rules/alerts.test.yaml
+
   frontend:
     runs-on: ubuntu-latest
     defaults:

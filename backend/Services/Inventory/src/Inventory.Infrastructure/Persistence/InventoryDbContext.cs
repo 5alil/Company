@@ -1,3 +1,4 @@
+using BB.Infrastructure.Idempotency;
 using BB.Messaging.Outbox;
 using Inventory.Domain.Warehouses;
 using Microsoft.EntityFrameworkCore;
@@ -19,5 +20,7 @@ public sealed class InventoryDbContext(DbContextOptions<InventoryDbContext> opti
         // OUTBOX_MESSAGES: integration events waiting to be sent to Kafka (BB.Messaging).
         modelBuilder.ApplyConfiguration(new OutboxMessageConfiguration());
         modelBuilder.ApplyConfiguration(new OutboxLockConfiguration());
+        // Idempotency-Key requests (round-3 B-03, BB.Web WithIdempotency).
+        modelBuilder.ApplyConfiguration(new IdempotencyRecordConfiguration());
     }
 }

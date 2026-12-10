@@ -15,7 +15,7 @@ import {
   setClientErrorSession,
 } from './clientErrors';
 
-// tokenStorage in memory instead of IndexedDB + localStorage (not available in jsdom).
+// A token store per test file, with no expiry logic in the way.
 let accessToken: string | null = 'good';
 vi.mock('@shared/auth/tokenStorage', () => ({
   tokenStorage: {

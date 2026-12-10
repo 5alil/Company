@@ -6,10 +6,15 @@ export interface PaginationProps {
   page: number;
   pageSize: number;
   totalCount: number;
+  /**
+   * Cursor-paged lists: whether the server returned a next cursor. When set, it decides "Next" instead of the count
+   * (the total may be from an earlier request while rows were added or removed).
+   */
+  hasNext?: boolean;
   onPageChange: (page: number) => void;
 }
 
-export function Pagination({ page, pageSize, totalCount, onPageChange }: PaginationProps) {
+export function Pagination({ page, pageSize, totalCount, hasNext, onPageChange }: PaginationProps) {
   const { t } = useTranslation();
   const pageCount = Math.max(1, Math.ceil(totalCount / pageSize));
   const from = totalCount === 0 ? 0 : (page - 1) * pageSize + 1;
@@ -22,7 +27,7 @@ export function Pagination({ page, pageSize, totalCount, onPageChange }: Paginat
         <Button size="sm" disabled={page <= 1} onClick={() => onPageChange(page - 1)}>
           {t('pagination.previous')}
         </Button>
-        <Button size="sm" disabled={page >= pageCount} onClick={() => onPageChange(page + 1)}>
+        <Button size="sm" disabled={hasNext === undefined ? page >= pageCount : !hasNext} onClick={() => onPageChange(page + 1)}>
           {t('pagination.next')}
         </Button>
       </div>

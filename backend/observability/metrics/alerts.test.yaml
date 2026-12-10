@@ -1,0 +1,83 @@
+# promtool unit tests for alerts.yaml (round-3 A-08):
+#   docker run --rm -v "$PWD:/rules" --entrypoint promtool prom/prometheus:v3.5.0 test rules /rules/alerts.test.yaml
+# (from backend/observability/metrics). Each series is one sample per minute.
+rule_files:
+  - alerts.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # The outbox grows by 10 rows a minute on two pods (same numbers): firing once it has grown for 5 + 5 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'company_outbox_pending{service="sales-api", outbox="SalesDbContext", pod="a"}'
+        values: '0+10x20'
+      - series: 'company_outbox_pending{service="sales-api", outbox="SalesDbContext", pod="b"}'
+        values: '0+10x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: OutboxBacklogGrowing
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: OutboxBacklogGrowing
+        exp_alerts:
+          - exp_labels: { severity: warning, service: sales-api, outbox: SalesDbContext }
+            exp_annotations:
+              summary: "sales-api: outbox backlog growing for 5 minutes (120 rows)"
+              description: "Rows in SalesDbContext are added faster than they are sent to Kafka. Check Kafka, the outbox publisher's logs (labels.job: outbox-publisher) and the OUTBOX_LOCK holder."
+
+  # A backlog that stays the same (a big batch being sent at the rate it comes in) is not "growing".
+  - interval: 1m
+    input_series:
+      - series: 'company_outbox_pending{service="sales-api", outbox="SalesDbContext", pod="a"}'
+        values: '50x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: OutboxBacklogGrowing
+        exp_alerts: []
+
+  # Nothing sent for 11 minutes: the oldest row passes 5 minutes, and 5 minutes later the alert fires.
+  - interval: 1m
+    input_series:
+      - series: 'company_outbox_oldest_pending_age_seconds{service="inventory-api", outbox="InventoryDbContext", pod="a"}'
+        values: '0+60x15'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: OutboxStuck
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: OutboxStuck
+        exp_alerts:
+          - exp_labels: { severity: critical, service: inventory-api, outbox: InventoryDbContext }
+            exp_annotations:
+              summary: "inventory-api: an outbox row has waited more than 5 minutes"
+              description: "The oldest unsent row in InventoryDbContext is 12m 0s old: nothing is being sent to Kafka."
+
+  # A stuck consumer: the lag of one partition grows, another stays at 0; summed per group and topic.
+  - interval: 1m
+    input_series:
+      - series: 'company_kafka_consumer_lag{service="sales-api", consumer_group="sales-service", topic="inventory.warehouses.v1", partition="0", pod="a"}'
+        values: '0+3x20'
+      - series: 'company_kafka_consumer_lag{service="sales-api", consumer_group="sales-service", topic="inventory.warehouses.v1", partition="1", pod="a"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: KafkaConsumerLagGrowing
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: KafkaConsumerLagGrowing
+        exp_alerts:
+          - exp_labels: { severity: warning, service: sales-api, consumer_group: sales-service, topic: inventory.warehouses.v1 }
+            exp_annotations:
+              summary: "sales-api: consumer group sales-service falls behind on inventory.warehouses.v1"
+              description: "The lag has grown for 5 minutes (36 messages). Check the consumer's logs for retries and dead-lettered messages."
+
+  # Lag that is worked off is not an alert.
+  - interval: 1m
+    input_series:
+      - series: 'company_kafka_consumer_lag{service="sales-api", consumer_group="sales-service", topic="inventory.warehouses.v1", partition="0", pod="a"}'
+        values: '100-5x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: KafkaConsumerLagGrowing
+        exp_alerts: []

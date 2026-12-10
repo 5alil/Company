@@ -6,6 +6,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
+using Oracle.ManagedDataAccess.Client;
 
 namespace BB.Infrastructure.Persistence;
 
@@ -27,7 +28,15 @@ public static class PlatformDatabase
             throw new InvalidOperationException($"Connection string '{name}' is not configured.");
         }
 
-        return WithPoolLimits(connectionString, configuration.GetDatabaseOptions());
+        var withLimits = WithPoolLimits(connectionString, configuration.GetDatabaseOptions());
+        // The pool's size as the connection string finally sets it, next to ODP.NET's odp.* gauges (round-3 A-08).
+        var builder = new DbConnectionStringBuilder { ConnectionString = withLimits };
+        if (int.TryParse(Convert.ToString(builder[MaxPoolSizeKey], CultureInfo.InvariantCulture), NumberStyles.Integer, CultureInfo.InvariantCulture, out var maxPoolSize))
+        {
+            DatabaseMetrics.MaxPoolSize = maxPoolSize;
+        }
+
+        return withLimits;
     }
 
     /// <summary>The validated "Database" section (defaults when it is missing).</summary>
@@ -48,10 +57,18 @@ public static class PlatformDatabase
     public static IServiceCollection AddPlatformDatabaseReadiness<TDbContext>(this IServiceCollection services, IConfiguration configuration)
         where TDbContext : DbContext
     {
+        EnableConnectionPoolMetrics();
         services.TryAddSingleton(Options.Create(configuration.GetDatabaseOptions()));
         services.AddHealthChecks().AddCheck<DatabaseReadinessCheck<TDbContext>>("database", tags: [PlatformHealth.ReadinessTag]);
         return services;
     }
+
+    /// <summary>
+    /// Makes ODP.NET publish its connection pool on the <c>Oracle.ManagedDataAccess.Core</c> meter (<c>odp.*</c>: active,
+    /// free and pooled connections), which BB.Observability exports (round-3 A-08). Process-wide, so called once from
+    /// every service's database registration.
+    /// </summary>
+    public static void EnableConnectionPoolMetrics() => OracleConfiguration.MetricsLevel = OracleMetricsLevel.ConnectionPool;
 
     internal static string WithPoolLimits(string connectionString, DatabaseOptions options)
     {

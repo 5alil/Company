@@ -1,0 +1,185 @@
+# Kafka topics as code (round-3 B-04), as Strimzi KafkaTopic resources for the cluster "company-kafka".
+# The brokers run with auto.create.topics.enable=false, so every topic a service uses, and the ".dlq" twin of every topic
+# an inbox consumes (round-2 A-03), must be here. KafkaDeployRulesTests fails when a topic in code is missing.
+#
+# Production values: 3 replicas, min.insync.replicas 2 (a write survives one broker down; producers use acks=all).
+# For a one-broker test cluster, apply with replicas 1 (see README.md).
+#
+# Partitions are decided up front, because the key decides the partition: adding partitions later moves keys and breaks
+# per-key order for records already in flight. Busy, user-keyed topics get 12; entity-keyed topics 6; per-service
+# manifests 3 (a handful of keys). Dead-letter topics have one partition (no order to keep) and 14 days to inspect.
+---
+# Warehouse integration events published by Inventory. Key = warehouse id.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: inventory.warehouses.v1
+  labels:
+    strimzi.io/cluster: company-kafka
+spec:
+  partitions: 6
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+---
+# User lifecycle events published by Identity. Key = user id.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: identity.users.v1
+  labels:
+    strimzi.io/cluster: company-kafka
+spec:
+  partitions: 12
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+---
+# Security events published by Identity for the audit trail. Key = user id, or "unknown:<user name>".
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: identity.security-events.v1
+  labels:
+    strimzi.io/cluster: company-kafka
+spec:
+  partitions: 12
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+---
+# Data changes recorded by every service for the audit trail. Key = "{Service}/{EntityType}/{EntityId}". Not compacted.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: audit.entries.v1
+  labels:
+    strimzi.io/cluster: company-kafka
+spec:
+  partitions: 12
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+---
+# Permission manifests: each service declares its permissions at startup. Key = service name; compacted.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: authz.permission-manifests.v1
+  labels:
+    strimzi.io/cluster: company-kafka
+spec:
+  partitions: 3
+  replicas: 3
+  config:
+    cleanup.policy: compact
+    min.insync.replicas: 2
+---
+# Effective permissions published by Authorization (its only writer). Key = user id; compacted, every pod rebuilds its
+# permission cache from it.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: authz.effective-permissions.v1
+  labels:
+    strimzi.io/cluster: company-kafka
+spec:
+  partitions: 12
+  replicas: 3
+  config:
+    cleanup.policy: compact
+    min.insync.replicas: 2
+---
+# Thin realtime "changed" messages for the Notification service. Key = "{realtimeTopic}/{entityId}". One hour.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: notification.realtime.v1
+  labels:
+    strimzi.io/cluster: company-kafka
+spec:
+  partitions: 6
+  replicas: 3
+  config:
+    retention.ms: 3600000
+    min.insync.replicas: 2
+---
+# Realtime topic manifests: each service declares its realtime topics at startup. Key = service name; compacted.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: notification.realtime-topics.v1
+  labels:
+    strimzi.io/cluster: company-kafka
+spec:
+  partitions: 3
+  replicas: 3
+  config:
+    cleanup.policy: compact
+    min.insync.replicas: 2
+---
+# Dead-letter topics (round-2 A-03), one per topic an inbox consumes.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: inventory.warehouses.v1.dlq
+  labels:
+    strimzi.io/cluster: company-kafka
+spec:
+  partitions: 1
+  replicas: 3
+  config:
+    retention.ms: 1209600000
+    min.insync.replicas: 2
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: identity.users.v1.dlq
+  labels:
+    strimzi.io/cluster: company-kafka
+spec:
+  partitions: 1
+  replicas: 3
+  config:
+    retention.ms: 1209600000
+    min.insync.replicas: 2
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: identity.security-events.v1.dlq
+  labels:
+    strimzi.io/cluster: company-kafka
+spec:
+  partitions: 1
+  replicas: 3
+  config:
+    retention.ms: 1209600000
+    min.insync.replicas: 2
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: audit.entries.v1.dlq
+  labels:
+    strimzi.io/cluster: company-kafka
+spec:
+  partitions: 1
+  replicas: 3
+  config:
+    retention.ms: 1209600000
+    min.insync.replicas: 2
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: authz.permission-manifests.v1.dlq
+  labels:
+    strimzi.io/cluster: company-kafka
+spec:
+  partitions: 1
+  replicas: 3
+  config:
+    retention.ms: 1209600000
+    min.insync.replicas: 2

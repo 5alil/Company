@@ -1,3 +1,4 @@
+using BB.Messaging;
 using BB.Redis;
 using BB.Security;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -45,6 +46,8 @@ public static class NotificationServiceExtensions
         services.AddSingleton<IUserIdProvider, SubjectUserIdProvider>();
         services.AddHostedService<RealtimeTopicManifestsConsumer>();
         services.AddHostedService<RealtimeChangesConsumer>();
+        // Its group commits offsets: report its lag (round-3 A-08). The topic-manifest consumer commits none.
+        services.AddKafkaConsumerLag(provider => provider.GetRequiredService<IOptions<NotificationOptions>>().Value.ConsumerGroupId);
 
         services.AddSignalR(hub =>
             {

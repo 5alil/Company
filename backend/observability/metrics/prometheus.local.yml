@@ -1,0 +1,28 @@
+# Local Prometheus (docker-compose.metrics.yml): scrapes the services running on the host with `dotnet run` (their
+# launchSettings ports) and loads the same alert rules as production. `service` = the chart's service name, as the
+# ServiceMonitor sets it in Kubernetes.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alerts.yaml
+
+scrape_configs:
+  - job_name: company
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["host.docker.internal:5087"]
+        labels: { service: sales-api, pod: local }
+      - targets: ["host.docker.internal:5071"]
+        labels: { service: inventory-api, pod: local }
+      - targets: ["host.docker.internal:5061"]
+        labels: { service: identity-api, pod: local }
+      - targets: ["host.docker.internal:5063"]
+        labels: { service: authz-api, pod: local }
+      - targets: ["host.docker.internal:5097"]
+        labels: { service: audit-api, pod: local }
+      - targets: ["host.docker.internal:5065"]
+        labels: { service: notification-api, pod: local }
+      - targets: ["host.docker.internal:5016"]
+        labels: { service: web-bff, pod: local }

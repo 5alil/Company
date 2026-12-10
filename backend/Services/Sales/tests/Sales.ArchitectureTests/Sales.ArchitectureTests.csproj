@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Sales.Domain\Sales.Domain.csproj" />
+    <ProjectReference Include="..\..\src\Sales.Contracts\Sales.Contracts.csproj" />
     <ProjectReference Include="..\..\src\Sales.Application\Sales.Application.csproj" />
     <ProjectReference Include="..\..\src\Sales.Infrastructure\Sales.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\Sales.Api\Sales.Api.csproj" />

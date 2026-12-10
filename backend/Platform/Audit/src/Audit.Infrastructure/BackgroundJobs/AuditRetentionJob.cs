@@ -1,5 +1,6 @@
 using Audit.Application.Features.Retention.Commands.PurgeExpiredRecords;
 using Audit.Domain.RetentionPolicies;
+using BB.Application.Jobs;
 using BB.Observability;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -15,9 +16,12 @@ namespace Audit.Infrastructure.BackgroundJobs;
 /// the scaffold's partition maintenance until then. A failed run is logged and tried again at the next interval.
 /// Each run is a <see cref="BackgroundRun"/> (docs/LOGGING-PLAN.md §7): its own trace, <c>labels.job: audit-retention</c>,
 /// and a failure logged once with an error id.
+/// Every pod runs the timer, but a run goes through <see cref="IJobLock"/> (round-3 A-02): one pod at a time, and a pod
+/// skips the run when another one ran it less than half an interval ago, so there is one run per cycle.
 /// </summary>
 internal sealed class AuditRetentionJob(
     IServiceScopeFactory scopeFactory,
+    IJobLock jobLock,
     IOptions<AuditRetentionOptions> options,
     TimeProvider timeProvider,
     ILogger<AuditRetentionJob> logger) : BackgroundService
@@ -56,17 +60,10 @@ internal sealed class AuditRetentionJob(
         using var run = BackgroundRun.Start(logger, JobName);
         try
         {
-            await using var scope = scopeFactory.CreateAsyncScope();
-            var result = await scope.ServiceProvider.GetRequiredService<PurgeExpiredRecordsCommandHandler>().Handle(command, stoppingToken);
-            if (result.Deleted > 0)
+            var outcome = await jobLock.RunAsync(JobName, options.Value.Interval / 2, ct => PurgeAsync(command, ct), stoppingToken);
+            if (outcome != JobLockOutcome.Ran)
             {
-                logger.LogInformation("Audit retention deleted {Count} records older than {Cutoff:o} in {Batches} batches",
-                    result.Deleted, result.CutoffUtc, result.Batches);
-            }
-            else
-            {
-                // Information, once per run (a day by default): shows that the job ran.
-                logger.LogInformation("Audit retention: no record older than {Cutoff:o}", result.CutoffUtc);
+                logger.LogInformation("Audit retention skipped on this pod: {Outcome}", outcome);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -76,6 +73,22 @@ internal sealed class AuditRetentionJob(
         catch (Exception ex)
         {
             run.Fail(ex, "it runs again at the next interval");
+        }
+    }
+
+    private async Task PurgeAsync(PurgeExpiredRecordsCommand command, CancellationToken cancellationToken)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var result = await scope.ServiceProvider.GetRequiredService<PurgeExpiredRecordsCommandHandler>().Handle(command, cancellationToken);
+        if (result.Deleted > 0)
+        {
+            logger.LogInformation("Audit retention deleted {Count} records older than {Cutoff:o} in {Batches} batches",
+                result.Deleted, result.CutoffUtc, result.Batches);
+        }
+        else
+        {
+            // Information, once per run (a day by default): shows that the job ran.
+            logger.LogInformation("Audit retention: no record older than {Cutoff:o}", result.CutoffUtc);
         }
     }
 }

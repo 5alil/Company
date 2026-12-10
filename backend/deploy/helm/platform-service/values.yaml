@@ -37,6 +37,20 @@ resources:
 
 containerPort: 8080
 
+# Prometheus (round-3 A-08, docs/METRICS.md): every .NET service serves /metrics on containerPort, to direct requests
+# only (anything that came through the ingress or Web.Bff gets 404). Turn off for an image without it (the frontend).
+metrics:
+  enabled: true
+  path: /metrics
+  # A ServiceMonitor for the Prometheus Operator (kube-prometheus-stack); it also sets the `service` label every
+  # dashboard and alert groups by. Off: the pods get prometheus.io/* annotations instead (and the scrape config must
+  # set `service` from the app.kubernetes.io/name label itself).
+  serviceMonitor:
+    enabled: true
+    interval: 30s
+    # Labels the Prometheus's serviceMonitorSelector matches, e.g. release: kube-prometheus-stack.
+    labels: {}
+
 # The image's unprivileged user: 1654 ("app") in the .NET images; 101 in the frontend's nginx-unprivileged image.
 runAsUser: 1654
 
@@ -84,7 +98,8 @@ kafka:
 
 # Schema migrations (round-2 A-09): `dotnet <Api>.dll --migrate` as a pre-install/pre-upgrade Job, once per release,
 # before any new pod starts. Old pods keep running on the new schema until they are replaced, so a migration must stay
-# backward compatible for one release (add, then drop a release later).
+# backward compatible for one release (add, then drop a release later). Identity and Authorization also seed their
+# startup data in this Job (round-3 A-02), so no pod seeds and several replicas never race on it.
 migrations:
   enabled: false
   activeDeadlineSeconds: 600

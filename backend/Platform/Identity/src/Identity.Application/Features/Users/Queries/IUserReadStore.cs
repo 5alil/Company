@@ -1,3 +1,5 @@
+using BB.Application.Paging;
+
 namespace Identity.Application.Features.Users.Queries;
 
 /// <summary>Read side of users: projects straight to DTOs (no aggregate loading). Implemented in Infrastructure.</summary>

@@ -41,7 +41,8 @@ services:
       timeout: 10s
       retries: 20
 
-  # One-shot job: creates the topics, then exits.
+  # One-shot job: creates the topics, then exits. Partitions match deploy/kafka/kafka-topics.yaml (KafkaDeployRulesTests
+  # checks it); replication factor 1 because there is one broker. "--if-not-exists" leaves an existing topic as it is.
   kafka-init:
     image: apache/kafka:4.1.0
     container_name: company-kafka-init
@@ -55,18 +56,18 @@ services:
         # Warehouse integration events published by Inventory. Key = warehouse id, so one warehouse's
         # events land on one partition and are consumed in order.
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
-          --topic inventory.warehouses.v1 --partitions 3 --replication-factor 1
+          --topic inventory.warehouses.v1 --partitions 6 --replication-factor 1
         # User lifecycle events published by Identity (registered, updated, deactivated, reactivated). Key = user id.
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
-          --topic identity.users.v1 --partitions 3 --replication-factor 1
+          --topic identity.users.v1 --partitions 12 --replication-factor 1
         # Security events published by Identity for the audit trail (sign-ins, lockouts, password changes,
         # revoked sessions). Key = user id, or "unknown:<user name>" for failed sign-ins of unknown users.
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
-          --topic identity.security-events.v1 --partitions 3 --replication-factor 1
+          --topic identity.security-events.v1 --partitions 12 --replication-factor 1
         # Data changes recorded by every service (Platform.Audit.Client, through each service's outbox) for the audit
         # trail. Key = "{Service}/{EntityType}/{EntityId}", so one record's changes stay in order. Not compacted.
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
-          --topic audit.entries.v1 --partitions 3 --replication-factor 1
+          --topic audit.entries.v1 --partitions 12 --replication-factor 1
         # Permission manifests: each service declares its permissions at startup (Platform.Authorization.Client).
         # Key = service name; compacted, so the latest manifest of every service stays for Authorization to (re)read.
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
@@ -74,12 +75,12 @@ services:
         # Effective permissions published by Authorization. Key = user id; compacted, so the topic always holds the
         # latest set of every user and each service rebuilds its in-memory cache by reading it from the beginning.
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
-          --topic authz.effective-permissions.v1 --partitions 3 --replication-factor 1 --config cleanup.policy=compact
+          --topic authz.effective-permissions.v1 --partitions 12 --replication-factor 1 --config cleanup.policy=compact
         # Thin realtime "changed" messages from every service (Platform.Notification.Client, through each service's
         # outbox) for the Notification service, which forwards them to SignalR clients. Key = "{realtimeTopic}/{entityId}".
         # Short retention (1 h): a message only matters for a moment; clients that missed it resync on reconnect.
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \
-          --topic notification.realtime.v1 --partitions 3 --replication-factor 1 --config retention.ms=3600000
+          --topic notification.realtime.v1 --partitions 6 --replication-factor 1 --config retention.ms=3600000
         # Realtime topic manifests: each service declares its realtime topics and their permissions at startup. Key =
         # service name; compacted, so every Notification pod rebuilds the list by reading it from the beginning.
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists \

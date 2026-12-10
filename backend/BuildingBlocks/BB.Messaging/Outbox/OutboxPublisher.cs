@@ -45,7 +45,12 @@ internal sealed class OutboxPublisher<TDbContext>(
     /// </summary>
     internal static readonly TimeSpan LockBusyRetryDelay = TimeSpan.FromSeconds(1);
 
+    /// <summary>How often a pod counts the pending rows for <c>company.outbox.pending</c> (not on every round).</summary>
+    internal static readonly TimeSpan BacklogMeasureInterval = TimeSpan.FromSeconds(15);
+
     private readonly KafkaOptions _options = options.Value;
+
+    private DateTimeOffset _backlogMeasuredAt = DateTimeOffset.MinValue;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -102,6 +107,7 @@ internal sealed class OutboxPublisher<TDbContext>(
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<TDbContext>();
+        await MeasureBacklogAsync(db, cancellationToken);
 
         // One pod at a time (round-2 A-01): the round runs in a transaction that holds the OUTBOX_LOCK row, so two pods
         // never send the same rows or interleave one key's messages. A pod that finds the row taken skips the round.
@@ -133,6 +139,24 @@ internal sealed class OutboxPublisher<TDbContext>(
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return sent;
+    }
+
+    /// <summary>
+    /// Every pod measures, lock or not, so the gauge stays current when the sending pod is the stuck one (round-3 A-08).
+    /// </summary>
+    private async Task MeasureBacklogAsync(TDbContext db, CancellationToken cancellationToken)
+    {
+        var now = timeProvider.GetUtcNow();
+        if (now - _backlogMeasuredAt < BacklogMeasureInterval)
+        {
+            return;
+        }
+
+        _backlogMeasuredAt = now;
+        var pending = db.Set<OutboxMessage>().Where(m => m.ProcessedAtUtc == null);
+        var count = await pending.LongCountAsync(cancellationToken);
+        var oldest = count == 0 ? null : await pending.MinAsync(m => (DateTime?)m.OccurredAtUtc, cancellationToken);
+        MessagingMetrics.RecordOutbox(typeof(TDbContext).Name, count, oldest);
     }
 
     private async Task<bool> PublishAsync(OutboxMessage message, CancellationToken cancellationToken)

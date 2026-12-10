@@ -62,7 +62,9 @@ internal sealed partial class RequestLoggingMiddleware(
         }
 
         var excluded = settings.ExcludePaths.Count > 0 ? (IEnumerable<string>)settings.ExcludePaths : DefaultExcludePaths;
-        return !excluded.Any(prefix => path.StartsWithSegments(prefix, StringComparison.OrdinalIgnoreCase));
+        // Prometheus reads /metrics every few seconds: never a request line, whatever the configuration says.
+        return !path.StartsWithSegments(Metrics.PlatformMetrics.ScrapePath, StringComparison.OrdinalIgnoreCase)
+            && !excluded.Any(prefix => path.StartsWithSegments(prefix, StringComparison.OrdinalIgnoreCase));
     }
 
     private void Write(HttpContext context, long started, bool failed)

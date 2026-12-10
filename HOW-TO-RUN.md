@@ -35,6 +35,7 @@ on top of that.
 | Kafka (KRaft) + Kafka UI | Events between services | 9092 / UI 8080 | — |
 | Valkey (Redis) + RedisInsight | Cache and coordination (two roles) | 6379 / UI 5540 | — |
 | Elasticsearch + Kibana | Technical logs (optional in dev) | 9200 / 5601 | — |
+| Prometheus + Grafana | Metrics, dashboard and alerts (optional in dev) | 9090 / 3000 | the services' `/metrics` |
 
 Every service except Identity also checks the access token against Identity (`Authentication:Authority`), so
 **Identity must be running** before anyone can sign in.
@@ -49,7 +50,8 @@ Every service except Identity also checks the access token against Identity (`Au
   Elasticsearch/Kibana).
 - **.NET SDK 10.0.404** or a later 10.0.x (`backend/global.json`).
 - **Node.js 22 LTS** or newer, with npm.
-- Free ports: 1521, 5016, 5061, 5063, 5065, 5071, 5087, 5097, 5173, 5540, 6379, 8080, 9092 (and 5601, 9200 for logs).
+- Free ports: 1521, 5016, 5061, 5063, 5065, 5071, 5087, 5097, 5173, 5540, 6379, 8080, 9092 (and 5601, 9200 for logs;
+  3000, 9090 for metrics).
 
 ### 2.2 One-time setup
 
@@ -76,6 +78,7 @@ docker exec company-oracle createAppUser AUDITLOG AuditDev123 FREEPDB1
 docker compose -f docker-compose.kafka.yml up -d          # broker :9092, creates all topics, Kafka UI :8080
 docker compose -f docker-compose.redis.yml up -d          # Valkey :6379 (password RedisDev123), RedisInsight :5540
 docker compose -f docker-compose.observability.yml up -d  # optional: Elasticsearch + Kibana :5601
+docker compose -f docker-compose.metrics.yml up -d        # optional: Prometheus :9090 + Grafana :3000
 ```
 
 **Tools and packages:**
@@ -94,6 +97,8 @@ cd ../frontend && npm install
    cd backend
    docker compose -f docker-compose.kafka.yml up -d
    docker compose -f docker-compose.redis.yml up -d
+   docker compose -f docker-compose.observability.yml up -d   # optional: logs
+   docker compose -f docker-compose.metrics.yml up -d         # optional: metrics
    ```
 
 2. **Backend**, from `backend/`, each command in its own terminal. In Development each service applies its own database
@@ -141,6 +146,7 @@ cd ../frontend && npm install
 | Realtime | open http://localhost:5173/inventory/warehouses in two tabs; add a warehouse in one: it appears in the other without a refresh |
 | Kafka | Kafka UI http://localhost:8080 → topics and consumer groups |
 | Logs (if started) | Kibana http://localhost:5601 → data view **Company logs** |
+| Metrics (if started) | Prometheus http://localhost:9090 → Status → Targets: every running service **up**; Grafana http://localhost:3000 → Dashboards → Company → **Company services** |
 
 ### 2.6 Common problems
 
@@ -161,6 +167,8 @@ Ctrl+C in each terminal, then from `backend/`:
 ```bash
 docker compose -f docker-compose.kafka.yml stop
 docker compose -f docker-compose.redis.yml stop
+docker compose -f docker-compose.observability.yml stop
+docker compose -f docker-compose.metrics.yml stop
 docker stop company-oracle
 ```
 
@@ -186,7 +194,7 @@ configuration and secrets, and real TLS.
 
 | Component | Staging minimum | Notes |
 |---|---|---|
-| Kubernetes namespace | 1 namespace, an ingress controller (e.g. NGINX Ingress) with WebSocket support | Helm charts are **not written yet** (`*/deploy/helm` are placeholders) |
+| Kubernetes namespace | 1 namespace, an ingress controller (e.g. NGINX Ingress) with WebSocket support | One Helm chart for every service: `backend/deploy/helm/platform-service`, with each service's values in `<service>/deploy/helm/values.yaml` |
 | Container registry | One registry the cluster can pull from | Images built from each `deploy/Dockerfile` |
 | Oracle | One database with one user/schema per service: `SALES`, `INVENTORY`, `IDENTITY`, `AUTHZ`, `AUDITLOG` | Own passwords, never the dev ones |
 | Kafka | 1 broker is acceptable for staging, 3 if you want to test failover | Topics must be created up front (auto-create is off), see 3.4 |
@@ -194,6 +202,7 @@ configuration and secrets, and real TLS.
 | TLS certificate | For the public host name (e.g. `staging.company.example`) | All browser traffic over HTTPS |
 | Secrets store | Kubernetes Secrets at least | For the passwords and certificates in 3.5 |
 | Elasticsearch + Kibana (recommended) | Logs shipped from stdout by Filebeat | [backend/README.md](backend/README.md#production-ecs-json-on-stdout-shipped-by-filebeat-logging-plan-9) |
+| Prometheus Operator + Grafana (recommended) | e.g. kube-prometheus-stack | The chart creates a ServiceMonitor per service; `kubectl apply -k backend/deploy/observability` adds the alert rules and the dashboard ([docs/METRICS.md](docs/METRICS.md)) |
 
 ### 3.2 Build what you deploy
 
@@ -211,13 +220,15 @@ docker build -f BFF/deploy/Dockerfile                     -t <registry>/web-bff:
 cd frontend && npm ci && npm run build      # output: frontend/dist
 ```
 
-The build context is always `backend/` (`.dockerignore` keeps `bin/` and `obj/` out). There is no CI/CD pipeline yet. The frontend `dist` needs a static host, for example an nginx container or the ingress's default backend, behind
+The build context is always `backend/` (`.dockerignore` keeps `bin/` and `obj/` out). CI (`.github/workflows/ci.yml`) builds every image on each push and pull request but does not push them to a registry yet. The frontend `dist` needs a static host, for example an nginx container or the ingress's default backend, behind
 the same host name as the API.
 
 ### 3.3 Database migrations (not automatic outside Development)
 
-Outside Development the services **do not migrate their schema on start**. Run migrations as a release step before the
-new pods start, once per service, for example as a Kubernetes Job:
+Outside Development the services **do not migrate their schema on start**. The Helm chart runs the service's image with
+`--migrate` as a pre-install / pre-upgrade Job (`migrations.enabled`): it applies the migrations and, for Identity and
+Authorization, seeds the first administrator and roles, once per release. Without the chart, run migrations as a
+release step before the new pods start, once per service, for example:
 
 ```bash
 # from backend/, one per service (Sales shown); produces a self-contained executable
@@ -231,22 +242,25 @@ idempotent SQL script with `dotnet ef migrations script --idempotent` and let a 
 
 ### 3.4 Kafka topics
 
-Create these topics before the first deploy (same settings as `backend/docker-compose.kafka.yml`, with a replication
-factor that fits your cluster):
+With Strimzi, `kubectl apply -f backend/deploy/kafka/` creates every topic, its `.dlq` twin and one Kafka user per
+service with its ACLs (replication factor 3, `min.insync.replicas` 2; see
+[backend/deploy/kafka/README.md](backend/deploy/kafka/README.md)). Without Strimzi, create the same topics by hand
+before the first deploy:
 
 | Topic | Partitions | Config |
 |---|---|---|
-| `inventory.warehouses.v1` | 3 | — |
-| `identity.users.v1` | 3 | — |
-| `identity.security-events.v1` | 3 | — |
-| `audit.entries.v1` | 3 | — |
+| `inventory.warehouses.v1` | 6 | — |
+| `identity.users.v1` | 12 | — |
+| `identity.security-events.v1` | 12 | — |
+| `audit.entries.v1` | 12 | — |
 | `authz.permission-manifests.v1` | 3 | `cleanup.policy=compact` |
-| `authz.effective-permissions.v1` | 3 | `cleanup.policy=compact` |
-| `notification.realtime.v1` | 3 | `retention.ms=3600000` |
+| `authz.effective-permissions.v1` | 12 | `cleanup.policy=compact` |
+| `notification.realtime.v1` | 6 | `retention.ms=3600000` |
 | `notification.realtime-topics.v1` | 3 | `cleanup.policy=compact` |
+| every `<topic>.dlq` | 1 | — |
 
-The partition count limits how many pods of one consumer group do work. Decide it before production, because raising
-it later breaks per-key ordering.
+The partition count limits how many pods of one consumer group do work, and raising it later breaks per-key ordering:
+a topic that needs more partitions gets a new versioned topic ([docs/EVENT-COMPATIBILITY.md](docs/EVENT-COMPATIBILITY.md)).
 
 ### 3.5 Configuration and secrets
 
@@ -296,11 +310,14 @@ secrets store, never from the image.**
 
 ### 3.7 How many pods in staging
 
-| Service | Several pods? |
+**At least 2 pods of every service** (the chart's default; `DeployRulesTests` keeps it that way), with the
+PodDisruptionBudget on:
+
+| Service | Why several pods are safe |
 |---|---|
-| Web.Bff, Notification | Yes. Their state is in Redis, and this is tested (phase C6) |
-| Identity | Yes for sign-in (key ring in Redis). Its seeder runs on every start, which is harmless but redundant |
-| Inventory, Sales, AuthZ, Audit | **Run 1 pod each for now.** Several pods work, but the outbox publisher, the audit retention job and AuthZ's snapshot reconciler run in every pod (duplicate publishing, duplicate jobs). This is fixed in the readiness-review rounds |
+| Web.Bff, Notification | Their state is in Redis, and this is tested (phase C6) |
+| Identity | Key ring and refresh locks in Redis; the seeder runs once per release in the migration Job |
+| Inventory, Sales, AuthZ, Audit | One pod at a time publishes the outbox (`OUTBOX_LOCK`); the audit retention job and AuthZ's snapshot reconciler run on one pod (`JOB_LOCK`) |
 
 ### 3.8 Smoke test after each deploy
 
@@ -309,6 +326,7 @@ secrets store, never from the image.**
 3. Add a warehouse: it appears in a second browser window without a refresh, and in the customer form's drop-down.
 4. Audit → the change is listed with your user.
 5. Kibana shows request lines from `web-bff` and the service with the same trace id.
+6. Grafana's **Company services** dashboard shows every service; no alert is firing.
 
 ---
 
@@ -325,6 +343,7 @@ Production needs everything in staging, **plus** the items below.
 | Redis-compatible server | High availability: **Sentinel** (1 primary, 2 replicas, 3 sentinels). Separate **Cache** (`allkeys-lru`, no persistence) and **Coordination** (`noeviction`, AOF) instances. TLS, password / ACL users per role, `maxclients` with headroom |
 | Oracle | HA and backups agreed with the DBA; a **connection budget**: pods × pool size per service must stay under the database's session limit |
 | Logs | Filebeat (or Elastic Agent) shipping stdout ECS JSON, 30 days retention |
+| Metrics | Prometheus (Operator) scraping the ServiceMonitors, Alertmanager routing the alerts to the on-call channel, Grafana |
 | Secrets | A real secrets store (Vault, cloud KMS, sealed secrets); per-service credentials |
 
 ### 4.2 Kubernetes settings each deployment needs
@@ -337,8 +356,8 @@ Production needs everything in staging, **plus** the items below.
 - **Resources:** requests and limits for every container.
 - **Security:** run as the non-root `app` user (`USER $APP_UID` in the Dockerfiles), read-only root filesystem where
   possible.
-- **Autoscaling:** on the right signal. For Notification that is connections per pod, which needs a metrics pipeline,
-  not CPU.
+- **Autoscaling:** on the right signal. For Notification that is connections per pod, not CPU; the metrics are in
+  Prometheus now, but an autoscaler on them (Prometheus Adapter or KEDA) is not set up.
 
 ### 4.3 Security and operations
 
@@ -351,18 +370,17 @@ Production needs everything in staging, **plus** the items below.
 
 ### 4.4 Must be fixed before go-live
 
-These are known and tracked; production with several pods of the business services is **not safe** until they are done:
+The code items of the readiness reviews are done ([docs/ROUND2-FIXES.md](docs/ROUND2-FIXES.md),
+[docs/ROUND3-FIXES.md](docs/ROUND3-FIXES.md)): one outbox publisher and one job runner at a time, migrations and
+seeders as a release Job, readiness that checks Oracle, Kafka TLS / SASL, dead-letter topics, the Helm chart, CI,
+metrics with alerts and a dashboard, idempotent creates. Still to do before go-live:
 
-| Item | Why | Where |
-|---|---|---|
-| Outbox publisher assumes one pod | Several pods publish the same rows | Astra review phase 3 |
-| Background jobs run in every pod (audit retention, snapshot reconciler) | Duplicate work and deletes | PLATFORM-CHALLENGES "State inside a pod" |
-| Migrations and seeders as a release Job, not app start | Pods race on startup; no prod home for migrations | §3.3 above; PLATFORM-CHALLENGES "Data and schema" |
-| Readiness ignores Oracle | Traffic goes to pods that cannot reach the database | PLATFORM-CHALLENGES "Kubernetes and deployment" |
-| Kafka TLS/SASL in `KafkaOptions` | Cannot connect to a secured cluster today | PLATFORM-CHALLENGES "Messaging" |
-| Poison messages retried forever, no dead-letter topic | One bad message blocks a partition | PLATFORM-CHALLENGES "Messaging" |
-| Helm charts, CI/CD pipeline | No repeatable deploy | PLATFORM-CHALLENGES "Kubernetes and deployment" |
-| Metrics, alerts, dashboards; load and failover tests | Capacity and failures unknown | PLATFORM-CHALLENGES "Observability" |
+| Item | Why |
+|---|---|
+| Install on a real cluster: fresh Strimzi install, 3 replicas of every service, pods killed under traffic | These were checked by tests and locally, never in a cluster |
+| Load and failover tests | Capacity and the behaviour when a node, broker or Redis fails are unknown |
+| The production infrastructure of §4.1 | Single copies of Oracle, Kafka, Redis or the ingress stop the whole system |
+| Pushing images from CI to a registry, a deploy pipeline | Deploys are manual today |
 
 Decisions still open: Valkey or Redis in production, the Data Protection key ring store, guaranteed (inbox)
 notifications, devices: [docs/CACHING-REALTIME-PLAN.md §12](docs/CACHING-REALTIME-PLAN.md#12-still-open).
@@ -388,7 +406,8 @@ notifications, devices: [docs/CACHING-REALTIME-PLAN.md §12](docs/CACHING-REALTI
 - [ ] Migrations applied (3.3)
 - [ ] Configuration and secrets of 3.5 (certificates: Identity signing + encryption, Data Protection)
 - [ ] Ingress routes of 3.6, no query strings in logs
-- [ ] 1 pod each of Inventory, Sales, AuthZ, Audit; any number of Web.Bff, Notification
+- [ ] 2+ pods of every service (chart default), PodDisruptionBudget on
+- [ ] Prometheus scraping the ServiceMonitors, alert rules and dashboard applied (`backend/deploy/observability`)
 - [ ] Smoke test (3.8); remove `Identity:Seed:Password` after the first deploy
 
 **Production**: everything in staging, and:
