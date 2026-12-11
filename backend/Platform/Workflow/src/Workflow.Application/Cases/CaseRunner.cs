@@ -64,6 +64,9 @@ public sealed class CaseRunner(
 
     public DateTime Now => time.GetUtcNow().UtcDateTime;
 
+    public async Task<Actor> RecipientAsync(Guid subject, CancellationToken cancellationToken) =>
+        new(subject, await store.GroupsOfAsync(subject, cancellationToken), permissions.ForSubject(subject));
+
     public async Task<Actor> ActorAsync(Guid subject, CancellationToken cancellationToken) =>
         new(subject, await store.GroupsOfAsync(subject, cancellationToken), permissions.Current);
 

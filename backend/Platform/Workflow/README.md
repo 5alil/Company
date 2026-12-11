@@ -146,3 +146,16 @@ Run `backend/Platform/Workflow/deploy/qa/oracle-online-upgrade.ps1` from PowerSh
 For application rollback, redeploy the previous application against the expanded schema. Keep feature traffic within the old application's document-size and contract limits while rollback to that version is required. A schema downgrade across Administration is disabled because the old types cannot hold all new values.
 
 If a migration job is killed, inspect Oracle's redefinition status and EF history before restarting it. A DBA should identify the original and interim tables of the interrupted operation. Abort a still-active operation using those exact names. After a completed swap, verify the original table's indexes and enabled foreign keys before removing a leftover interim table and its disabled references. A retry skips tables whose columns already have the target types. Inspect any later DDL already applied without an EF history entry before retrying. [Oracle online table redefinition](https://docs.oracle.com/en/database/oracle/oracle-database/21/admin/managing-tables.html)
+## Redriving an oversized Workflow event
+
+The Workflow publisher checks the UTF-8 bytes of the Kafka key, serialized body and header names and values against `Kafka:OutboxMaxEnvelopeBytes` (default 900,000 here). The broker can also reject a record based on its own limit. The publisher leaves the original row pending with `LAST_ERROR = 'outbox.oversize'`. Later rows for the same topic and key wait. Other keys can continue. Retention keeps unpublished rows.
+
+Use the Workflow schema to inspect the parked record IDs, topics, event types and sizes. Correct the applicable record-size limit on the publisher, producer, broker or topic and compatible consumer limits before redrive. Run the following conditional update for the reviewed row's numeric outbox ID and commit if exactly one row changed. The next publisher pass sends the original message ID and restores per-key order.
+
+```sql
+UPDATE WORKFLOW.OUTBOX_MESSAGES
+SET LAST_ERROR = NULL
+WHERE ID = :outbox_id
+  AND PROCESSED_AT_UTC IS NULL
+  AND LAST_ERROR = 'outbox.oversize';
+```

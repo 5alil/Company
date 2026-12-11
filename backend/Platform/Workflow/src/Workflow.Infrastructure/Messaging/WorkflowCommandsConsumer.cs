@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using BB.Application.Messaging;
 using BB.Domain;
@@ -34,6 +35,7 @@ internal sealed class WorkflowCommandsConsumer(
     : KafkaInboxConsumer<WorkflowDbContext>(scopeFactory, options, timeProvider, logger)
 {
     private readonly TimeProvider _time = timeProvider;
+    private readonly int? _maxEnvelopeBytes = options.Value.OutboxMaxEnvelopeBytes;
 
     protected override string Topic => WorkflowTopics.Commands;
 
@@ -60,6 +62,13 @@ internal sealed class WorkflowCommandsConsumer(
         if (string.IsNullOrWhiteSpace(command.Client) || !options.Clients.TryGetValue(command.Client, out var registration))
         {
             Answer(services, Result.Failure(WorkflowErrors.Client.Unknown), command.CommandId, eventType, command.CommandKey, command.Client);
+            return true;
+        }
+
+        if (_maxEnvelopeBytes is { } maximum && Encoding.UTF8.GetByteCount(payload) > maximum)
+        {
+            Answer(services, Result.Failure(Error.Validation("Workflow.Command.TooLarge", "The command exceeds the encoded payload limit.")),
+                command.CommandId, eventType, command.CommandKey, command.Client);
             return true;
         }
 

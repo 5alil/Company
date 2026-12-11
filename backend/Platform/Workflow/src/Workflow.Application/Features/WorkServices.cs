@@ -105,7 +105,9 @@ public sealed class TaskService(IWorkflowStore store, CaseRunner runner, Definit
             return WorkflowErrors.Task.NotCandidate;
         }
 
-        return await RunAsync(taskId, subject, (context, work, actor) => CaseEngine.Delegate(context, work, taskId, actor, to, comment), cancellationToken, expected);
+        var recipient = await runner.RecipientAsync(to, cancellationToken);
+        return await RunAsync(taskId, subject, (context, work, actor) =>
+            CaseEngine.Delegate(context, work, taskId, actor, to, comment, recipient), cancellationToken, expected);
     }
 
     /// <summary>An administrator gives the task to a person, or back to its candidates when no person is named.</summary>

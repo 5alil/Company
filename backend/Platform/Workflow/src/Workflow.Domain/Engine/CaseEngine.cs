@@ -188,7 +188,7 @@ public static class CaseEngine
         });
 
     /// <summary>The holder hands a task to another person, who holds it from then on.</summary>
-    public static Result Delegate(EngineContext context, CaseWork work, Guid taskId, Actor actor, Guid to, string? comment) =>
+    public static Result Delegate(EngineContext context, CaseWork work, Guid taskId, Actor actor, Guid to, string? comment, Actor? recipient = null) =>
         new Run(context, work, actor).Working(run =>
         {
             var task = run.TaskOf(taskId);
@@ -207,7 +207,7 @@ public static class CaseEngine
                 return WorkflowErrors.Task.NotHolder;
             }
 
-            if (to == actor.Id || run.Barred(to))
+            if (to == actor.Id || run.Barred(to) || Offered(context, work, recipient ?? Actor.Of(to), onTask: true).Count == 0)
             {
                 return WorkflowErrors.Task.NotCandidate;
             }

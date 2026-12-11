@@ -205,4 +205,6 @@ public sealed record RetentionSwept(int Cases, int TechnicalRows, int Incidents)
 public interface ICallerPermissions
 {
     IReadOnlySet<string> Current { get; }
+
+    IReadOnlySet<string> ForSubject(Guid subject) => System.Collections.Frozen.FrozenSet<string>.Empty;
 }
