@@ -51,6 +51,13 @@ public sealed class EngineContext
     /// <summary>How deep a tree of forks and calls may grow.</summary>
     public int MaxDepth { get; init; } = 8;
 
+    /// <summary>How many more attempts a failing job gets when its step does not say, and how long it waits between them.</summary>
+    public int JobRetries { get; init; } = 3;
+
+    public TimeSpan JobBackoff { get; init; } = TimeSpan.FromMinutes(1);
+
+    public TimeSpan JobMaxBackoff { get; init; } = TimeSpan.FromHours(1);
+
     /// <summary>The definition a case of the tree is pinned to.</summary>
     public PinnedDefinition Of(WorkflowCase @case)
     {
@@ -109,6 +116,10 @@ public enum FactKind
     TaskOverdue,
     TaskEscalated,
     NotificationRequested,
+    CaseSuspended,
+    CaseResumed,
+    IncidentRaised,
+    IncidentResolved,
     JobCreated,
     JobCancelled,
 }
@@ -129,6 +140,11 @@ public sealed record EngineFact(FactKind Kind, long Seq, DateTime At)
     public string? Template { get; init; }
 
     public IReadOnlyList<Guid> Recipients { get; init; } = [];
+
+    /// <summary>The incident that was opened or closed, and how it ended.</summary>
+    public Incident? Incident { get; init; }
+
+    public string? Resolution { get; init; }
 
     public WorkTask? Task { get; init; }
 
@@ -175,6 +191,22 @@ public sealed class CaseWork(
     private readonly List<HistoryEntry> _history = [];
     private readonly List<EngineFact> _facts = [];
     private readonly List<CaseWork> _children = [];
+    private readonly List<Incident> _incidents = [];
+    private readonly List<Incident> _newIncidents = [];
+
+    /// <summary>The open incidents of the case, with the ones this command opened.</summary>
+    public IReadOnlyList<Incident> Incidents => _incidents;
+
+    public IReadOnlyList<Incident> NewIncidents => _newIncidents;
+
+    /// <summary>The store hands over the open incidents it read with the case.</summary>
+    public void Adopt(IEnumerable<Incident> incidents) => _incidents.AddRange(incidents);
+
+    internal void Add(Incident incident)
+    {
+        _incidents.Add(incident);
+        _newIncidents.Add(incident);
+    }
 
     /// <summary>The case that opened this one, when it is loaded with it.</summary>
     public CaseWork? Parent { get; private set; }

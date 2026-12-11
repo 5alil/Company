@@ -6,6 +6,9 @@ public enum WorkTaskStatus
     Reserved,
     Completed,
     Cancelled,
+
+    /// <summary>Its case is suspended: nobody works it until the case is resumed.</summary>
+    Suspended,
 }
 
 public enum CandidateKind
@@ -71,7 +74,10 @@ public sealed class WorkTask
 
     public ICollection<TaskCandidate> Candidates { get; } = [];
 
-    public bool IsOpen => Status is WorkTaskStatus.Ready or WorkTaskStatus.Reserved;
+    /// <summary>What the task was before its case was suspended.</summary>
+    public WorkTaskStatus? ResumeStatus { get; internal set; }
+
+    public bool IsOpen => Status is WorkTaskStatus.Ready or WorkTaskStatus.Reserved or WorkTaskStatus.Suspended;
 }
 
 /// <summary>Who may claim a task: a person, a group (`source:CODE`) or a permission code.</summary>
@@ -92,6 +98,15 @@ public enum WorkJobStatus
     Completed,
     Failed,
     Cancelled,
+
+    /// <summary>An attempt failed; the next one is offered when its wait is over.</summary>
+    Waiting,
+
+    /// <summary>A worker took the attempt for a while.</summary>
+    Leased,
+
+    /// <summary>No attempt is left and no transition takes the failure: a person has to look at it.</summary>
+    Incident,
 }
 
 /// <summary>A piece of work a client system does for a job step; it answers with complete or fail.</summary>
@@ -131,7 +146,27 @@ public sealed class WorkJob
 
     public long Version { get; internal set; }
 
-    public bool IsOpen => Status == WorkJobStatus.Ready;
+    public const string ParkedCompleted = "Completed";
+    public const string ParkedFailedRetry = "FailedRetry";
+    public const string ParkedFailedFinal = "FailedFinal";
+
+    /// <summary>How many more attempts a failure may ask for.</summary>
+    public int RetriesLeft { get; internal set; }
+
+    /// <summary>When the next attempt is offered, while the job waits between two attempts.</summary>
+    public DateTime? NextAttemptAt { get; internal set; }
+
+    /// <summary>The worker that took the attempt, the proof it holds and until when.</summary>
+    public string? LeaseOwner { get; internal set; }
+
+    public Guid? LeaseToken { get; internal set; }
+
+    public DateTime? LeaseUntil { get; internal set; }
+
+    /// <summary>An outcome reported while the case was suspended; it is applied when the case is resumed.</summary>
+    public string? Parked { get; internal set; }
+
+    public bool IsOpen => Status is WorkJobStatus.Ready or WorkJobStatus.Waiting or WorkJobStatus.Leased or WorkJobStatus.Incident;
 }
 
 public enum HistoryKind
@@ -153,6 +188,12 @@ public enum HistoryKind
     TaskDelegated,
     TaskReassigned,
     TaskEscalated,
+    CaseSuspended,
+    CaseResumed,
+    OperatorMoved,
+    IncidentOpened,
+    IncidentResolved,
+    JobOutcomeDeferred,
     CaseCancelled,
     CaseClosed,
 }
@@ -215,6 +256,12 @@ public enum TimerKind
 
     /// <summary>Fires one entry of a task's escalation chain; the reference is the index of the entry.</summary>
     Escalation,
+
+    /// <summary>An attempt of a job ran out of time; the reference is the job and the attempt.</summary>
+    JobTimeout,
+
+    /// <summary>The wait before the next attempt of a job is over; the reference is the job and the attempt.</summary>
+    JobRetry,
 }
 
 public enum TimerStatus
@@ -223,6 +270,9 @@ public enum TimerStatus
     Fired,
     Cancelled,
     Failed,
+
+    /// <summary>Its case is suspended: the time left is kept and counts again after the resume.</summary>
+    Held,
 }
 
 /// <summary>Something the engine does later, at <see cref="DueAt"/>. Any pod may fire it; the case's row version lets one win.</summary>
@@ -263,7 +313,12 @@ public sealed class WorkTimer
 
     public long Version { get; internal set; }
 
+    /// <summary>The time that was left when the case was suspended, in seconds; negative when the timer was overdue.</summary>
+    public long? RemainingSeconds { get; internal set; }
+
     public bool IsPending => Status == TimerStatus.Pending;
+
+    public bool IsHeld => Status == TimerStatus.Held;
 
     /// <summary>After a failed attempt: try again later, or give up after the last allowed attempt.</summary>
     public void Postpone(DateTime now, TimeSpan backoff, TimeSpan maxBackoff, int maxAttempts, string error)
@@ -337,4 +392,71 @@ public sealed class AppliedRequest(string requestKey, DateTime appliedAt)
     public string RequestKey { get; private set; } = requestKey;
 
     public DateTime AppliedAt { get; private set; } = appliedAt;
+}
+
+public enum IncidentKind
+{
+    /// <summary>A data error refused a trigger.</summary>
+    MoveFailed,
+
+    /// <summary>A task has nobody who may take it.</summary>
+    NobodyResolved,
+
+    /// <summary>A job failed and has no attempt left.</summary>
+    JobRetriesExhausted,
+
+    /// <summary>A timer failed too many times and was given up.</summary>
+    TimerFailing,
+}
+
+public enum IncidentStatus
+{
+    Open,
+    Resolved,
+}
+
+/// <summary>Something that stopped a case, a task, a job or a timer, and that a person has to look at.</summary>
+public sealed class Incident
+{
+    internal Incident()
+    {
+    }
+
+    public Guid Id { get; internal set; }
+
+    public Guid CaseId { get; internal set; }
+
+    public IncidentKind Kind { get; internal set; }
+
+    /// <summary>The data error behind a failed move; none for the other kinds.</summary>
+    public string? Cause { get; internal set; }
+
+    public string Step { get; internal set; } = string.Empty;
+
+    public int StepVisit { get; internal set; }
+
+    /// <summary>The task, job or timer the incident is about.</summary>
+    public Guid? RefId { get; internal set; }
+
+    public string? Details { get; internal set; }
+
+    /// <summary>How many times the same thing happened while the incident was open.</summary>
+    public int Occurrences { get; internal set; }
+
+    public DateTime FirstSeenAt { get; internal set; }
+
+    public DateTime LastSeenAt { get; internal set; }
+
+    public IncidentStatus Status { get; internal set; }
+
+    /// <summary>How it ended: Resolved, Repaired, StepLeft or CaseClosed.</summary>
+    public string? Resolution { get; internal set; }
+
+    public DateTime? ResolvedAt { get; internal set; }
+
+    public Guid? ResolvedBy { get; internal set; }
+
+    public long Version { get; internal set; }
+
+    public bool IsOpen => Status == IncidentStatus.Open;
 }

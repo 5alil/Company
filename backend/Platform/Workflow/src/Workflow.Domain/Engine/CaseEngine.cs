@@ -84,7 +84,7 @@ public static class CaseEngine
 
     /// <summary>A candidate takes a Ready task.</summary>
     public static Result Claim(EngineContext context, CaseWork work, Guid taskId, Actor actor) =>
-        new Run(context, work, actor).Guarded(run =>
+        new Run(context, work, actor).Working(run =>
         {
             var task = run.TaskOf(taskId);
             if (task is null)
@@ -113,7 +113,7 @@ public static class CaseEngine
 
     /// <summary>The holder gives a task back to its candidates.</summary>
     public static Result Release(EngineContext context, CaseWork work, Guid taskId, Actor actor) =>
-        new Run(context, work, actor).Guarded(run =>
+        new Run(context, work, actor).Working(run =>
         {
             var task = run.TaskOf(taskId);
             if (task is null)
@@ -146,7 +146,7 @@ public static class CaseEngine
 
     /// <summary>The holder hands a task to another person, who holds it from then on.</summary>
     public static Result Delegate(EngineContext context, CaseWork work, Guid taskId, Actor actor, Guid to, string? comment) =>
-        new Run(context, work, actor).Guarded(run =>
+        new Run(context, work, actor).Working(run =>
         {
             var task = run.TaskOf(taskId);
             if (task is null)
@@ -179,7 +179,7 @@ public static class CaseEngine
     /// required; whether the caller is an administrator is decided before the engine is called.
     /// </summary>
     public static Result Reassign(EngineContext context, CaseWork work, Guid taskId, Actor administrator, Guid? to, string? reason) =>
-        new Run(context, work, administrator).Guarded(run =>
+        new Run(context, work, administrator).Working(run =>
         {
             var task = run.TaskOf(taskId);
             if (task is null)
@@ -233,7 +233,7 @@ public static class CaseEngine
 
     /// <summary>A person completes a task with one of the step's manual transitions.</summary>
     public static Result Complete(EngineContext context, CaseWork work, Guid taskId, Actor actor, ManualAction action) =>
-        new Run(context, work, actor).Guarded(run =>
+        new Run(context, work, actor).Working(run =>
         {
             var @case = work.Case;
             var task = run.TaskOf(taskId);
@@ -300,7 +300,7 @@ public static class CaseEngine
 
     /// <summary>A person takes an action the current step offers on the case itself.</summary>
     public static Result Act(EngineContext context, CaseWork work, Actor actor, ManualAction action) =>
-        new Run(context, work, actor).Guarded(run =>
+        new Run(context, work, actor).Working(run =>
         {
             if (!work.Case.IsOpen)
             {
@@ -370,45 +370,139 @@ public static class CaseEngine
             return Result.Success();
         });
 
-    /// <summary>A client system reports the result of a job; the case leaves the job step.</summary>
-    public static Result CompleteJob(EngineContext context, CaseWork work, Guid jobId, DataValue result) =>
-        new Run(context, work, null).Guarded(run =>
+    /// <summary>
+    /// Stops the whole tree for a while: its tasks cannot be worked, its timers stop counting, and what client
+    /// systems report meanwhile waits. Nothing is lost: Resume goes on from the same point.
+    /// </summary>
+    public static Result Suspend(EngineContext context, CaseWork work, string? reason, Actor? actor) =>
+        new Run(context, work, actor).Guarded(run =>
         {
-            var job = work.Jobs.FirstOrDefault(candidate => candidate.Id == jobId);
-            if (job is null)
+            if (!work.Case.IsOpen)
             {
-                return WorkflowErrors.Job.NotFound;
+                return WorkflowErrors.Case.Closed;
             }
 
-            if (!job.IsOpen)
+            if (!work.Case.IsRoot)
             {
-                return WorkflowErrors.Job.StaleAttempt;
+                return WorkflowErrors.Case.NotRoot;
             }
 
-            var step = context.Definition.StepOf(job.Step);
-            if (step.Job?.ResultInto is { } variable)
+            if (string.IsNullOrWhiteSpace(reason))
             {
-                run.Set(variable, result);
+                return WorkflowErrors.Action.InputsInvalid with { Field = "reason" };
             }
 
-            job.Status = WorkJobStatus.Completed;
-            job.Result = result.ToJson();
-            job.CompletedAt = context.Now;
-            job.Version++;
-            var transition = context.Definition.ExitsOf(job.Step)
-                .FirstOrDefault(exit => exit.Trigger == TransitionTrigger.JobCompleted && RuleEvaluator.Holds(exit.Condition, run.Scope(result)));
-            if (transition is null)
+            foreach (var member in work.Tree().Where(member => member.Case.Status == CaseStatus.Running).ToList())
             {
-                throw new EngineDataException($"No 'jobCompleted' transition of step '{job.Step}' holds.");
+                run.For(member).Hold(reason);
             }
 
-            run.Move(transition, null, null);
-            run.Advance();
             return Result.Success();
         });
 
-    /// <summary>A client system reports that a job failed for good; the case takes the matching 'jobFailed' transition.</summary>
-    public static Result FailJob(EngineContext context, CaseWork work, Guid jobId, string errorCode, string? message) =>
+    /// <summary>
+    /// The tree runs again: tasks return to their people, timers count the time that was left, and what waited is
+    /// applied — the outcome of a job, the messages a step waits for, then whatever is automatic.
+    /// </summary>
+    public static Result Resume(EngineContext context, CaseWork work, string? reason, Actor? actor) =>
+        new Run(context, work, actor).Guarded(run =>
+        {
+            if (!work.Case.IsOpen)
+            {
+                return WorkflowErrors.Case.Closed;
+            }
+
+            if (!work.Case.IsRoot)
+            {
+                return WorkflowErrors.Case.NotRoot;
+            }
+
+            if (work.Case.Status != CaseStatus.Suspended)
+            {
+                return WorkflowErrors.Case.NotSuspended;
+            }
+
+            var members = work.Tree().Where(member => member.Case.Status == CaseStatus.Suspended).ToList();
+            foreach (var member in members)
+            {
+                run.For(member).Unhold(reason);
+            }
+
+            // The root first, then its children in the order they were opened.
+            foreach (var member in members.Where(member => member.Case.Status == CaseStatus.Running))
+            {
+                run.For(member).Continue();
+            }
+
+            return Result.Success();
+        });
+
+    /// <summary>
+    /// An operator's repair: the case is put at another step of its own flow. The leftovers of the visit are closed,
+    /// no exit or transition effect runs, and the step is entered as usual.
+    /// </summary>
+    public static Result MoveTo(EngineContext context, CaseWork work, string to, string? reason, Actor? actor) =>
+        new Run(context, work, actor).Working(run =>
+        {
+            if (!work.Case.IsOpen)
+            {
+                return WorkflowErrors.Case.Closed;
+            }
+
+            if (string.IsNullOrWhiteSpace(reason))
+            {
+                return WorkflowErrors.Action.InputsInvalid with { Field = "reason" };
+            }
+
+            if (!run.Region().Contains(to))
+            {
+                return WorkflowErrors.Action.NotOffered with { Message = $"Step '{to}' is not in the flow of this case." };
+            }
+
+            run.Jump(to, reason);
+            return Result.Success();
+        });
+
+    /// <summary>
+    /// Writes down a data error that refused a trigger. Nothing of the trigger was kept, so the incident is recorded
+    /// on the case as it was read again.
+    /// </summary>
+    public static Result RecordFault(EngineContext context, CaseWork work, string cause, string details) =>
+        new Run(context, work, null).Guarded(run =>
+        {
+            if (work.Case.IsOpen)
+            {
+                run.Raise(IncidentKind.MoveFailed, cause, null, details);
+            }
+
+            return Result.Success();
+        });
+
+    /// <summary>A timer failed too many times and was given up: an incident says so, and the case goes on.</summary>
+    public static Result GiveUpTimer(EngineContext context, CaseWork work, Guid timerId, string? error) =>
+        new Run(context, work, null).Guarded(run =>
+        {
+            if (work.Case.IsOpen && work.Timers.FirstOrDefault(candidate => candidate.Id == timerId) is { Status: TimerStatus.Failed })
+            {
+                run.Raise(IncidentKind.TimerFailing, null, timerId, error);
+            }
+
+            return Result.Success();
+        });
+
+    /// <summary>An operator says the cause of an incident is gone: the engine tries again what the incident stopped.</summary>
+    public static Result ResolveIncident(EngineContext context, CaseWork work, Guid incidentId, Actor? actor) =>
+        new Run(context, work, actor).Working(run =>
+        {
+            var incident = work.Incidents.FirstOrDefault(candidate => candidate.Id == incidentId && candidate.IsOpen);
+            return incident is null ? Result.Failure(WorkflowErrors.Incident.NotFound) : run.Repair(incident);
+        });
+
+    /// <summary>
+    /// A client system reports the result of a job, from whichever attempt: work done is work done. The case leaves
+    /// the job step. On a suspended tree the result waits on the job until the tree is resumed.
+    /// </summary>
+    public static Result CompleteJob(EngineContext context, CaseWork work, Guid jobId, DataValue result, Guid? leaseToken = null) =>
         new Run(context, work, null).Guarded(run =>
         {
             var job = work.Jobs.FirstOrDefault(candidate => candidate.Id == jobId);
@@ -422,24 +516,64 @@ public static class CaseEngine
                 return WorkflowErrors.Job.StaleAttempt;
             }
 
-            job.Status = WorkJobStatus.Failed;
-            job.ErrorCode = errorCode;
-            job.LastError = message;
-            job.CompletedAt = context.Now;
-            job.Version++;
-            run.Line(HistoryKind.JobAttemptFailed, line =>
+            if (leaseToken is { } token && token != job.LeaseToken)
             {
-                line.RefId = job.Id;
-                line.Details = DataValue.MapOf(("attempt", job.Attempt), ("errorCode", errorCode)).ToJson();
-            });
-            var failed = context.Definition.ExitsOf(job.Step).Where(exit => exit.Trigger == TransitionTrigger.JobFailed).ToList();
-            var transition = failed.FirstOrDefault(exit => exit.ErrorCode == errorCode) ?? failed.FirstOrDefault(exit => exit.ErrorCode is null);
-            if (transition is not null)
-            {
-                run.Move(transition, null, null);
-                run.Advance();
+                return WorkflowErrors.Job.LeaseLost;
             }
 
+            if (job.Parked == WorkJob.ParkedCompleted)
+            {
+                return Result.Success();
+            }
+
+            if (run.Suspended)
+            {
+                run.Park(job, WorkJob.ParkedCompleted, result.ToJson(), null, null);
+                return Result.Success();
+            }
+
+            run.Finish(job, result);
+            return Result.Success();
+        });
+
+    /// <summary>
+    /// A client system reports that an attempt of a job failed. In order: the 'jobFailed' transition of this error
+    /// code; another attempt after a growing wait, when one is asked for and retries are left; the 'jobFailed'
+    /// transition of any error; else the job stops as an incident and the case waits for a person.
+    /// </summary>
+    public static Result FailJob(
+        EngineContext context, CaseWork work, Guid jobId, string errorCode, string? message, bool retry = false, int? attempt = null, Guid? leaseToken = null) =>
+        new Run(context, work, null).Guarded(run =>
+        {
+            var job = work.Jobs.FirstOrDefault(candidate => candidate.Id == jobId);
+            if (job is null)
+            {
+                return WorkflowErrors.Job.NotFound;
+            }
+
+            if (!job.IsOpen || (attempt is { } reported && reported != job.Attempt))
+            {
+                return WorkflowErrors.Job.StaleAttempt;
+            }
+
+            if (leaseToken is { } token && token != job.LeaseToken)
+            {
+                return WorkflowErrors.Job.LeaseLost;
+            }
+
+            // Nothing is being attempted, or an outcome waits already: one more failure changes nothing.
+            if (job.Status is WorkJobStatus.Incident or WorkJobStatus.Waiting || job.Parked is not null)
+            {
+                return Result.Success();
+            }
+
+            if (run.Suspended)
+            {
+                run.Park(job, retry ? WorkJob.ParkedFailedRetry : WorkJob.ParkedFailedFinal, null, errorCode, message);
+                return Result.Success();
+            }
+
+            run.Fail(job, errorCode, message, retry);
             return Result.Success();
         });
 
@@ -468,6 +602,11 @@ public static class CaseEngine
             }
 
             timer.Status = TimerStatus.Fired;
+            if (timer.Kind is TimerKind.JobTimeout or TimerKind.JobRetry)
+            {
+                return run.JobTimer(timer);
+            }
+
             if (timer.Kind == TimerKind.Escalation && task is not null)
             {
                 return run.Escalate(task, timer);
@@ -548,7 +687,7 @@ public static class CaseEngine
         var result = new Run(context, root, null).Guarded(run =>
         {
             var taken = false;
-            foreach (var (member, _) in receivers)
+            foreach (var (member, _) in run.Suspended ? [] : receivers)
             {
                 var receiver = run.For(member);
                 if (member.Case.IsOpen && receiver.Receive(message.Name, message.MessageId, message.Payload, null))
@@ -563,7 +702,7 @@ public static class CaseEngine
                 return Result.Success();
             }
 
-            if (declaration.EffectiveWhenNotAwaited == WhenNotAwaited.Refuse)
+            if (!run.Suspended && declaration.EffectiveWhenNotAwaited == WhenNotAwaited.Refuse)
             {
                 return WorkflowErrors.Message.NotAwaited;
             }
@@ -653,7 +792,7 @@ public static class CaseEngine
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(work);
-        if (!work.Case.IsOpen)
+        if (!work.Case.IsOpen || work.Root.Case.Status == CaseStatus.Suspended)
         {
             return [];
         }
@@ -663,7 +802,11 @@ public static class CaseEngine
             .Where(exit => (onTask ? exit.IsTaskAction : exit.IsCaseAction) && run.Permitted(exit, actor) && RuleEvaluator.Holds(exit.Condition, run.Scope()))];
     }
 
-    private sealed class EngineDataException(string message) : Exception(message);
+    /// <summary>Something a definition or the data of a case makes impossible; the cause is one of a closed list.</summary>
+    private sealed class EngineDataException(string message, string cause = "ValueInvalid") : Exception(message)
+    {
+        public string Cause { get; } = cause;
+    }
 
     /// <summary>What a command answers: success, or the errors that refuse it.</summary>
     private readonly struct Answer(Result result)
@@ -734,7 +877,7 @@ public static class CaseEngine
             }
             catch (EngineDataException exception)
             {
-                return Result.Failure(WorkflowErrors.Action.DataError with { Message = exception.Message });
+                return Result.Failure(WorkflowErrors.Action.DataError with { Message = exception.Cause + ": " + exception.Message });
             }
         }
 
@@ -768,7 +911,7 @@ public static class CaseEngine
         /// <summary>Takes automatic transitions until none holds or the case closes.</summary>
         public void Advance()
         {
-            for (var steps = 0; Case.IsOpen; steps++)
+            for (var steps = 0; Case.Status == CaseStatus.Running; steps++)
             {
                 var scope = Scope();
                 var next = _definition.ExitsOf(Case.Step)
@@ -780,7 +923,7 @@ public static class CaseEngine
 
                 if (steps >= _context.MaxAutomaticSteps)
                 {
-                    throw new EngineDataException($"More than {_context.MaxAutomaticSteps} automatic steps in a row.");
+                    throw new EngineDataException($"More than {_context.MaxAutomaticSteps} automatic steps in a row.", "AutoCapReached");
                 }
 
                 Move(next, null, null);
@@ -910,12 +1053,12 @@ public static class CaseEngine
             var name = block.EffectiveVersion.Number is { } number ? $"{block.Definition}@{number}" : block.Definition;
             if (!_context.Callable.TryGetValue(name, out var pinned))
             {
-                throw new EngineDataException($"Definition '{name}' has no published version to call.");
+                throw new EngineDataException($"Definition '{name}' has no published version to call.", "CalledDefinitionNotLive");
             }
 
             if (pinned.Compiled.UsesStarter && Case.StartedBy is null)
             {
-                throw new EngineDataException($"Definition '{block.Definition}' needs a person as the starter of the case.");
+                throw new EngineDataException($"Definition '{block.Definition}' needs a person as the starter of the case.", "StarterMissing");
             }
 
             var scope = Scope();
@@ -926,7 +1069,7 @@ public static class CaseEngine
             var problems = VariableRules.Check(pinned.Compiled.Document.Variables, input, whole: true);
             if (problems.Count > 0)
             {
-                throw new EngineDataException($"The input of call '{step.Code}' does not fit: {string.Join(", ", problems)}.");
+                throw new EngineDataException($"The input of call '{step.Code}' does not fit: {string.Join(", ", problems)}.", "CallInputInvalid");
             }
 
             Case.JoinExpected = 1;
@@ -939,7 +1082,7 @@ public static class CaseEngine
         {
             if (Case.Depth >= _context.MaxDepth)
             {
-                throw new EngineDataException($"A tree of cases is at most {_context.MaxDepth} levels deep.");
+                throw new EngineDataException($"A tree of cases is at most {_context.MaxDepth} levels deep.", "TreeTooDeep");
             }
 
             var child = new WorkflowCase
@@ -1056,7 +1199,7 @@ public static class CaseEngine
             }
 
             var joined = _definition.ExitsOf(step.Code).FirstOrDefault(exit => exit.Trigger == TransitionTrigger.Joined)
-                ?? throw new EngineDataException($"Step '{step.Code}' has no 'joined' transition.");
+                ?? throw new EngineDataException($"Step '{step.Code}' has no 'joined' transition.", "NoEligibleTransition");
             Move(joined, null, null);
             return true;
         }
@@ -1082,7 +1225,7 @@ public static class CaseEngine
         /// <summary>Stops the case and everything under it. A case stopped from above reports nothing to its parent.</summary>
         public void CancelBy(string reason)
         {
-            CloseWork(reason);
+            CloseWork(reason, "CaseClosed");
             CancelChildren(reason, detachedToo: true);
             DropMessages();
             Case.Status = CaseStatus.Cancelled;
@@ -1173,6 +1316,11 @@ public static class CaseEngine
         {
             // The root keeps the messages of the whole tree; any of its cases may be the one that waits for one.
             var holder = _work.Root;
+            if (Suspended)
+            {
+                return;
+            }
+
             foreach (var kept in holder.Messages.OrderBy(message => message.ReceivedAt).ToList())
             {
                 if (!Case.IsOpen)
@@ -1202,10 +1350,15 @@ public static class CaseEngine
         }
 
         /// <summary>Cancels the open tasks, jobs and timers of the case: the step that made them is being left.</summary>
-        public void CloseWork(string childReason = "ParentMoved")
+        public void CloseWork(string childReason = "ParentMoved", string resolution = "StepLeft")
         {
             CancelChildren(childReason, detachedToo: false);
-            foreach (var timer in _work.Timers.Where(timer => timer.IsPending))
+            foreach (var incident in _work.Incidents.Where(known => known.IsOpen).ToList())
+            {
+                Settle(incident, resolution);
+            }
+
+            foreach (var timer in _work.Timers.Where(timer => timer.Status is TimerStatus.Pending or TimerStatus.Held or TimerStatus.Failed))
             {
                 timer.Status = TimerStatus.Cancelled;
                 timer.Version++;
@@ -1260,6 +1413,10 @@ public static class CaseEngine
             {
                 Assign(task, single, HistoryKind.TaskAllocated, "Allocated");
             }
+            else if (candidates.Count == 0)
+            {
+                Raise(IncidentKind.NobodyResolved, null, task.Id, null);
+            }
         }
 
         /// <summary>One task of the step with its candidates, its due time and the timers of its escalation chain.</summary>
@@ -1306,7 +1463,7 @@ public static class CaseEngine
         {
             LiteralDuration literal => literal.Period.Total,
             ReferenceDuration reference when RuleEvaluator.Read(reference.Path, Scope()) is DataText text && IsoPeriod.TryParse(text.Value, out var period) => period.Total,
-            _ => throw new EngineDataException("The 'after' of an escalation entry is not a duration."),
+            _ => throw new EngineDataException("The 'after' of an escalation entry is not a duration.", "DeadlineUnresolved"),
         };
 
         public void Assign(WorkTask task, Guid person, HistoryKind kind, string cause)
@@ -1321,6 +1478,10 @@ public static class CaseEngine
                 line.Subject = person;
             });
             Tell(FactKind.TaskAssigned, fact => fact with { Task = task, Subject = person, Cause = cause });
+            foreach (var incident in _work.Incidents.Where(known => known.IsOpen && known.Kind == IncidentKind.NobodyResolved && known.RefId == task.Id).ToList())
+            {
+                Settle(incident, "Repaired");
+            }
         }
 
         private void CreateJob(Step step, JobBlock block)
@@ -1339,11 +1500,11 @@ public static class CaseEngine
                 Input = new DataMap(input).ToJson(),
                 Status = WorkJobStatus.Ready,
                 Attempt = 1,
-                DeadlineAt = _context.Now + (Period(block.Timeout) ?? _context.JobTimeout),
+                RetriesLeft = block.Retries ?? _context.JobRetries,
                 CreatedAt = _context.Now,
             };
             _work.Add(job);
-            Tell(FactKind.JobCreated, fact => fact with { Job = job });
+            Offer(job);
         }
 
         private DateTime? Due(TaskBlock block) =>
@@ -1364,7 +1525,7 @@ public static class CaseEngine
                         return period.Total;
                     }
 
-                    throw new EngineDataException($"'{reference.Path}' is not a duration.");
+                    throw new EngineDataException($"'{reference.Path}' is not a duration.", "DeadlineUnresolved");
                 default:
                     return null;
             }
@@ -1572,7 +1733,7 @@ public static class CaseEngine
             }
 
             var deadlock = _definition.ExitsOf(step.Code).FirstOrDefault(exit => exit.Trigger == TransitionTrigger.Deadlock)
-                ?? throw new EngineDataException($"No vote of step '{step.Code}' can win any more, and the step has no 'deadlock' transition.");
+                ?? throw new EngineDataException($"No vote of step '{step.Code}' can win any more, and the step has no 'deadlock' transition.", "NoEligibleTransition");
             Move(deadlock, null, null);
             return true;
         }
@@ -1724,6 +1885,382 @@ public static class CaseEngine
                 line.CommentText = note;
             });
             Tell(FactKind.TaskAssigned, fact => fact with { Task = task, Subject = person, Cause = cause });
+            foreach (var incident in _work.Incidents.Where(known => known.IsOpen && known.Kind == IncidentKind.NobodyResolved && known.RefId == task.Id).ToList())
+            {
+                Settle(incident, "Repaired");
+            }
+        }
+
+        // ---- jobs -----------------------------------------------------------------------------------------------
+
+        private static string RefOf(WorkJob job) => job.Id.ToString("D") + ":" + job.Attempt.ToString(CultureInfo.InvariantCulture);
+
+        private JobBlock BlockOf(WorkJob job) =>
+            _definition.StepOf(job.Step).Job ?? throw new EngineDataException($"Step '{job.Step}' has no job.");
+
+        private void CancelTimersOf(WorkJob job)
+        {
+            var prefix = job.Id.ToString("D") + ":";
+            foreach (var timer in _work.Timers.Where(timer => (timer.IsPending || timer.IsHeld) && timer.Ref.StartsWith(prefix, StringComparison.Ordinal)))
+            {
+                timer.Status = TimerStatus.Cancelled;
+                timer.Version++;
+            }
+        }
+
+        /// <summary>Offers the current attempt of a job: it is Ready, announced, and bounded by its timeout.</summary>
+        private void Offer(WorkJob job)
+        {
+            job.Status = WorkJobStatus.Ready;
+            job.NextAttemptAt = null;
+            job.LeaseOwner = null;
+            job.LeaseToken = null;
+            job.LeaseUntil = null;
+            job.DeadlineAt = _context.Now + (Period(BlockOf(job).Timeout) ?? _context.JobTimeout);
+            job.Version++;
+            AddTimer(TimerKind.JobTimeout, RefOf(job), null, job.DeadlineAt);
+            Tell(FactKind.JobCreated, fact => fact with { Job = job });
+        }
+
+        /// <summary>The job is done: its result goes into its variable and the case takes its 'jobCompleted' transition.</summary>
+        public void Finish(WorkJob job, DataValue result)
+        {
+            if (BlockOf(job).ResultInto is { } variable)
+            {
+                Set(variable, result);
+            }
+
+            job.Status = WorkJobStatus.Completed;
+            job.Result = result.ToJson();
+            job.Parked = null;
+            job.CompletedAt = _context.Now;
+            job.Version++;
+            foreach (var incident in _work.Incidents.Where(known => known.IsOpen && known.Kind == IncidentKind.JobRetriesExhausted && known.RefId == job.Id).ToList())
+            {
+                Settle(incident, "Repaired");
+            }
+
+            var transition = _definition.ExitsOf(job.Step)
+                .FirstOrDefault(exit => exit.Trigger == TransitionTrigger.JobCompleted && RuleEvaluator.Holds(exit.Condition, Scope(result)))
+                ?? throw new EngineDataException($"No 'jobCompleted' transition of step '{job.Step}' holds.", "NoEligibleTransition");
+            Move(transition, null, null);
+            Advance();
+        }
+
+        /// <summary>An attempt failed: a transition takes the failure, another attempt is planned, or the job stops as an incident.</summary>
+        public void Fail(WorkJob job, string errorCode, string? message, bool retry)
+        {
+            job.ErrorCode = errorCode;
+            job.LastError = message is { Length: > 2000 } ? message[..2000] : message;
+            job.Parked = null;
+            job.Version++;
+            Line(HistoryKind.JobAttemptFailed, line =>
+            {
+                line.RefId = job.Id;
+                line.Details = DataValue.MapOf(("attempt", job.Attempt), ("errorCode", errorCode)).ToJson();
+            });
+            var scope = Scope();
+            var exits = _definition.ExitsOf(job.Step).Where(exit => exit.Trigger == TransitionTrigger.JobFailed && RuleEvaluator.Holds(exit.Condition, scope)).ToList();
+            var named = exits.FirstOrDefault(exit => exit.ErrorCode == errorCode);
+            if (named is null && retry && job.RetriesLeft > 0)
+            {
+                // The wait doubles with every failed attempt, up to a ceiling.
+                CancelTimersOf(job);
+                var wait = (Period(BlockOf(job).Backoff) ?? _context.JobBackoff) * Math.Pow(2, Math.Min(job.Attempt - 1, 20));
+                job.Status = WorkJobStatus.Waiting;
+                job.RetriesLeft--;
+                job.Attempt++;
+                job.LeaseOwner = null;
+                job.LeaseToken = null;
+                job.LeaseUntil = null;
+                job.NextAttemptAt = _context.Now + (wait < _context.JobMaxBackoff ? wait : _context.JobMaxBackoff);
+                AddTimer(TimerKind.JobRetry, RefOf(job), null, job.NextAttemptAt.Value);
+                return;
+            }
+
+            if ((named ?? exits.FirstOrDefault(exit => exit.ErrorCode is null)) is { } transition)
+            {
+                job.Status = WorkJobStatus.Failed;
+                job.CompletedAt = _context.Now;
+                Move(transition, null, null);
+                Advance();
+                return;
+            }
+
+            CancelTimersOf(job);
+            job.Status = WorkJobStatus.Incident;
+            Raise(IncidentKind.JobRetriesExhausted, null, job.Id, errorCode);
+        }
+
+        /// <summary>A timer of a job fires: the attempt ran out of time, or the wait before the next attempt is over.</summary>
+        public Result JobTimer(WorkTimer timer)
+        {
+            var job = _work.Jobs.FirstOrDefault(candidate => RefOf(candidate) == timer.Ref);
+            if (job is null || !job.IsOpen || job.Parked is not null)
+            {
+                timer.Status = TimerStatus.Cancelled;
+            }
+            else if (timer.Kind == TimerKind.JobRetry)
+            {
+                if (job.Status == WorkJobStatus.Waiting)
+                {
+                    Offer(job);
+                }
+            }
+            else if (job.Status is WorkJobStatus.Ready or WorkJobStatus.Leased)
+            {
+                Fail(job, "Timeout", "The attempt ran out of time.", retry: true);
+            }
+
+            return Result.Success();
+        }
+
+        /// <summary>The tree is suspended: the outcome waits on the job and is applied when the tree is resumed.</summary>
+        public void Park(WorkJob job, string outcome, string? result, string? errorCode, string? message)
+        {
+            job.Parked = outcome;
+            job.Result = result ?? job.Result;
+            job.ErrorCode = errorCode ?? job.ErrorCode;
+            job.LastError = message ?? job.LastError;
+            job.Version++;
+            Line(HistoryKind.JobOutcomeDeferred, line =>
+            {
+                line.RefId = job.Id;
+                line.Details = DataValue.MapOf(("outcome", outcome)).ToJson();
+            });
+        }
+
+        // ---- suspend, resume, move ------------------------------------------------------------------------------
+
+        /// <summary>The tree this case belongs to is suspended.</summary>
+        public bool Suspended => _work.Root.Case.Status == CaseStatus.Suspended;
+
+        /// <summary>A command of a person or an operator that needs a running tree.</summary>
+        public Result Working(Func<Run, Answer> command) =>
+            Suspended ? Result.Failure(WorkflowErrors.Case.Suspended) : Guarded(command);
+
+        public void Hold(string reason)
+        {
+            Case.Status = CaseStatus.Suspended;
+            foreach (var task in _work.Tasks.Where(task => task.Status is WorkTaskStatus.Ready or WorkTaskStatus.Reserved))
+            {
+                task.ResumeStatus = task.Status;
+                task.Status = WorkTaskStatus.Suspended;
+                task.Version++;
+            }
+
+            foreach (var timer in _work.Timers.Where(timer => timer.IsPending))
+            {
+                timer.Status = TimerStatus.Held;
+                timer.RemainingSeconds = (long)(timer.DueAt - _context.Now).TotalSeconds;
+                timer.LeaseOwner = null;
+                timer.LeaseUntil = null;
+                timer.Version++;
+            }
+
+            Line(HistoryKind.CaseSuspended, line => line.CommentText = reason);
+            Tell(FactKind.CaseSuspended, fact => fact with { Reason = reason });
+        }
+
+        public void Unhold(string? reason)
+        {
+            Case.Status = CaseStatus.Running;
+            foreach (var task in _work.Tasks.Where(task => task.Status == WorkTaskStatus.Suspended))
+            {
+                task.Status = task.ResumeStatus ?? WorkTaskStatus.Ready;
+                task.ResumeStatus = null;
+                task.Version++;
+            }
+
+            foreach (var timer in _work.Timers.Where(timer => timer.IsHeld))
+            {
+                timer.Status = TimerStatus.Pending;
+                timer.DueAt = _context.Now + TimeSpan.FromSeconds(Math.Max(0, timer.RemainingSeconds ?? 0));
+                timer.RemainingSeconds = null;
+                timer.Version++;
+
+                // A deadline moves with the timer that marks it: the suspension costs nobody any time.
+                if (timer.Kind == TimerKind.TaskDue && timer.TaskId is { } taskId && TaskOf(taskId) is { } task)
+                {
+                    task.DueAt = timer.DueAt;
+                }
+                else if (timer.Kind == TimerKind.JobTimeout && _work.Jobs.FirstOrDefault(candidate => RefOf(candidate) == timer.Ref) is { } job)
+                {
+                    job.DeadlineAt = timer.DueAt;
+                }
+            }
+
+            Line(HistoryKind.CaseResumed, line => line.CommentText = reason);
+            Tell(FactKind.CaseResumed, fact => fact);
+        }
+
+        /// <summary>After a resume: the outcome that waited on the job, the kept messages the step waits for, then whatever is automatic.</summary>
+        public void Continue()
+        {
+            if (_work.Jobs.FirstOrDefault(candidate => candidate.IsOpen && candidate.Parked is not null) is { } job)
+            {
+                if (job.Parked == WorkJob.ParkedCompleted)
+                {
+                    Finish(job, job.Result is { } json ? DataValue.Parse(json) : DataValue.Null);
+                }
+                else
+                {
+                    Fail(job, job.ErrorCode ?? "FAILED", job.LastError, retry: job.Parked == WorkJob.ParkedFailedRetry);
+                }
+            }
+
+            if (Case.Status == CaseStatus.Running)
+            {
+                OfferKept();
+                Advance();
+            }
+        }
+
+        /// <summary>The steps of the flow this case runs: the main flow for a root or a called case, its own branch for a branch.</summary>
+        public HashSet<string> Region()
+        {
+            var start = _definition.Start.Code;
+            if (Case.BranchCode is { } branch && Case.ParentStep is { } fork)
+            {
+                start = _definition.FindStep(fork)?.Branches.OrEmpty().FirstOrDefault(candidate => candidate.Code == branch)?.Start ?? start;
+            }
+
+            var seen = new HashSet<string>(StringComparer.Ordinal) { start };
+            var open = new Queue<string>([start]);
+            while (open.Count > 0)
+            {
+                foreach (var exit in _definition.ExitsOf(open.Dequeue()).Where(exit => seen.Add(exit.To)))
+                {
+                    open.Enqueue(exit.To);
+                }
+            }
+
+            return seen;
+        }
+
+        public void Jump(string to, string reason)
+        {
+            var from = Case.Step;
+            var target = _definition.StepOf(to);
+            CloseWork();
+            Case.Participants = "{}";
+            Case.PreviousStep = from;
+            Case.Step = target.Code;
+            Case.StepVisit++;
+            Case.StepEnteredAt = _context.Now;
+            Line(HistoryKind.OperatorMoved, line =>
+            {
+                line.FromStep = from;
+                line.ToStep = target.Code;
+                line.CommentText = reason;
+            });
+            Tell(FactKind.StepChanged, fact => fact with { FromStep = from, ToStep = target.Code, Trigger = "operator" });
+            Enter(target);
+            Advance();
+        }
+
+        // ---- incidents ------------------------------------------------------------------------------------------
+
+        /// <summary>Opens an incident on the case, or counts one more occurrence of the one that is open already.</summary>
+        public Incident Raise(IncidentKind kind, string? cause, Guid? refId, string? details)
+        {
+            var text = details is { Length: > 2000 } ? details[..2000] : details;
+            var open = _work.Incidents.FirstOrDefault(known =>
+                known.IsOpen && known.Kind == kind && known.Cause == cause && known.RefId == refId && known.StepVisit == Case.StepVisit);
+            if (open is not null)
+            {
+                open.Occurrences++;
+                open.LastSeenAt = _context.Now;
+                open.Details = text ?? open.Details;
+                open.Version++;
+                return open;
+            }
+
+            var incident = new Incident
+            {
+                Id = Guid.NewGuid(),
+                CaseId = Case.Id,
+                Kind = kind,
+                Cause = cause,
+                Step = Case.Step,
+                StepVisit = Case.StepVisit,
+                RefId = refId,
+                Details = text,
+                Occurrences = 1,
+                FirstSeenAt = _context.Now,
+                LastSeenAt = _context.Now,
+                Status = IncidentStatus.Open,
+            };
+            _work.Add(incident);
+            Line(HistoryKind.IncidentOpened, line =>
+            {
+                line.RefId = incident.Id;
+                line.Details = DataValue.MapOf(("kind", kind.ToString()), ("cause", cause ?? string.Empty)).ToJson();
+            });
+            Tell(FactKind.IncidentRaised, fact => fact with { Incident = incident });
+            return incident;
+        }
+
+        public void Settle(Incident incident, string resolution)
+        {
+            incident.Status = IncidentStatus.Resolved;
+            incident.Resolution = resolution;
+            incident.ResolvedAt = _context.Now;
+            incident.ResolvedBy = _actor?.Id;
+            incident.Version++;
+            Line(HistoryKind.IncidentResolved, line =>
+            {
+                line.RefId = incident.Id;
+                line.Details = DataValue.MapOf(("resolution", resolution)).ToJson();
+            });
+            Tell(FactKind.IncidentResolved, fact => fact with { Incident = incident, Resolution = resolution });
+        }
+
+        /// <summary>Tries again what the incident stopped. A cause that is still there refuses the repair.</summary>
+        public Result Repair(Incident incident)
+        {
+            switch (incident.Kind)
+            {
+                case IncidentKind.NobodyResolved
+                    when incident.RefId is { } taskId && TaskOf(taskId) is { IsOpen: true } task && _definition.StepOf(task.Step).Task is { } block:
+                    var candidates = Candidates(block.Actors ?? _definition.FindQueue(block.Queue)?.Audience);
+                    if (candidates.Count == 0)
+                    {
+                        candidates = Candidates(block.Fallback);
+                    }
+
+                    if (candidates.Count == 0)
+                    {
+                        return Result.Failure(WorkflowErrors.Incident.StillFailing);
+                    }
+
+                    foreach (var (kind, value) in candidates.Where(added => !task.Candidates.Any(old => old.Kind == added.Kind && old.Value == added.Value)).ToList())
+                    {
+                        task.Candidates.Add(new TaskCandidate { Kind = kind, Value = value });
+                    }
+
+                    task.Version++;
+                    Settle(incident, "Repaired");
+                    return Result.Success();
+
+                case IncidentKind.JobRetriesExhausted
+                    when incident.RefId is { } jobId && _work.Jobs.FirstOrDefault(candidate => candidate.Id == jobId) is { Status: WorkJobStatus.Incident } job:
+                    job.RetriesLeft = BlockOf(job).Retries ?? _context.JobRetries;
+                    job.Attempt++;
+                    Offer(job);
+                    break;
+
+                case IncidentKind.TimerFailing
+                    when incident.RefId is { } timerId && _work.Timers.FirstOrDefault(candidate => candidate.Id == timerId) is { Status: TimerStatus.Failed } timer:
+                    timer.Attempts = 0;
+                    timer.Status = TimerStatus.Pending;
+                    timer.DueAt = _context.Now;
+                    timer.Version++;
+                    break;
+            }
+
+            Settle(incident, "Resolved");
+            return Result.Success();
         }
 
         public static bool IsCandidate(WorkTask task, Actor actor)

@@ -159,6 +159,8 @@ internal sealed class WorkJobConfiguration : IEntityTypeConfiguration<WorkJob>
         builder.Property(j => j.Input).IsRequired();
         builder.Property(j => j.ErrorCode).HasMaxLength(Columns.Code);
         builder.Property(j => j.LastError).HasMaxLength(Columns.Text);
+        builder.Property(j => j.LeaseOwner).HasMaxLength(Columns.Key);
+        builder.Property(j => j.Parked).HasMaxLength(Columns.Code);
         builder.Property(j => j.Version).IsConcurrencyToken();
         builder.HasOne<WorkflowCase>().WithMany().HasForeignKey(j => j.CaseId).HasConstraintName("FK_JOBS_CASE").OnDelete(DeleteBehavior.Restrict);
         builder.HasIndex(j => new { j.CaseId, j.StepVisit }).IsUnique().HasDatabaseName("UX_JOBS_CASE_VISIT");
@@ -223,6 +225,25 @@ internal sealed class ManagerRelationConfiguration : IEntityTypeConfiguration<Ma
         builder.Property(m => m.Source).HasMaxLength(Columns.Code);
         builder.Property(m => m.Relation).HasMaxLength(Columns.Code);
         Columns.Conventions(builder);
+    }
+}
+
+internal sealed class IncidentConfiguration : IEntityTypeConfiguration<Incident>
+{
+    public void Configure(EntityTypeBuilder<Incident> builder)
+    {
+        builder.ToTable("INCIDENTS");
+        builder.HasKey(i => i.Id).HasName("PK_INCIDENTS");
+        builder.Property(i => i.Id).ValueGeneratedNever();
+        builder.Property(i => i.Cause).HasMaxLength(Columns.Code);
+        builder.Property(i => i.Step).HasMaxLength(Columns.Code).IsRequired();
+        builder.Property(i => i.Details).HasMaxLength(Columns.Text);
+        builder.Property(i => i.Resolution).HasMaxLength(Columns.Code);
+        builder.Property(i => i.Version).IsConcurrencyToken();
+        builder.HasOne<WorkflowCase>().WithMany().HasForeignKey(i => i.CaseId).HasConstraintName("FK_INCIDENTS_CASE").OnDelete(DeleteBehavior.Restrict);
+        builder.HasIndex(i => new { i.CaseId, i.Status }).HasDatabaseName("IX_INCIDENTS_CASE");
+        builder.HasIndex(i => new { i.Status, i.LastSeenAt }).HasDatabaseName("IX_INCIDENTS_OPEN");
+        Columns.Conventions(builder, (nameof(Incident.Version), "ROW_VERSION"));
     }
 }
 

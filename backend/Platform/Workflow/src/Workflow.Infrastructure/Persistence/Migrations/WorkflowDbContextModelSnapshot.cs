@@ -336,6 +336,94 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                     b.ToTable("HISTORY", "WORKFLOW");
                 });
 
+            modelBuilder.Entity("Workflow.Domain.Cases.Incident", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("ID");
+
+                    b.Property<Guid>("CaseId")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("CASE_ID");
+
+                    b.Property<string>("Cause")
+                        .HasMaxLength(100)
+                        .HasColumnType("NVARCHAR2(100)")
+                        .HasColumnName("CAUSE");
+
+                    b.Property<string>("Details")
+                        .HasMaxLength(2000)
+                        .HasColumnType("NVARCHAR2(2000)")
+                        .HasColumnName("DETAILS");
+
+                    b.Property<DateTime>("FirstSeenAt")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("FIRST_SEEN_AT");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("NVARCHAR2(30)")
+                        .HasColumnName("KIND");
+
+                    b.Property<DateTime>("LastSeenAt")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("LAST_SEEN_AT");
+
+                    b.Property<int>("Occurrences")
+                        .HasColumnType("NUMBER(10)")
+                        .HasColumnName("OCCURRENCES");
+
+                    b.Property<Guid?>("RefId")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("REF_ID");
+
+                    b.Property<string>("Resolution")
+                        .HasMaxLength(100)
+                        .HasColumnType("NVARCHAR2(100)")
+                        .HasColumnName("RESOLUTION");
+
+                    b.Property<DateTime?>("ResolvedAt")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("RESOLVED_AT");
+
+                    b.Property<Guid?>("ResolvedBy")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("RESOLVED_BY");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("NVARCHAR2(30)")
+                        .HasColumnName("STATUS");
+
+                    b.Property<string>("Step")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("NVARCHAR2(100)")
+                        .HasColumnName("STEP");
+
+                    b.Property<int>("StepVisit")
+                        .HasColumnType("NUMBER(10)")
+                        .HasColumnName("STEP_VISIT");
+
+                    b.Property<long>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("NUMBER(19)")
+                        .HasColumnName("ROW_VERSION");
+
+                    b.HasKey("Id")
+                        .HasName("PK_INCIDENTS");
+
+                    b.HasIndex("CaseId", "Status")
+                        .HasDatabaseName("IX_INCIDENTS_CASE");
+
+                    b.HasIndex("Status", "LastSeenAt")
+                        .HasDatabaseName("IX_INCIDENTS_OPEN");
+
+                    b.ToTable("INCIDENTS", "WORKFLOW");
+                });
+
             modelBuilder.Entity("Workflow.Domain.Cases.KeptMessage", b =>
                 {
                     b.Property<Guid>("Id")
@@ -448,9 +536,35 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                         .HasColumnType("NVARCHAR2(2000)")
                         .HasColumnName("LAST_ERROR");
 
+                    b.Property<string>("LeaseOwner")
+                        .HasMaxLength(200)
+                        .HasColumnType("NVARCHAR2(200)")
+                        .HasColumnName("LEASE_OWNER");
+
+                    b.Property<Guid?>("LeaseToken")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("LEASE_TOKEN");
+
+                    b.Property<DateTime?>("LeaseUntil")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("LEASE_UNTIL");
+
+                    b.Property<DateTime?>("NextAttemptAt")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("NEXT_ATTEMPT_AT");
+
+                    b.Property<string>("Parked")
+                        .HasMaxLength(100)
+                        .HasColumnType("NVARCHAR2(100)")
+                        .HasColumnName("PARKED");
+
                     b.Property<string>("Result")
                         .HasColumnType("NVARCHAR2(2000)")
                         .HasColumnName("RESULT");
+
+                    b.Property<int>("RetriesLeft")
+                        .HasColumnType("NUMBER(10)")
+                        .HasColumnName("RETRIES_LEFT");
 
                     b.Property<string>("Status")
                         .IsRequired()
@@ -552,6 +666,11 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                         .HasColumnType("NVARCHAR2(100)")
                         .HasColumnName("QUEUE_CODE");
 
+                    b.Property<string>("ResumeStatus")
+                        .HasMaxLength(30)
+                        .HasColumnType("NVARCHAR2(30)")
+                        .HasColumnName("RESUME_STATUS");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(30)
@@ -647,6 +766,10 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("NVARCHAR2(100)")
                         .HasColumnName("REF");
+
+                    b.Property<long?>("RemainingSeconds")
+                        .HasColumnType("NUMBER(19)")
+                        .HasColumnName("REMAINING_SECONDS");
 
                     b.Property<string>("Status")
                         .IsRequired()
@@ -1065,6 +1188,16 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("FK_HISTORY_CASE");
+                });
+
+            modelBuilder.Entity("Workflow.Domain.Cases.Incident", b =>
+                {
+                    b.HasOne("Workflow.Domain.Cases.WorkflowCase", null)
+                        .WithMany()
+                        .HasForeignKey("CaseId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_INCIDENTS_CASE");
                 });
 
             modelBuilder.Entity("Workflow.Domain.Cases.KeptMessage", b =>

@@ -143,6 +143,10 @@ public sealed class TimerService(IWorkflowStore store, CaseRunner runner)
         return run.IsSuccess ? Result.Success() : Result.Failure([.. run.Errors]);
     }
 
+    /// <summary>A timer was given up after too many failures: an incident on its case says so.</summary>
+    public async Task GiveUpAsync(Guid caseId, Guid timerId, string? error, CancellationToken cancellationToken) =>
+        await runner.RunAsync(caseId, null, null, (context, work) => CaseEngine.GiveUpTimer(context, work, timerId, error), cancellationToken);
+
     /// <summary>
     /// Messages kept for a business key before its case existed come under the case that is open for the key now.
     /// False when no case is open for it yet.

@@ -31,9 +31,21 @@ public sealed record CancelCaseRequest(string? Reason);
 
 public sealed record VariablesRequest(JsonElement? Variables);
 
-public sealed record CompleteJobRequest(JsonElement? Result);
+public sealed record CompleteJobRequest(JsonElement? Result, Guid? LeaseToken = null);
 
-public sealed record FailJobRequest(string? ErrorCode, string? Message);
+/// <summary>Why a case is suspended or resumed.</summary>
+public sealed record ReasonRequest(string? Reason);
+
+/// <summary>Where an operator puts a case, and why.</summary>
+public sealed record MoveCaseRequest(string? To, string? Reason);
+
+/// <summary>The job types a worker serves, how many jobs it takes and for how long.</summary>
+public sealed record ActivateJobsRequest(IReadOnlyList<string>? Types, int? Max, int? LeaseSeconds, string? Worker);
+
+/// <summary>The lease a worker holds on a job and how much longer it needs.</summary>
+public sealed record ExtendJobRequest(Guid LeaseToken, int? LeaseSeconds);
+
+public sealed record FailJobRequest(string? ErrorCode, string? Message, bool? Retry = null, int? Attempt = null, Guid? LeaseToken = null);
 
 public sealed record MessageRequest(Guid MessageId, string Name, Guid? CaseId, string? DefinitionKey, string? BusinessKey, string? Scope, JsonElement? Payload);
 
@@ -98,6 +110,22 @@ public static class WorkflowEndpoints
             .WithIdempotency()
             .WithName("CancelCase").WithSummary("Stop a case; its open tasks and jobs are cancelled")
             .RequirePermission(WorkflowPermissions.CasesOperate);
+        cases.MapPost("/{id:guid}/suspend", async (Guid id, ReasonRequest? request, CaseService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.SuspendAsync(id, request?.Reason, user.UserId, null, ct)))
+            .WithIdempotency()
+            .WithName("SuspendCase").WithSummary("Stop a case and its whole tree for a while; nothing is lost")
+            .WithDescription("Tasks cannot be worked, timers stop counting, and what client systems report meanwhile waits until the case is resumed.")
+            .RequirePermission(WorkflowPermissions.CasesOperate);
+        cases.MapPost("/{id:guid}/resume", async (Guid id, ReasonRequest? request, CaseService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.ResumeAsync(id, request?.Reason, user.UserId, null, ct)))
+            .WithIdempotency()
+            .WithName("ResumeCase").WithSummary("Let a suspended case run again; what waited meanwhile is applied")
+            .RequirePermission(WorkflowPermissions.CasesOperate);
+        cases.MapPost("/{id:guid}/move", async (Guid id, MoveCaseRequest request, CaseService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.MoveAsync(id, request.To, request.Reason, user.UserId, null, ct)))
+            .WithIdempotency()
+            .WithName("MoveCase").WithSummary("An operator's repair: put the case at another step of its own flow")
+            .RequirePermission(WorkflowPermissions.CasesOperate);
         cases.MapPost("/{id:guid}/variables", async (Guid id, VariablesRequest request, CaseService service, ICurrentUser user, CancellationToken ct) =>
                 Ok(await service.SetVariablesAsync(id, Raw(request.Variables), user.UserId, null, ct)))
             .WithIdempotency()
@@ -154,16 +182,40 @@ public static class WorkflowEndpoints
             .WithDescription("For a scheduler outside the service, when the pods do not start the rounds themselves (Workflow:Workers:Enabled = false). Safe to call on several pods at once.")
             .RequirePermission(WorkflowPermissions.OperationsManage);
 
+        var incidents = v1.MapGroup("/incidents").WithTags("Operations");
+        incidents.MapGet("/", async (Guid? caseId, bool? all, int? take, OperationsService service, CancellationToken ct) =>
+                TypedResults.Ok(await service.IncidentsAsync(caseId, all ?? false, take, ct)))
+            .WithName("ListIncidents").WithSummary("The open incidents, the newest first; with all=true the closed ones too")
+            .RequirePermission(WorkflowPermissions.OperationsRead);
+        incidents.MapPost("/{id:guid}/resolve", async (Guid id, OperationsService service, ICurrentUser user, CancellationToken ct) =>
+                Done(await service.ResolveIncidentAsync(id, user.UserId, ct)))
+            .WithIdempotency()
+            .WithName("ResolveIncident").WithSummary("Say the cause of an incident is gone; the engine tries again what the incident stopped")
+            .RequirePermission(WorkflowPermissions.OperationsManage);
+
         var jobs = v1.MapGroup("/jobs").WithTags("Jobs");
+        jobs.MapPost("/activate", async (ActivateJobsRequest request, JobService service, CancellationToken ct) =>
+                Ok(await service.ActivateAsync(request.Types, request.Max, request.LeaseSeconds, request.Worker, ct)))
+            .WithIdempotency()
+            .WithName("ActivateJobs").WithSummary("A worker takes jobs of the types it serves, each for a while")
+            .WithDescription("Each job comes with a lease token. A lease that runs out frees the job for another worker.")
+            .RequirePermission(WorkflowPermissions.JobsWork);
+        jobs.MapPost("/{id:guid}/extend", async (Guid id, ExtendJobRequest request, JobService service, CancellationToken ct) =>
+                Done(await service.ExtendAsync(id, request.LeaseToken, request.LeaseSeconds, ct)))
+            .WithIdempotency()
+            .WithName("ExtendJob").WithSummary("Keep a job longer; only the worker that holds the lease may")
+            .RequirePermission(WorkflowPermissions.JobsWork);
         jobs.MapPost("/{id:guid}/complete", async (Guid id, CompleteJobRequest? request, JobService service, CancellationToken ct) =>
-                Done(await service.CompleteAsync(id, Raw(request?.Result), null, ct)))
+                Done(await service.CompleteAsync(id, Raw(request?.Result), request?.LeaseToken, null, ct)))
             .WithIdempotency()
             .WithName("CompleteJob").WithSummary("Report the result of a job; the case leaves the job step")
             .RequirePermission(WorkflowPermissions.JobsWork);
         jobs.MapPost("/{id:guid}/fail", async (Guid id, FailJobRequest request, JobService service, CancellationToken ct) =>
-                Done(await service.FailAsync(id, request.ErrorCode ?? "FAILED", request.Message, null, ct)))
+                Done(await service.FailAsync(
+                    id, new JobFailure(request.ErrorCode ?? "FAILED", request.Message, request.Retry ?? false, request.Attempt, request.LeaseToken), null, ct)))
             .WithIdempotency()
-            .WithName("FailJob").WithSummary("Report that a job failed; the case takes the matching transition")
+            .WithName("FailJob").WithSummary("Report that an attempt of a job failed")
+            .WithDescription("The transition of this error code is taken; else, with retry, another attempt is offered after a growing wait; else the transition of any failure; else the job stops as an incident.")
             .RequirePermission(WorkflowPermissions.JobsWork);
 
         v1.MapPost("/messages", async (MessageRequest request, MessageService service, ICurrentUser user, CancellationToken ct) =>

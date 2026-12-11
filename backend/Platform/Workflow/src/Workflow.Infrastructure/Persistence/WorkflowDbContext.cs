@@ -30,6 +30,8 @@ public sealed class WorkflowDbContext(DbContextOptions<WorkflowDbContext> option
 
     public DbSet<WorkTimer> Timers => Set<WorkTimer>();
 
+    public DbSet<Incident> Incidents => Set<Incident>();
+
     public DbSet<KeptMessage> KeptMessages => Set<KeptMessage>();
 
     public DbSet<AppliedRequest> AppliedRequests => Set<AppliedRequest>();

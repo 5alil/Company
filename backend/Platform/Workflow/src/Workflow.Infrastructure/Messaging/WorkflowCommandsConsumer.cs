@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Workflow.Application.Cases;
 using Workflow.Application.Features;
+using Workflow.Application.Models;
 using Workflow.Application.Ports;
 using Workflow.Contracts;
 using Workflow.Contracts.Commands;
@@ -84,7 +85,11 @@ internal sealed class WorkflowCommandsConsumer(
             case nameof(FailJob):
             {
                 var command = Read<FailJob>(payload);
-                Answer(services, await jobs.FailAsync(command.JobId, command.ErrorCode, command.Message, command.Client, cancellationToken),
+                Answer(services, await jobs.FailAsync(
+                        command.JobId,
+                        new JobFailure(command.ErrorCode, command.Message, command.Retry, command.Attempt > 0 ? command.Attempt : null),
+                        command.Client,
+                        cancellationToken),
                     command.CommandId, eventType, command.CommandKey, command.Client);
                 return true;
             }

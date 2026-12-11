@@ -73,18 +73,18 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
 
             if (failure is { } error)
             {
-                await InScopeAsync(async store =>
+                var givenUp = await InScopeAsync(store => store.PostponeTimerAsync(
+                    timerId,
+                    time.GetUtcNow().UtcDateTime,
+                    TimeSpan.FromSeconds(workers.TimerBackoffSeconds),
+                    TimeSpan.FromSeconds(workers.TimerMaxBackoffSeconds),
+                    workers.MaxTimerAttempts,
+                    error,
+                    cancellationToken));
+                if (givenUp)
                 {
-                    await store.PostponeTimerAsync(
-                        timerId,
-                        time.GetUtcNow().UtcDateTime,
-                        TimeSpan.FromSeconds(workers.TimerBackoffSeconds),
-                        TimeSpan.FromSeconds(workers.TimerMaxBackoffSeconds),
-                        workers.MaxTimerAttempts,
-                        error,
-                        cancellationToken);
-                    return true;
-                });
+                    await GiveUpAsync(caseId, timerId, error, cancellationToken);
+                }
             }
         }
 
@@ -122,6 +122,20 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
         }
 
         return adopted;
+    }
+
+    /// <summary>A timer that failed too many times stops being tried; an incident on its case says so.</summary>
+    private async Task GiveUpAsync(Guid caseId, Guid timerId, string error, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            await scope.ServiceProvider.GetRequiredService<TimerService>().GiveUpAsync(caseId, timerId, error, cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogError(exception, "The incident of timer {TimerId} of case {CaseId} could not be written", timerId, caseId);
+        }
     }
 
     private async Task<T> InScopeAsync<T>(Func<IWorkflowStore, Task<T>> body)

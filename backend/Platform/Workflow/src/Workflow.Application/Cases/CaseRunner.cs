@@ -117,6 +117,9 @@ public sealed class CaseRunner(
             Now = Now,
             MaxAutomaticSteps = options.Engine.MaxAutomaticSteps,
             JobTimeout = options.Jobs.GetDefaultTimeout(),
+            JobRetries = options.Jobs.DefaultRetries,
+            JobBackoff = options.Jobs.GetDefaultBackoff(),
+            JobMaxBackoff = options.Jobs.GetMaxBackoff(),
             KeepMessagesFor = options.Messages.GetKeepFor(),
             Managers = await store.ManagersOfAsync(people, cancellationToken),
             Client = client,
@@ -165,11 +168,32 @@ public sealed class CaseRunner(
         if (result.IsFailure)
         {
             store.Discard();
+            await RecordFaultAsync(caseId, client, result, cancellationToken);
             return Result.Failure<(CaseWork, EngineContext)>([.. result.Errors]);
         }
 
         await CommitAsync(found.Work, isNew: false, cancellationToken);
         return found;
+    }
+
+    /// <summary>
+    /// A data error refused the command. Nothing of the command was kept; an incident on the case, as it is read
+    /// again, says what happened, and counts the repeats while it stays open.
+    /// </summary>
+    private async Task RecordFaultAsync(Guid caseId, string? client, Result refused, CancellationToken cancellationToken)
+    {
+        var fault = refused.Errors.FirstOrDefault(error => error.Code == WorkflowErrors.Action.DataError.Code);
+        if (fault is null || await LoadAsync(caseId, client, null, cancellationToken) is not { } fresh)
+        {
+            return;
+        }
+
+        var cut = fault.Message.IndexOf(": ", StringComparison.Ordinal);
+        var cause = cut > 0 ? fault.Message[..cut] : "ValueInvalid";
+        if (CaseEngine.RecordFault(fresh.Context, fresh.Work, cause, fault.Message).IsSuccess)
+        {
+            await CommitAsync(fresh.Work, isNew: false, cancellationToken);
+        }
     }
 
     public async Task CommitAsync(CaseWork work, bool isNew, CancellationToken cancellationToken)
@@ -295,6 +319,22 @@ public static class FactPublisher
                 case FactKind.JobCreated when job is not null:
                     outbox.Enqueue(WorkflowTopics.Jobs, key, new JobCreated(c.Id, c.RootCaseId, c.ParentCaseId, c.BranchCode, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
                         c.CommandKey, fact.Seq, fact.At, job.Id, job.JobType, job.Attempt, job.Input, job.DeadlineAt));
+                    break;
+                case FactKind.CaseSuspended:
+                    outbox.Enqueue(WorkflowTopics.Cases, key, new CaseSuspended(c.Id, c.RootCaseId, c.ParentCaseId, c.BranchCode, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
+                        c.CommandKey, fact.Seq, fact.At, fact.Reason ?? string.Empty));
+                    break;
+                case FactKind.CaseResumed:
+                    outbox.Enqueue(WorkflowTopics.Cases, key, new CaseResumed(c.Id, c.RootCaseId, c.ParentCaseId, c.BranchCode, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
+                        c.CommandKey, fact.Seq, fact.At));
+                    break;
+                case FactKind.IncidentRaised when fact.Incident is { } raised:
+                    outbox.Enqueue(WorkflowTopics.Cases, key, new CaseIncidentRaised(c.Id, c.RootCaseId, c.ParentCaseId, c.BranchCode, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
+                        c.CommandKey, fact.Seq, fact.At, raised.Id, raised.Kind.ToString(), raised.Cause));
+                    break;
+                case FactKind.IncidentResolved when fact.Incident is { } settled:
+                    outbox.Enqueue(WorkflowTopics.Cases, key, new CaseIncidentResolved(c.Id, c.RootCaseId, c.ParentCaseId, c.BranchCode, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
+                        c.CommandKey, fact.Seq, fact.At, settled.Id, fact.Resolution ?? string.Empty));
                     break;
                 case FactKind.JobCancelled when job is not null:
                     outbox.Enqueue(WorkflowTopics.Jobs, key, new JobCancelled(c.Id, c.RootCaseId, c.ParentCaseId, c.BranchCode, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,

@@ -5,6 +5,9 @@ public enum CaseStatus
     Running,
     Completed,
     Cancelled,
+
+    /// <summary>Stopped for a while by an operator: nothing moves until it is resumed.</summary>
+    Suspended,
 }
 
 /// <summary>One run of a definition version. Only the engine changes it.</summary>
@@ -70,7 +73,8 @@ public sealed class WorkflowCase
     /// <summary>The row's concurrency token: grows on every engine write.</summary>
     public long Version { get; internal set; }
 
-    public bool IsOpen => Status == CaseStatus.Running;
+    /// <summary>Not closed: running, or suspended for a while.</summary>
+    public bool IsOpen => Status is CaseStatus.Running or CaseStatus.Suspended;
 
     /// <summary>The Kafka key of everything about this case: one partition, so one order.</summary>
     /// <summary>The first case of the tree; a root names itself.</summary>

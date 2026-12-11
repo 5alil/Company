@@ -53,7 +53,7 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
 
         // The open cases of its tree come with it: a command on one of them may move its parent or stop its children.
         var others = await db.Cases
-            .Where(candidate => candidate.RootCaseId == target.RootCaseId && candidate.Id != caseId && candidate.Status == CaseStatus.Running)
+            .Where(candidate => candidate.RootCaseId == target.RootCaseId && candidate.Id != caseId && (candidate.Status == CaseStatus.Running || candidate.Status == CaseStatus.Suspended))
             .ToListAsync(cancellationToken);
         var members = others.Append(target)
             .OrderBy(member => member.Depth).ThenBy(member => member.StartedAt).ThenBy(member => member.BranchCode, StringComparer.Ordinal)
@@ -79,13 +79,22 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
     {
         var caseId = @case.Id;
         var tasks = await db.Tasks
-            .Where(task => task.CaseId == caseId && (task.Status == WorkTaskStatus.Ready || task.Status == WorkTaskStatus.Reserved))
+            .Where(task => task.CaseId == caseId && (task.Status == WorkTaskStatus.Ready || task.Status == WorkTaskStatus.Reserved || task.Status == WorkTaskStatus.Suspended))
             .OrderBy(task => task.CreatedAt)
             .ToListAsync(cancellationToken);
-        var jobs = await db.Jobs.Where(job => job.CaseId == caseId && job.Status == WorkJobStatus.Ready).ToListAsync(cancellationToken);
-        var timers = await db.Timers.Where(timer => timer.CaseId == caseId && timer.Status == TimerStatus.Pending).ToListAsync(cancellationToken);
+        var jobs = await db.Jobs
+            .Where(job => job.CaseId == caseId
+                && (job.Status == WorkJobStatus.Ready || job.Status == WorkJobStatus.Waiting || job.Status == WorkJobStatus.Leased || job.Status == WorkJobStatus.Incident))
+            .ToListAsync(cancellationToken);
+
+        // A timer that was given up comes too: the incident about it can put it back.
+        var timers = await db.Timers
+            .Where(timer => timer.CaseId == caseId && (timer.Status == TimerStatus.Pending || timer.Status == TimerStatus.Held || timer.Status == TimerStatus.Failed))
+            .ToListAsync(cancellationToken);
         var messages = await db.KeptMessages.Where(message => message.CaseId == caseId).ToListAsync(cancellationToken);
-        return new CaseWork(@case, tasks, jobs, timers, messages);
+        var work = new CaseWork(@case, tasks, jobs, timers, messages);
+        work.Adopt(await db.Incidents.Where(incident => incident.CaseId == caseId && incident.Status == IncidentStatus.Open).ToListAsync(cancellationToken));
+        return work;
     }
 
     public Task<Guid?> FindOpenCaseIdAsync(string openSlot, CancellationToken cancellationToken) =>
@@ -96,6 +105,57 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
 
     public Task<Guid?> CaseIdOfJobAsync(Guid jobId, CancellationToken cancellationToken) =>
         db.Jobs.Where(job => job.Id == jobId).Select(job => (Guid?)job.CaseId).FirstOrDefaultAsync(cancellationToken);
+
+    public Task<Guid?> CaseIdOfIncidentAsync(Guid incidentId, CancellationToken cancellationToken) =>
+        db.Incidents.Where(incident => incident.Id == incidentId).Select(incident => (Guid?)incident.CaseId).FirstOrDefaultAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<Incident>> ListIncidentsAsync(Guid? caseId, bool openOnly, int take, CancellationToken cancellationToken) =>
+        await db.Incidents.AsNoTracking()
+            .Where(incident => (caseId == null || incident.CaseId == caseId) && (!openOnly || incident.Status == IncidentStatus.Open))
+            .OrderByDescending(incident => incident.LastSeenAt)
+            .Take(take)
+            .ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<WorkJob>> ActivateJobsAsync(string jobType, string worker, DateTime now, DateTime until, int max, CancellationToken cancellationToken)
+    {
+        var open = await db.Jobs.AsNoTracking()
+            .Where(job => job.JobType == jobType && job.Parked == null
+                && (job.Status == WorkJobStatus.Ready || (job.Status == WorkJobStatus.Leased && job.LeaseUntil < now)))
+            .OrderBy(job => job.CreatedAt)
+            .Take(max)
+            .Select(job => job.Id)
+            .ToListAsync(cancellationToken);
+        var taken = new List<WorkJob>(open.Count);
+        foreach (var id in open)
+        {
+            // The eligibility is repeated on the row itself: of several workers that saw the job, one takes it.
+            var token = Guid.NewGuid();
+            var rows = await db.Jobs
+                .Where(row => row.Id == id && row.Parked == null
+                    && (row.Status == WorkJobStatus.Ready || (row.Status == WorkJobStatus.Leased && row.LeaseUntil < now)))
+                .ExecuteUpdateAsync(
+                    set => set
+                        .SetProperty(row => row.Status, WorkJobStatus.Leased)
+                        .SetProperty(row => row.LeaseOwner, worker)
+                        .SetProperty(row => row.LeaseToken, (Guid?)token)
+                        .SetProperty(row => row.LeaseUntil, (DateTime?)until)
+                        .SetProperty(row => row.Version, row => row.Version + 1),
+                    cancellationToken);
+            if (rows == 1 && await db.Jobs.AsNoTracking().FirstOrDefaultAsync(row => row.Id == id, cancellationToken) is { } job)
+            {
+                taken.Add(job);
+            }
+        }
+
+        return taken;
+    }
+
+    public async Task<bool> ExtendJobAsync(Guid jobId, Guid leaseToken, DateTime until, CancellationToken cancellationToken) =>
+        await db.Jobs
+            .Where(row => row.Id == jobId && row.Status == WorkJobStatus.Leased && row.LeaseToken == leaseToken)
+            .ExecuteUpdateAsync(
+                set => set.SetProperty(row => row.LeaseUntil, (DateTime?)until).SetProperty(row => row.Version, row => row.Version + 1),
+                cancellationToken) == 1;
 
     public void Track(CaseWork work, bool isNew)
     {
@@ -110,6 +170,7 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
             db.Tasks.AddRange(member.NewTasks);
             db.Jobs.AddRange(member.NewJobs);
             db.History.AddRange(member.History);
+            db.Incidents.AddRange(member.NewIncidents);
 
             // A timer armed and cancelled by the same command never existed for anyone else.
             db.Timers.AddRange(member.NewTimers.Where(timer => timer.Status != TimerStatus.Cancelled));
@@ -170,16 +231,17 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
                     .SetProperty(row => row.Version, row => row.Version + 1),
                 cancellationToken);
 
-    public async Task PostponeTimerAsync(Guid timerId, DateTime now, TimeSpan backoff, TimeSpan maxBackoff, int maxAttempts, string error, CancellationToken cancellationToken)
+    public async Task<bool> PostponeTimerAsync(Guid timerId, DateTime now, TimeSpan backoff, TimeSpan maxBackoff, int maxAttempts, string error, CancellationToken cancellationToken)
     {
         var timer = await db.Timers.FirstOrDefaultAsync(row => row.Id == timerId && row.Status == TimerStatus.Pending, cancellationToken);
         if (timer is null)
         {
-            return;
+            return false;
         }
 
         timer.Postpone(now, backoff, maxBackoff, maxAttempts, error);
         await db.SaveChangesAsync(cancellationToken);
+        return timer.Status == TimerStatus.Failed;
     }
 
     public async Task<IReadOnlyList<(string DefinitionKey, string Scope, string BusinessKey)>> KeysWithKeptMessagesAsync(int take, CancellationToken cancellationToken)

@@ -207,6 +207,55 @@ public static class SampleDocuments
         }
         """;
 
+    /// <summary>
+    /// A settlement: a clerk checks the invoice, then a client system pays. A failed payment is tried again twice;
+    /// only "no funds" has a way out of its own, so anything else that keeps failing needs a person.
+    /// </summary>
+    public const string Settlement = """
+        {
+          "schemaVersion": 1,
+          "key": "buying.settlement",
+          "owner": "buying",
+          "name": { "en": "Settlement", "ar": "تسوية" },
+          "variables": { "receipt": { "type": "object" } },
+          "steps": [
+            { "code": "START", "kind": "start", "name": { "en": "Start", "ar": "البداية" } },
+            { "code": "CHECK", "kind": "task", "name": { "en": "Check", "ar": "تدقيق" },
+              "task": { "title": { "en": "Check the invoice", "ar": "تدقيق الفاتورة" }, "actors": { "groups": ["CLERKS"] }, "sla": "P1D" } },
+            { "code": "PAY", "kind": "job", "name": { "en": "Pay", "ar": "دفع" },
+              "job": { "type": "buying.pay", "resultInto": "receipt", "retries": 2, "backoff": "PT1M", "timeout": "PT10M" } },
+            { "code": "PAID", "kind": "end", "name": { "en": "Paid", "ar": "مدفوع" }, "outcome": "PAID" },
+            { "code": "REFUSED", "kind": "end", "name": { "en": "Refused", "ar": "مرفوض" }, "outcome": "REFUSED" }
+          ],
+          "transitions": [
+            { "code": "BEGIN", "from": "START", "to": "CHECK", "trigger": "automatic", "order": 1 },
+            { "code": "OK", "from": "CHECK", "to": "PAY", "trigger": "manual", "order": 1, "name": { "en": "Pay it", "ar": "ادفع" } },
+            { "code": "DONE", "from": "PAY", "to": "PAID", "trigger": "jobCompleted", "order": 1 },
+            { "code": "NO_FUNDS", "from": "PAY", "to": "REFUSED", "trigger": "jobFailed", "order": 2, "errorCode": "NO_FUNDS" }
+          ]
+        }
+        """;
+
+    /// <summary>A question for the manager of the starter: a starter without a manager leaves the task with nobody.</summary>
+    public const string Orphan = """
+        {
+          "schemaVersion": 1,
+          "key": "buying.orphan",
+          "owner": "buying",
+          "name": { "en": "Question", "ar": "سؤال" },
+          "steps": [
+            { "code": "START", "kind": "start", "name": { "en": "Start", "ar": "البداية" } },
+            { "code": "ASK", "kind": "task", "name": { "en": "Ask", "ar": "سؤال" },
+              "task": { "title": { "en": "Answer the question", "ar": "أجب عن السؤال" }, "actors": { "managerOf": "starter" } } },
+            { "code": "ANSWERED", "kind": "end", "name": { "en": "Answered", "ar": "تمت الإجابة" }, "outcome": "ANSWERED" }
+          ],
+          "transitions": [
+            { "code": "BEGIN", "from": "START", "to": "ASK", "trigger": "automatic", "order": 1 },
+            { "code": "DONE", "from": "ASK", "to": "ANSWERED", "trigger": "manual", "order": 1, "name": { "en": "Answer", "ar": "إجابة" } }
+          ]
+        }
+        """;
+
     /// <summary>A vendor check: a buyer scores the vendor. Other definitions call it.</summary>
     public const string VendorCheck = """
         {

@@ -118,6 +118,28 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner)
         return Answer(await runner.RunAsync(id, client, actor, (context, work) => CaseEngine.Cancel(context, work, reason, actor), cancellationToken), actor);
     }
 
+    /// <summary>Stops a root case and its whole tree for a while; nothing is lost.</summary>
+    public async Task<Result<CaseDto>> SuspendAsync(Guid id, string? reason, Guid? by, string? client, CancellationToken cancellationToken)
+    {
+        var actor = by is { } subject ? await runner.ActorAsync(subject, cancellationToken) : null;
+        return Answer(await runner.RunAsync(id, client, actor, (context, work) => CaseEngine.Suspend(context, work, reason, actor), cancellationToken), actor);
+    }
+
+    /// <summary>A suspended tree runs again, and what waited meanwhile is applied.</summary>
+    public async Task<Result<CaseDto>> ResumeAsync(Guid id, string? reason, Guid? by, string? client, CancellationToken cancellationToken)
+    {
+        var actor = by is { } subject ? await runner.ActorAsync(subject, cancellationToken) : null;
+        return Answer(await runner.RunAsync(id, client, actor, (context, work) => CaseEngine.Resume(context, work, reason, actor), cancellationToken), actor);
+    }
+
+    /// <summary>An operator's repair: the case is put at another step of its own flow.</summary>
+    public async Task<Result<CaseDto>> MoveAsync(Guid id, string? to, string? reason, Guid? by, string? client, CancellationToken cancellationToken)
+    {
+        var actor = by is { } subject ? await runner.ActorAsync(subject, cancellationToken) : null;
+        return Answer(
+            await runner.RunAsync(id, client, actor, (context, work) => CaseEngine.MoveTo(context, work, to ?? string.Empty, reason, actor), cancellationToken), actor);
+    }
+
     public async Task<Result<CaseDto>> SetVariablesAsync(Guid id, string? variablesJson, Guid? by, string? client, CancellationToken cancellationToken)
     {
         if (!CaseRunner.TryReadMap(variablesJson, out var values))
@@ -168,7 +190,8 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner)
             @case.RootCaseId,
             @case.ParentCaseId,
             @case.BranchCode,
-            [.. work.Children.Select(child => new ChildCaseDto(child.Case.Id, child.Case.DefinitionKey, child.Case.BranchCode, child.Case.Step, child.Case.Status.ToString()))]);
+            [.. work.Children.Select(child => new ChildCaseDto(child.Case.Id, child.Case.DefinitionKey, child.Case.BranchCode, child.Case.Step, child.Case.Status.ToString()))],
+            [.. work.Incidents.Where(incident => incident.IsOpen).Select(IncidentDto.Of)]);
     }
 
     /// <summary>True when the person holds the task, or may take it because it is Ready and they are a candidate.</summary>

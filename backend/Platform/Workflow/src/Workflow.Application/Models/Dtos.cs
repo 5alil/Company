@@ -102,7 +102,8 @@ public sealed record CaseDto(
     Guid RootCaseId,
     Guid? ParentCaseId,
     string? BranchCode,
-    IReadOnlyList<ChildCaseDto> Children);
+    IReadOnlyList<ChildCaseDto> Children,
+    IReadOnlyList<IncidentDto> Incidents);
 
 /// <summary>A case opened by a fork or a call step of this case, as far as this unit of work knows it.</summary>
 public sealed record ChildCaseDto(Guid Id, string DefinitionKey, string? BranchCode, string Step, string Status);
@@ -166,3 +167,55 @@ public sealed record RoundDto(string Name, int EverySeconds, string Summary);
 
 /// <summary>What one run of a background round handled.</summary>
 public sealed record RoundRunDto(string Name, int Handled);
+
+/// <summary>Something that stopped a case, a task, a job or a timer, and that a person has to look at.</summary>
+public sealed record IncidentDto(
+    Guid Id,
+    Guid CaseId,
+    string Kind,
+    string? Cause,
+    string Step,
+    Guid? RefId,
+    string? Details,
+    int Occurrences,
+    DateTime FirstSeenAtUtc,
+    DateTime LastSeenAtUtc,
+    string Status,
+    string? Resolution,
+    DateTime? ResolvedAtUtc,
+    Guid? ResolvedBy)
+{
+    public static IncidentDto Of(Incident incident)
+    {
+        ArgumentNullException.ThrowIfNull(incident);
+        return new(incident.Id, incident.CaseId, incident.Kind.ToString(), incident.Cause, incident.Step, incident.RefId, incident.Details, incident.Occurrences,
+            incident.FirstSeenAt, incident.LastSeenAt, incident.Status.ToString(), incident.Resolution, incident.ResolvedAt, incident.ResolvedBy);
+    }
+}
+
+/// <summary>A job as a worker takes it: what to do, which attempt it is, and the proof of the lease it holds.</summary>
+public sealed record JobDto(
+    Guid Id,
+    Guid CaseId,
+    string Step,
+    string JobType,
+    int Attempt,
+    string Status,
+    JsonElement Input,
+    DateTime DeadlineAtUtc,
+    Guid? LeaseToken,
+    DateTime? LeaseUntilUtc)
+{
+    public static JobDto Of(WorkJob job)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        using var input = JsonDocument.Parse(job.Input);
+        return new(job.Id, job.CaseId, job.Step, job.JobType, job.Attempt, job.Status.ToString(), input.RootElement.Clone(), job.DeadlineAt, job.LeaseToken, job.LeaseUntil);
+    }
+}
+
+/// <summary>The jobs one call took.</summary>
+public sealed record JobBatchDto(IReadOnlyList<JobDto> Jobs);
+
+/// <summary>How an attempt of a job failed, as its worker reports it.</summary>
+public sealed record JobFailure(string ErrorCode, string? Message, bool Retry = false, int? Attempt = null, Guid? LeaseToken = null);

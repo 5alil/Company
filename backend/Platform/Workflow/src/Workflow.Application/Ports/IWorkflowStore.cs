@@ -55,6 +55,20 @@ public interface IWorkflowStore
 
     Task<Guid?> CaseIdOfJobAsync(Guid jobId, CancellationToken cancellationToken);
 
+    Task<Guid?> CaseIdOfIncidentAsync(Guid incidentId, CancellationToken cancellationToken);
+
+    /// <summary>The incidents, the newest first: of one case or of all, the open ones or every one.</summary>
+    Task<IReadOnlyList<Incident>> ListIncidentsAsync(Guid? caseId, bool openOnly, int take, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// A worker takes jobs of one type for a while: the ones that are offered, and the ones whose lease ran out.
+    /// Of several workers that ask at the same moment, one gets each job.
+    /// </summary>
+    Task<IReadOnlyList<WorkJob>> ActivateJobsAsync(string jobType, string worker, DateTime now, DateTime until, int max, CancellationToken cancellationToken);
+
+    /// <summary>The worker that holds the lease keeps the job longer. False when the lease is no longer its own.</summary>
+    Task<bool> ExtendJobAsync(Guid jobId, Guid leaseToken, DateTime until, CancellationToken cancellationToken);
+
     /// <summary>Hands over what the engine made in one command: a new case, new tasks and jobs, history lines.</summary>
     void Track(CaseWork work, bool isNew);
 
@@ -77,7 +91,7 @@ public interface IWorkflowStore
     Task ReleaseTimerAsync(Guid timerId, string owner, CancellationToken cancellationToken);
 
     /// <summary>Counts a failed attempt: the timer waits longer each time and is given up after the last allowed one.</summary>
-    Task PostponeTimerAsync(Guid timerId, DateTime now, TimeSpan backoff, TimeSpan maxBackoff, int maxAttempts, string error, CancellationToken cancellationToken);
+    Task<bool> PostponeTimerAsync(Guid timerId, DateTime now, TimeSpan backoff, TimeSpan maxBackoff, int maxAttempts, string error, CancellationToken cancellationToken);
 
     /// <summary>The business keys that have kept messages and no case yet.</summary>
     Task<IReadOnlyList<(string DefinitionKey, string Scope, string BusinessKey)>> KeysWithKeptMessagesAsync(int take, CancellationToken cancellationToken);
