@@ -226,6 +226,103 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                     b.ToTable("OUTBOX_MESSAGES", "WORKFLOW");
                 });
 
+            modelBuilder.Entity("Workflow.Domain.Administration.CalendarRecord", b =>
+                {
+                    b.Property<string>("Owner")
+                        .HasMaxLength(100)
+                        .HasColumnType("NVARCHAR2(100)")
+                        .HasColumnName("OWNER");
+
+                    b.Property<string>("Code")
+                        .HasMaxLength(100)
+                        .HasColumnType("NVARCHAR2(100)")
+                        .HasColumnName("CODE");
+
+                    b.Property<string>("Days")
+                        .IsRequired()
+                        .HasColumnType("NCLOB")
+                        .HasColumnName("WORK_DAYS");
+
+                    b.Property<long>("RowVersion")
+                        .IsConcurrencyToken()
+                        .HasColumnType("NUMBER(19)")
+                        .HasColumnName("ROW_VERSION");
+
+                    b.Property<string>("TimeZone")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("NVARCHAR2(100)")
+                        .HasColumnName("TIME_ZONE");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("UPDATED_AT");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("UPDATED_BY");
+
+                    b.Property<string>("Week")
+                        .IsRequired()
+                        .HasColumnType("NCLOB")
+                        .HasColumnName("WORK_WEEK");
+
+                    b.HasKey("Owner", "Code")
+                        .HasName("PK_CALENDARS");
+
+                    b.ToTable("CALENDARS", "WORKFLOW");
+
+                    b
+                        .HasAnnotation("Platform:Audit:Auditable", true)
+                        .HasAnnotation("Platform:Audit:Label", "Code");
+                });
+
+            modelBuilder.Entity("Workflow.Domain.Administration.Setting", b =>
+                {
+                    b.Property<string>("Owner")
+                        .HasMaxLength(100)
+                        .HasColumnType("NVARCHAR2(100)")
+                        .HasColumnName("OWNER");
+
+                    b.Property<string>("Key")
+                        .HasMaxLength(200)
+                        .HasColumnType("NVARCHAR2(200)")
+                        .HasColumnName("SETTING_KEY");
+
+                    b.Property<string>("Scope")
+                        .HasMaxLength(100)
+                        .HasColumnType("NVARCHAR2(100)")
+                        .HasColumnName("SCOPE");
+
+                    b.Property<long>("RowVersion")
+                        .IsConcurrencyToken()
+                        .HasColumnType("NUMBER(19)")
+                        .HasColumnName("ROW_VERSION");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("UPDATED_AT");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("UPDATED_BY");
+
+                    b.Property<string>("Value")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("NVARCHAR2(2000)")
+                        .HasColumnName("SETTING_VALUE");
+
+                    b.HasKey("Owner", "Key", "Scope")
+                        .HasName("PK_SETTINGS");
+
+                    b.ToTable("SETTINGS", "WORKFLOW");
+
+                    b
+                        .HasAnnotation("Platform:Audit:Auditable", true)
+                        .HasAnnotation("Platform:Audit:Label", "Key");
+                });
+
             modelBuilder.Entity("Workflow.Domain.Cases.AppliedRequest", b =>
                 {
                     b.Property<string>("RequestKey")
@@ -272,7 +369,7 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                         .HasColumnName("COMMENT_TEXT");
 
                     b.Property<string>("Details")
-                        .HasColumnType("NVARCHAR2(2000)")
+                        .HasColumnType("NCLOB")
                         .HasColumnName("DETAILS");
 
                     b.Property<string>("FromStep")
@@ -281,7 +378,7 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                         .HasColumnName("FROM_STEP");
 
                     b.Property<string>("Inputs")
-                        .HasColumnType("NVARCHAR2(2000)")
+                        .HasColumnType("NCLOB")
                         .HasColumnName("INPUTS");
 
                     b.Property<string>("Kind")
@@ -461,7 +558,7 @@ namespace Workflow.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("Payload")
                         .IsRequired()
-                        .HasColumnType("NVARCHAR2(2000)")
+                        .HasColumnType("NCLOB")
                         .HasColumnName("PAYLOAD");
 
                     b.Property<DateTime>("ReceivedAt")
@@ -522,7 +619,7 @@ namespace Workflow.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("Input")
                         .IsRequired()
-                        .HasColumnType("NVARCHAR2(2000)")
+                        .HasColumnType("NCLOB")
                         .HasColumnName("INPUT");
 
                     b.Property<string>("JobType")
@@ -559,7 +656,7 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                         .HasColumnName("PARKED");
 
                     b.Property<string>("Result")
-                        .HasColumnType("NVARCHAR2(2000)")
+                        .HasColumnType("NCLOB")
                         .HasColumnName("RESULT");
 
                     b.Property<int>("RetriesLeft")
@@ -649,7 +746,7 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                         .HasColumnName("HOLDER_ONLY");
 
                     b.Property<string>("Inputs")
-                        .HasColumnType("NVARCHAR2(2000)")
+                        .HasColumnType("NCLOB")
                         .HasColumnName("INPUTS");
 
                     b.Property<string>("Outcome")
@@ -728,6 +825,10 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                     b.Property<int>("Attempts")
                         .HasColumnType("NUMBER(10)")
                         .HasColumnName("ATTEMPTS");
+
+                    b.Property<bool>("BusinessTime")
+                        .HasColumnType("BOOLEAN")
+                        .HasColumnName("BUSINESS_TIME");
 
                     b.Property<Guid>("CaseId")
                         .HasColumnType("RAW(16)")
@@ -810,7 +911,7 @@ namespace Workflow.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("Arrivals")
                         .IsRequired()
-                        .HasColumnType("NVARCHAR2(2000)")
+                        .HasColumnType("NCLOB")
                         .HasColumnName("ARRIVALS");
 
                     b.Property<string>("BranchCode")
@@ -829,7 +930,7 @@ namespace Workflow.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("Data")
                         .IsRequired()
-                        .HasColumnType("NVARCHAR2(2000)")
+                        .HasColumnType("NCLOB")
                         .HasColumnName("DATA");
 
                     b.Property<Guid>("DefinitionId")
@@ -901,7 +1002,7 @@ namespace Workflow.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("Participants")
                         .IsRequired()
-                        .HasColumnType("NVARCHAR2(2000)")
+                        .HasColumnType("NCLOB")
                         .HasColumnName("PARTICIPANTS");
 
                     b.Property<string>("PreviousStep")
@@ -950,7 +1051,7 @@ namespace Workflow.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("StepActors")
                         .IsRequired()
-                        .HasColumnType("NVARCHAR2(2000)")
+                        .HasColumnType("NCLOB")
                         .HasColumnName("STEP_ACTORS");
 
                     b.Property<DateTime>("StepEnteredAt")
@@ -1009,20 +1110,23 @@ namespace Workflow.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("Document")
                         .IsRequired()
-                        .HasColumnType("NVARCHAR2(2000)")
-                        .HasColumnName("DOCUMENT");
+                        .HasColumnType("NCLOB")
+                        .HasColumnName("DOCUMENT")
+                        .HasAnnotation("Platform:Audit:NotAudited", true);
 
                     b.Property<string>("DocumentHash")
                         .IsRequired()
                         .HasMaxLength(64)
                         .HasColumnType("NVARCHAR2(64)")
-                        .HasColumnName("DOCUMENT_HASH");
+                        .HasColumnName("DOCUMENT_HASH")
+                        .HasAnnotation("Platform:Audit:NotAudited", true);
 
                     b.Property<string>("Key")
                         .IsRequired()
                         .HasMaxLength(200)
                         .HasColumnType("NVARCHAR2(200)")
-                        .HasColumnName("DEF_KEY");
+                        .HasColumnName("DEF_KEY")
+                        .HasAnnotation("Platform:Audit:NotAudited", true);
 
                     b.Property<string>("LiveSlot")
                         .HasMaxLength(450)
@@ -1097,6 +1201,10 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("UX_DEFINITIONS_KEY_VERSION");
 
                     b.ToTable("DEFINITIONS", "WORKFLOW");
+
+                    b
+                        .HasAnnotation("Platform:Audit:Auditable", true)
+                        .HasAnnotation("Platform:Audit:Label", "Key");
                 });
 
             modelBuilder.Entity("Workflow.Domain.Directory.GroupMembership", b =>

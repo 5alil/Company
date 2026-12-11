@@ -55,6 +55,42 @@ public sealed class CompiledDefinition
             .Where(step => step.Call is not null)
             .Select(step => (step.Call!.Definition, step.Call.EffectiveVersion.Number))
             .Distinct()];
+        RecipientGroups = [.. Recipients(document)
+            .SelectMany(rule => rule.Groups.OrEmpty())
+            .Select(group => group.Qualified(document.Owner))
+            .Distinct(StringComparer.Ordinal)];
+        UsesBusinessTime = document.Steps.Any(step => step.Task is { EffectiveBusinessTime: true })
+            || document.Transitions.Any(transition => transition.EffectiveBusinessTime);
+    }
+
+    /// <summary>The groups (`source:CODE`) whose people a notify effect or an escalation entry names one by one.</summary>
+    public IReadOnlyList<string> RecipientGroups { get; }
+
+    /// <summary>True when a deadline of the definition is counted in working hours.</summary>
+    public bool UsesBusinessTime { get; }
+
+    private static IEnumerable<ActorRule> Recipients(DefinitionDocument document)
+    {
+        foreach (var step in document.Steps)
+        {
+            foreach (var notify in step.OnEnter.OrEmpty().Concat(step.OnExit.OrEmpty()).OfType<NotifyEffect>())
+            {
+                yield return notify.To;
+            }
+
+            foreach (var entry in (step.Task?.Escalation).OrEmpty())
+            {
+                if (entry.To is { } to)
+                {
+                    yield return to;
+                }
+            }
+        }
+
+        foreach (var notify in document.Transitions.SelectMany(transition => transition.Effects.OrEmpty()).OfType<NotifyEffect>())
+        {
+            yield return notify.To;
+        }
     }
 
     /// <summary>The definitions the call steps open: the key, and the version when a numbered one is asked for.</summary>

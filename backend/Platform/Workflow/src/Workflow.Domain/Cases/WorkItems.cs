@@ -316,6 +316,9 @@ public sealed class WorkTimer
     /// <summary>The time that was left when the case was suspended, in seconds; negative when the timer was overdue.</summary>
     public long? RemainingSeconds { get; internal set; }
 
+    /// <summary>True: the time to <see cref="DueAt"/> is counted in working hours on the case's calendar.</summary>
+    public bool BusinessTime { get; internal set; }
+
     public bool IsPending => Status == TimerStatus.Pending;
 
     public bool IsHeld => Status == TimerStatus.Held;

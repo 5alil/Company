@@ -111,7 +111,9 @@ public sealed class CaseFlowTests : IAsyncLifetime
         // Every change left its event in the outbox, in the transaction of the change.
         var events = await In(services => services.GetRequiredService<WorkflowDbContext>().Set<OutboxMessage>()
             .OrderBy(message => message.Id).Select(message => message.Topic + ":" + message.EventType).ToListAsync());
-        Assert.Equal("workflow.definitions.v1:DefinitionPublished", events[0]);
+        Assert.Equal("workflow.definitions.v1:DefinitionPublished", events.First(name => !name.StartsWith("audit.", StringComparison.Ordinal)));
+        // The import and the publication of the definition are audited: who did what to which version.
+        Assert.True(events.Count(name => name == "audit.entries.v1:AuditEntryRecorded") >= 2);
         Assert.Contains("workflow.cases.v1:CaseStarted", events);
         Assert.Contains("workflow.tasks.v1:TaskCreated", events);
         Assert.Contains("workflow.tasks.v1:TaskCompleted", events);

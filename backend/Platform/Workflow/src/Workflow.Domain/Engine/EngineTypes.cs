@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Globalization;
+using Workflow.Domain.Administration;
 using Workflow.Domain.Cases;
 using Workflow.Domain.Data;
 using Workflow.Domain.Definitions;
@@ -75,6 +76,19 @@ public sealed class EngineContext
 
     /// <summary>The client system the command came from; null for a person at the API.</summary>
     public string? Client { get; init; }
+
+    /// <summary>
+    /// The settings a definition of the tree reads, by definition id: key to value, already chosen for the
+    /// definition's owner and the scope of the tree.
+    /// </summary>
+    public IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, DataValue>> Settings { get; init; } =
+        new Dictionary<Guid, IReadOnlyDictionary<string, DataValue>>();
+
+    /// <summary>The calendar of a definition of the tree, by definition id; a definition without one counts every hour.</summary>
+    public IReadOnlyDictionary<Guid, WorkCalendar> Calendars { get; init; } = new Dictionary<Guid, WorkCalendar>();
+
+    /// <summary>The people of the groups (`source:CODE`) that a rule of the tree has to list one by one.</summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<Guid>> Members { get; init; } = new Dictionary<string, IReadOnlyList<Guid>>();
 }
 
 /// <summary>A stored definition version, read and indexed.</summary>
@@ -397,21 +411,6 @@ public static class EngineSupport
         {
             var step = document.Steps[i];
             var path = DefinitionPath.Root.Property("steps").Index(i);
-            if (step.Task is { Escalation: { } chain } && chain.Any(entry => entry.After is SettingDuration))
-            {
-                NotYet(path.Property("task").Property("escalation"), "A duration read from a setting");
-            }
-
-            if (step.Task is { EffectiveBusinessTime: true })
-            {
-                NotYet(path.Property("task").Property("businessTime"), "Business time");
-            }
-
-            if (step.Task is { Sla: SettingDuration } || step.Job is { Timeout: SettingDuration })
-            {
-                NotYet(path, "A duration read from a setting");
-            }
-
             if (step.Task is { Assignment: TaskAssignment.Distribute or TaskAssignment.Retain })
             {
                 NotYet(path.Property("task").Property("assignment"), "This assignment");
@@ -420,17 +419,8 @@ public static class EngineSupport
 
         for (var i = 0; i < document.Transitions.Count; i++)
         {
-            var transition = document.Transitions[i];
-            var transitionPath = DefinitionPath.Root.Property("transitions").Index(i);
-            if (transition.EffectiveBusinessTime)
-            {
-                NotYet(transitionPath.Property("businessTime"), "Business time");
-            }
-
-            if (transition.Wait is SettingDuration)
-            {
-                NotYet(transitionPath.Property("wait"), "A duration read from a setting");
-            }
+            // Every transition form is run by this build.
+            _ = document.Transitions[i];
         }
 
         var queues = document.Queues.OrEmpty();

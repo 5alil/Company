@@ -1,11 +1,13 @@
 using System.Collections.Concurrent;
 using BB.Application.Messaging;
 using BB.Domain;
+using Workflow.Application.Administration;
 using Workflow.Application.Configuration;
 using Workflow.Application.Ports;
 using Workflow.Contracts;
 using Workflow.Contracts.Events;
 using Workflow.Domain;
+using Workflow.Domain.Administration;
 using Workflow.Domain.Data;
 using Workflow.Domain.Definitions;
 using Workflow.Domain.Definitions.Graph;
@@ -74,12 +76,14 @@ public sealed class CaseRunner(
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(otherDefinitions);
         var main = definitions.Compile(definition);
+        var readsSettings = ReadsSettings(definition);
         var pinned = new Dictionary<Guid, PinnedDefinition>();
         foreach (var id in otherDefinitions.Where(id => id != definition.Id).Distinct())
         {
             var other = await store.FindDefinitionAsync(id, cancellationToken)
                 ?? throw new InvalidOperationException($"A case of the tree is pinned to definition {id}, which does not exist.");
             pinned[id] = new PinnedDefinition(other.Id, other.Version, definitions.Compile(other));
+            readsSettings |= ReadsSettings(other);
         }
 
         // A called case can reach a call step of its own within the same command, so the definitions those open are read too.
@@ -106,8 +110,42 @@ public sealed class CaseRunner(
                 var entry = new PinnedDefinition(target.Id, target.Version, definitions.Compile(target));
                 callable[name] = entry;
                 pending.Enqueue(entry.Compiled);
+                readsSettings |= ReadsSettings(target);
             }
         }
+
+        // What the administrator keeps for the definitions of the tree: read only when one of them asks for it.
+        var tree = new Dictionary<Guid, CompiledDefinition> { [definition.Id] = main };
+        foreach (var entry in pinned.Values.Concat(callable.Values))
+        {
+            tree.TryAdd(entry.Id, entry.Compiled);
+        }
+
+        var settings = new Dictionary<Guid, IReadOnlyDictionary<string, DataValue>>();
+        if (readsSettings)
+        {
+            var rows = await store.ListSettingsAsync(cancellationToken);
+            foreach (var (id, compiled) in tree)
+            {
+                settings[id] = SettingsOf(rows, compiled.Owner, scope);
+            }
+        }
+
+        var calendars = new Dictionary<Guid, WorkCalendar>();
+        if (tree.Values.Any(compiled => compiled.UsesBusinessTime))
+        {
+            var rows = await store.ListCalendarsAsync(cancellationToken);
+            foreach (var (id, compiled) in tree.Where(entry => entry.Value.UsesBusinessTime))
+            {
+                var code = compiled.Document.EffectiveCalendar;
+                var row = rows.FirstOrDefault(calendar => calendar.Owner == compiled.Owner && calendar.Code == code)
+                    ?? rows.FirstOrDefault(calendar => calendar.Owner == Setting.Any && calendar.Code == code);
+                calendars[id] = row is null ? CalendarReader.Of(options.Calendars.Default) : CalendarReader.Of(row);
+            }
+        }
+
+        var members = await store.MembersOfAsync(
+            [.. tree.Values.SelectMany(compiled => compiled.RecipientGroups).Distinct(StringComparer.Ordinal)], cancellationToken);
 
         return new EngineContext
         {
@@ -125,7 +163,37 @@ public sealed class CaseRunner(
             Client = client,
             Pinned = pinned,
             Callable = callable,
+            Settings = settings,
+            Calendars = calendars,
+            Members = members,
         };
+    }
+
+    /// <summary>A document that reads no setting never has the word in it; one that has it costs one small query.</summary>
+    private static bool ReadsSettings(Definition definition) => definition.Document.Contains("setting", StringComparison.Ordinal);
+
+    /// <summary>
+    /// The settings as one owner reads them at one scope: its own value at the scope, else its own for every scope,
+    /// else everyone's at the scope, else everyone's for every scope.
+    /// </summary>
+    private static Dictionary<string, DataValue> SettingsOf(IReadOnlyList<Setting> rows, string owner, string scope)
+    {
+        var chosen = new Dictionary<string, (int Rank, DataValue Value)>(StringComparer.Ordinal);
+        foreach (var row in rows)
+        {
+            if ((row.Owner != owner && row.Owner != Setting.Any) || (row.Scope != scope && row.Scope != Setting.Any))
+            {
+                continue;
+            }
+
+            var rank = (row.Owner == owner ? 2 : 0) + (row.Scope == scope ? 1 : 0);
+            if ((!chosen.TryGetValue(row.Key, out var best) || rank > best.Rank) && DataValue.TryParse(row.Value, out var value))
+            {
+                chosen[row.Key] = (rank, value);
+            }
+        }
+
+        return chosen.ToDictionary(entry => entry.Key, entry => entry.Value.Value, StringComparer.Ordinal);
     }
 
     private Task<Definition?> CalledAsync(string key, int? version, string scope, CancellationToken cancellationToken) =>

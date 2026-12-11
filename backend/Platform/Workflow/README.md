@@ -33,6 +33,27 @@ Jobs for client systems are not background work of this service. A client system
 `workflow.jobs.v1`, or its worker asks for work with `POST /v1/jobs/activate` and gets each job with a lease; it
 reports with `/v1/jobs/{id}/complete` or `/fail`. A worker that runs under Hangfire uses the same calls.
 
+## Settings, calendars, notices and what is kept
+
+- **Settings.** `PUT /v1/settings/{owner}/{key}?scope=` writes a value (any JSON) for one client system or for
+  `*`, at one scope or at every scope. A definition reads it as `settings.<key>` in a condition, or as a duration
+  with `{ "setting": "<key>" }`. The owner's value at the case's scope wins, then the owner's for every scope, then
+  everyone's. A case reads the value when it needs it: a deadline already given does not move. A duration whose
+  setting is missing refuses the command (`DeadlineUnresolved`).
+- **Calendars.** `PUT /v1/calendars/{owner}/{code}` writes a time zone (IANA name), a week (`"Sunday":
+  ["08:00-16:00"]`) and the days that differ (`"2026-12-14": []` is a holiday). A definition names its calendar
+  with `calendar`; the one of its owner is used, else the one written for `*`, else `Workflow:Calendars:Default`.
+  With `businessTime: true` a task's deadline, its escalation offsets, a timer transition and the time a
+  suspended case had left are counted in working hours, on the calendar's own clock.
+- **Notices.** A `notify` effect and a `notify` escalation entry send `TaskNotificationRequested` with the people to
+  tell. A group among them is sent as its active people, one by one, as the directory knows them at that moment.
+- **Audit.** Definitions (import, publish, retire), settings and calendars are audited through the platform's
+  audit topic. The document of a definition is not copied into the entry.
+- **Retention.** The round `retention` runs hourly on one pod at a time and deletes, a bounded part each pass:
+  closed cases older than `Workflow:Retention:HistoryDays` with everything of theirs (a tree goes whole, when its
+  root is closed), applied requests, handled commands and sent events older than `MessagingDays`, and resolved
+  incidents older than `IncidentDays`.
+
 ## Running on a cluster, and the test that proves it
 
 The service ships as one image (`deploy/Dockerfile`, build context `backend/`) on the shared chart

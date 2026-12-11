@@ -53,6 +53,11 @@ public sealed record PersonGroupRequest(string Code, string? Scope);
 
 public sealed record PersonManagerRequest(string Relation, Guid Subject);
 
+public sealed record SettingRequest(JsonElement? Value);
+
+/// <summary>A calendar as it is written: an IANA time zone, the week (a day's name to its HH:mm-HH:mm intervals), the days that differ.</summary>
+public sealed record CalendarRequest(string? TimeZone, Dictionary<string, string[]>? Week, Dictionary<string, string[]>? Days);
+
 public sealed record PersonRequest(string? DisplayName, IReadOnlyList<PersonGroupRequest>? Groups, IReadOnlyList<PersonManagerRequest>? Managers);
 
 /// <summary>The HTTP door of the service (docs/WORKFLOW-PLAN.md §6.1). Every path starts with /v1.</summary>
@@ -240,6 +245,35 @@ public static class WorkflowEndpoints
             .WithTags("Directory")
             .WithName("UpsertPerson").WithSummary("Set a person's groups and managers as one client system knows them")
             .RequirePermission(WorkflowPermissions.DirectoryManage);
+
+        var settings = v1.MapGroup("/settings").WithTags("Administration");
+        settings.MapGet("/", async (string? owner, AdministrationService service, CancellationToken ct) =>
+                TypedResults.Ok(await service.SettingsAsync(owner, ct)))
+            .WithName("ListSettings").WithSummary("The settings the definitions read by key")
+            .RequirePermission(WorkflowPermissions.DefinitionsRead);
+        settings.MapPut("/{owner}/{key}", async (string owner, string key, string? scope, SettingRequest request, AdministrationService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.PutSettingAsync(owner, key, scope, Raw(request.Value), user.UserId, ct)))
+            .WithName("PutSetting").WithSummary("Write the value of a setting for one client system, or * for every one")
+            .WithDescription("A definition reads it as settings.<key>, or as a duration with { \"setting\": \"<key>\" }. The value for the definition's owner at the case's scope wins, then the owner's for every scope, then everyone's.")
+            .RequirePermission(WorkflowPermissions.SettingsManage);
+        settings.MapDelete("/{owner}/{key}", async (string owner, string key, string? scope, AdministrationService service, CancellationToken ct) =>
+                Done(await service.DeleteSettingAsync(owner, key, scope, ct)))
+            .WithName("DeleteSetting").WithSummary("Remove a setting")
+            .RequirePermission(WorkflowPermissions.SettingsManage);
+
+        var calendars = v1.MapGroup("/calendars").WithTags("Administration");
+        calendars.MapGet("/", async (AdministrationService service, CancellationToken ct) => TypedResults.Ok(await service.CalendarsAsync(ct)))
+            .WithName("ListCalendars").WithSummary("The calendars deadlines in business time are counted on")
+            .RequirePermission(WorkflowPermissions.DefinitionsRead);
+        calendars.MapGet("/{owner}/{code}", async (string owner, string code, AdministrationService service, CancellationToken ct) =>
+                Ok(await service.GetCalendarAsync(owner, code, ct)))
+            .WithName("GetCalendar").WithSummary("One calendar")
+            .RequirePermission(WorkflowPermissions.DefinitionsRead);
+        calendars.MapPut("/{owner}/{code}", async (string owner, string code, CalendarRequest request, AdministrationService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.PutCalendarAsync(owner, code, new CalendarInput(request.TimeZone, request.Week, request.Days), user.UserId, ct)))
+            .WithName("PutCalendar").WithSummary("Write a calendar whole: its time zone, its week and the days that differ")
+            .WithDescription("A definition names its calendar by code; the one of its owner is used, else the one written for *, else the default of the configuration.")
+            .RequirePermission(WorkflowPermissions.SettingsManage);
 
         return app;
     }

@@ -28,6 +28,9 @@ public sealed class RuleScope
 
     /// <summary>`calls.*`: what the called cases reported.</summary>
     public DataValue? Calls { get; init; }
+
+    /// <summary>`settings.*`: the settings the definition reads, by key (a key may have dots of its own).</summary>
+    public IReadOnlyDictionary<string, DataValue>? Settings { get; init; }
 }
 
 /// <summary>Conditions, values and decision tables over case data. Pure.</summary>
@@ -49,6 +52,7 @@ public static class RuleEvaluator
             FieldRoot.Message => scope.Message?.Find(path.Segments),
             FieldRoot.Branches => scope.Branches?.Find(path.Segments),
             FieldRoot.Calls => scope.Calls?.Find(path.Segments),
+            FieldRoot.Settings => scope.Settings?.GetValueOrDefault(string.Join('.', path.Segments)),
             FieldRoot.Now => DataValue.Of(Stamp(scope.Now)),
             _ => null,
         };

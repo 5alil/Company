@@ -3,6 +3,7 @@ using BB.Infrastructure.Jobs;
 using BB.Messaging.Inbox;
 using BB.Messaging.Outbox;
 using Microsoft.EntityFrameworkCore;
+using Workflow.Domain.Administration;
 using Workflow.Domain.Cases;
 using Workflow.Domain.Definitions;
 using Workflow.Domain.Directory;
@@ -19,6 +20,10 @@ public sealed class WorkflowDbContext(DbContextOptions<WorkflowDbContext> option
     public const string Schema = "WORKFLOW";
 
     public DbSet<Definition> Definitions => Set<Definition>();
+
+    public DbSet<Setting> Settings => Set<Setting>();
+
+    public DbSet<CalendarRecord> Calendars => Set<CalendarRecord>();
 
     public DbSet<WorkflowCase> Cases => Set<WorkflowCase>();
 

@@ -2,6 +2,8 @@ using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
+using Platform.Audit.Client.Configuration;
+using Workflow.Domain.Administration;
 using Workflow.Domain.Cases;
 using Workflow.Domain.Definitions;
 using Workflow.Domain.Directory;
@@ -15,6 +17,9 @@ internal static class Columns
     public const int Key = 200;
     public const int Slot = 450;
     public const int Text = 2000;
+
+    /// <summary>The column type of a text that has no length of its own.</summary>
+    public const string LongText = "NCLOB";
 
     private static readonly ValueConverter<DateTime, DateTime> Utc = new(value => value, value => DateTime.SpecifyKind(value, DateTimeKind.Utc));
 
@@ -35,6 +40,12 @@ internal static class Columns
             {
                 property.SetProviderClrType(typeof(string));
                 property.SetMaxLength(30);
+            }
+            else if (type == typeof(string) && property.GetMaxLength() is null)
+            {
+                // A text with no length is a document, a map of values or a payload: a plain column would refuse it
+                // beyond 2000 characters.
+                property.SetColumnType(LongText);
             }
         }
     }
@@ -63,18 +74,54 @@ internal sealed class DefinitionConfiguration : IEntityTypeConfiguration<Definit
         builder.ToTable("DEFINITIONS");
         builder.HasKey(d => d.Id).HasName("PK_DEFINITIONS");
         builder.Property(d => d.Id).ValueGeneratedNever();
-        builder.Property(d => d.Key).HasMaxLength(Columns.Key).IsRequired();
+        builder.Property(d => d.Key).HasMaxLength(Columns.Key).IsRequired().IsNotAudited();
         builder.Property(d => d.Scope).HasMaxLength(Columns.Code).IsRequired();
         builder.Property(d => d.Owner).HasMaxLength(Columns.Code).IsRequired();
         builder.Property(d => d.LiveSlot).HasMaxLength(Columns.Slot);
         builder.Property(d => d.NameEn).HasMaxLength(Columns.Key).IsRequired();
         builder.Property(d => d.NameAr).HasMaxLength(Columns.Key).IsRequired();
-        builder.Property(d => d.Document).IsRequired();
-        builder.Property(d => d.DocumentHash).HasMaxLength(DefinitionHash.Length).IsRequired();
+        // Audited: who imported, published and retired a version. The key is the label of the entry; the document
+        // and its hash are not copied into it (a version's document never changes after its import).
+        builder.IsAuditable(label: d => d.Key);
+        builder.Property(d => d.Document).IsRequired().IsNotAudited();
+        builder.Property(d => d.DocumentHash).HasMaxLength(DefinitionHash.Length).IsRequired().IsNotAudited();
         builder.Property(d => d.RowVersion).IsConcurrencyToken();
         builder.HasIndex(d => new { d.Key, d.Version, d.Scope }).IsUnique().HasDatabaseName("UX_DEFINITIONS_KEY_VERSION");
         builder.HasIndex(d => d.LiveSlot).IsUnique().HasDatabaseName("UX_DEFINITIONS_LIVE_SLOT");
         Columns.Conventions(builder, (nameof(Definition.Key), "DEF_KEY"));
+    }
+}
+
+internal sealed class SettingConfiguration : IEntityTypeConfiguration<Setting>
+{
+    public void Configure(EntityTypeBuilder<Setting> builder)
+    {
+        builder.ToTable("SETTINGS");
+        builder.HasKey(s => new { s.Owner, s.Key, s.Scope }).HasName("PK_SETTINGS");
+        builder.Property(s => s.Owner).HasMaxLength(Columns.Code);
+        builder.Property(s => s.Key).HasMaxLength(Columns.Key);
+        builder.Property(s => s.Scope).HasMaxLength(Columns.Code);
+        builder.Property(s => s.Value).HasMaxLength(Columns.Text).IsRequired();
+        builder.Property(s => s.RowVersion).IsConcurrencyToken();
+        builder.IsAuditable(label: s => s.Key);
+        Columns.Conventions(builder, (nameof(Setting.Key), "SETTING_KEY"), (nameof(Setting.Value), "SETTING_VALUE"));
+    }
+}
+
+internal sealed class CalendarRecordConfiguration : IEntityTypeConfiguration<CalendarRecord>
+{
+    public void Configure(EntityTypeBuilder<CalendarRecord> builder)
+    {
+        builder.ToTable("CALENDARS");
+        builder.HasKey(c => new { c.Owner, c.Code }).HasName("PK_CALENDARS");
+        builder.Property(c => c.Owner).HasMaxLength(Columns.Code);
+        builder.Property(c => c.Code).HasMaxLength(Columns.Code);
+        builder.Property(c => c.TimeZone).HasMaxLength(Columns.Code).IsRequired();
+        builder.Property(c => c.Week).IsRequired();
+        builder.Property(c => c.Days).IsRequired();
+        builder.Property(c => c.RowVersion).IsConcurrencyToken();
+        builder.IsAuditable(label: c => c.Code);
+        Columns.Conventions(builder, (nameof(CalendarRecord.Week), "WORK_WEEK"), (nameof(CalendarRecord.Days), "WORK_DAYS"));
     }
 }
 

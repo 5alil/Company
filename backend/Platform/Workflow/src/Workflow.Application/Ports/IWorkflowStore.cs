@@ -1,3 +1,4 @@
+using Workflow.Domain.Administration;
 using Workflow.Domain.Cases;
 using Workflow.Domain.Definitions;
 using Workflow.Domain.Engine;
@@ -114,10 +115,44 @@ public interface IWorkflowStore
     /// <summary>Replaces what one client system says about a person.</summary>
     Task ReplacePersonAsync(PersonRecord person, DateTime now, CancellationToken cancellationToken);
 
+    /// <summary>Every setting; the table is small and the services choose from it.</summary>
+    Task<IReadOnlyList<Setting>> ListSettingsAsync(CancellationToken cancellationToken);
+
+    /// <summary>One setting, tracked.</summary>
+    Task<Setting?> FindSettingAsync(string owner, string key, string scope, CancellationToken cancellationToken);
+
+    void Add(Setting setting);
+
+    void Remove(Setting setting);
+
+    Task<IReadOnlyList<CalendarRecord>> ListCalendarsAsync(CancellationToken cancellationToken);
+
+    /// <summary>One calendar, tracked.</summary>
+    Task<CalendarRecord?> FindCalendarAsync(string owner, string code, CancellationToken cancellationToken);
+
+    void Add(CalendarRecord calendar);
+
+    /// <summary>The active people of each of these groups (`source:CODE`).</summary>
+    Task<IReadOnlyDictionary<string, IReadOnlyList<Guid>>> MembersOfAsync(IReadOnlyCollection<string> groups, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Deletes what is no longer kept, a bounded part for each call: the closed trees that closed before
+    /// <paramref name="historyBefore"/> with everything of theirs, the technical rows (applied requests, handled
+    /// commands, sent events) older than <paramref name="technicalBefore"/>, and the incidents resolved before
+    /// <paramref name="incidentsBefore"/>.
+    /// </summary>
+    Task<RetentionSwept> DeleteExpiredAsync(DateTime historyBefore, DateTime technicalBefore, DateTime incidentsBefore, int trees, CancellationToken cancellationToken);
+
     Task SaveAsync(CancellationToken cancellationToken);
 
     /// <summary>Forgets every unsaved change: a refused command leaves nothing behind.</summary>
     void Discard();
+}
+
+/// <summary>What one pass of the retention round deleted.</summary>
+public sealed record RetentionSwept(int Cases, int TechnicalRows, int Incidents)
+{
+    public int Total => Cases + TechnicalRows + Incidents;
 }
 
 /// <summary>The permission codes of the caller of the current request; empty outside a request.</summary>

@@ -1,5 +1,6 @@
 using System.Globalization;
 using BB.Domain;
+using Workflow.Domain.Administration;
 using Workflow.Domain.Cases;
 using Workflow.Domain.Data;
 using Workflow.Domain.Definitions;
@@ -828,6 +829,9 @@ public static class CaseEngine
         private OrderedMap<DataValue> _vars;
         private OrderedMap<DataValue> _arrivals;
         private DataValue? _message;
+
+        /// <summary>The task whose action moves the case right now: `holder` in a notify effect means its holder.</summary>
+        private WorkTask? _acted;
         private bool _entering;
 
         public Run(EngineContext context, CaseWork work, Actor? actor)
@@ -889,6 +893,7 @@ public static class CaseEngine
             Message = _message,
             Branches = _arrivals.Find("branches"),
             Calls = _arrivals.Find("calls"),
+            Settings = _context.Settings.GetValueOrDefault(Case.DefinitionId),
             Case = DataValue.MapOf(
                 ("id", Case.Id.ToString("D")),
                 ("businessKey", Case.BusinessKey is null ? DataValue.Null : DataValue.Of(Case.BusinessKey)),
@@ -934,8 +939,10 @@ public static class CaseEngine
         {
             var from = _definition.StepOf(Case.Step);
             var to = _definition.StepOf(transition.To);
+            _acted = taskId is { } acted ? TaskOf(acted) : null;
             Apply(from.OnExit);
             Apply(transition.Effects);
+            _acted = null;
             CloseWork(transition.Trigger == TransitionTrigger.Joined ? "JoinFired" : "ParentMoved");
             Case.Participants = "{}";
             Case.PreviousStep = from.Code;
@@ -1004,7 +1011,7 @@ public static class CaseEngine
             foreach (var exit in _definition.ExitsOf(step.Code).Where(exit => exit.Trigger == TransitionTrigger.Timer && exit.Wait is not null))
             {
                 var wait = Period(exit.Wait) ?? throw new EngineDataException($"Timer transition '{exit.Code}' has no wait.");
-                AddTimer(TimerKind.Transition, exit.Code, null, _context.Now + wait);
+                AddTimer(TimerKind.Transition, exit.Code, null, After(_context.Now, wait, exit.EffectiveBusinessTime), exit.EffectiveBusinessTime);
             }
 
             OfferKept();
@@ -1235,7 +1242,7 @@ public static class CaseEngine
             Tell(FactKind.CaseCancelled, fact => fact with { Reason = reason });
         }
 
-        private void AddTimer(TimerKind kind, string reference, Guid? taskId, DateTime dueAt) =>
+        private void AddTimer(TimerKind kind, string reference, Guid? taskId, DateTime dueAt, bool business = false) =>
             _work.Add(new WorkTimer
             {
                 Id = Guid.NewGuid(),
@@ -1245,9 +1252,20 @@ public static class CaseEngine
                 Ref = reference,
                 StepVisit = Case.StepVisit,
                 DueAt = dueAt,
+                BusinessTime = business,
                 Status = TimerStatus.Pending,
                 CreatedAt = _context.Now,
             });
+
+        /// <summary>The calendar the case's deadlines in business time are counted on.</summary>
+        private WorkCalendar Calendar => _context.Calendars.GetValueOrDefault(Case.DefinitionId) ?? WorkCalendar.Always;
+
+        /// <summary>A moment this far from another: on the clock, or in working hours on the case's calendar.</summary>
+        private DateTime After(DateTime from, TimeSpan period, bool business) =>
+            !business
+                ? from + period
+                : Calendar.Add(from, period)
+                    ?? throw new EngineDataException("The calendar of the case has no working time to count a deadline on.", "DeadlineUnresolved");
 
         // ---- messages ---------------------------------------------------------------------------------------------
 
@@ -1447,11 +1465,12 @@ public static class CaseEngine
             Tell(FactKind.TaskCreated, fact => fact with { Task = task });
             if (task.DueAt is { } due)
             {
-                AddTimer(TimerKind.TaskDue, task.Id.ToString("D"), task.Id, due);
+                var business = block.EffectiveBusinessTime;
+                AddTimer(TimerKind.TaskDue, task.Id.ToString("D"), task.Id, due, business);
                 var chain = block.Escalation.OrEmpty();
                 for (var entry = 0; entry < chain.Count; entry++)
                 {
-                    AddTimer(TimerKind.Escalation, entry.ToString(CultureInfo.InvariantCulture), task.Id, due + Offset(chain[entry].After));
+                    AddTimer(TimerKind.Escalation, entry.ToString(CultureInfo.InvariantCulture), task.Id, After(due, Offset(chain[entry].After), business), business);
                 }
             }
 
@@ -1463,6 +1482,7 @@ public static class CaseEngine
         {
             LiteralDuration literal => literal.Period.Total,
             ReferenceDuration reference when RuleEvaluator.Read(reference.Path, Scope()) is DataText text && IsoPeriod.TryParse(text.Value, out var period) => period.Total,
+            SettingDuration setting when Setting(setting.Key) is DataText written && IsoPeriod.TryParse(written.Value, out var set) => set.Total,
             _ => throw new EngineDataException("The 'after' of an escalation entry is not a duration.", "DeadlineUnresolved"),
         };
 
@@ -1509,14 +1529,25 @@ public static class CaseEngine
 
         private DateTime? Due(TaskBlock block) =>
             Period(block.Sla) is { } period
-                ? (block.EffectiveSlaFrom == SlaFrom.CaseStart ? Case.StartedAt : _context.Now) + period
+                ? After(block.EffectiveSlaFrom == SlaFrom.CaseStart ? Case.StartedAt : _context.Now, period, block.EffectiveBusinessTime)
                 : null;
 
-        /// <summary>A duration in calendar time; a setting is not resolved by this build and gives none.</summary>
+        /// <summary>The value of a setting as the definition of the case reads it: for its owner, at the scope of the tree.</summary>
+        private DataValue? Setting(string key) =>
+            _context.Settings.GetValueOrDefault(Case.DefinitionId)?.GetValueOrDefault(key);
+
+        /// <summary>A duration as written, as a field holds it, or as a setting gives it; none when nothing is written.</summary>
         private TimeSpan? Period(DurationSpec? spec)
         {
             switch (spec)
             {
+                case SettingDuration setting:
+                    if (Setting(setting.Key) is DataText written && IsoPeriod.TryParse(written.Value, out var set) && !set.IsNegative && !set.IsZero)
+                    {
+                        return set.Total;
+                    }
+
+                    throw new EngineDataException($"Setting '{setting.Key}' is not a duration.", "DeadlineUnresolved");
                 case LiteralDuration literal:
                     return literal.Period.Total;
                 case ReferenceDuration reference:
@@ -1618,8 +1649,16 @@ public static class CaseEngine
                             .ToOrderedMap();
                         Tell(FactKind.SignalRaised, fact => fact with { SignalType = signal.Type, PayloadJson = new DataMap(payload).ToJson() });
                         break;
+                    case NotifyEffect notify:
+                        var about = _acted;
+                        var recipients = People(notify.To, about, members: true);
+                        if (recipients.Count > 0)
+                        {
+                            Tell(FactKind.NotificationRequested, fact => fact with { Task = about, Template = notify.Template, Recipients = recipients });
+                        }
+
+                        break;
                     default:
-                        // A 'notify' effect is not sent by this version of the engine.
                         break;
                 }
             }
@@ -1774,7 +1813,7 @@ public static class CaseEngine
             switch (entry.Action)
             {
                 case EscalationAction.Notify:
-                    var recipients = entry.To is { } to ? People(to, task) : [];
+                    var recipients = entry.To is { } to ? People(to, task, members: true) : [];
                     if (recipients.Count == 0 || entry.Template is not { } template)
                     {
                         Skipped();
@@ -2052,7 +2091,7 @@ public static class CaseEngine
             foreach (var timer in _work.Timers.Where(timer => timer.IsPending))
             {
                 timer.Status = TimerStatus.Held;
-                timer.RemainingSeconds = (long)(timer.DueAt - _context.Now).TotalSeconds;
+                timer.RemainingSeconds = (long)(timer.BusinessTime ? Calendar.Between(_context.Now, timer.DueAt) : timer.DueAt - _context.Now).TotalSeconds;
                 timer.LeaseOwner = null;
                 timer.LeaseUntil = null;
                 timer.Version++;
@@ -2075,7 +2114,7 @@ public static class CaseEngine
             foreach (var timer in _work.Timers.Where(timer => timer.IsHeld))
             {
                 timer.Status = TimerStatus.Pending;
-                timer.DueAt = _context.Now + TimeSpan.FromSeconds(Math.Max(0, timer.RemainingSeconds ?? 0));
+                timer.DueAt = After(_context.Now, TimeSpan.FromSeconds(Math.Max(0, timer.RemainingSeconds ?? 0)), timer.BusinessTime);
                 timer.RemainingSeconds = null;
                 timer.Version++;
 
@@ -2388,7 +2427,7 @@ public static class CaseEngine
         /// The people a rule names one by one, in order: its users as written, the manager it asks for, the starter.
         /// With a task, `holder` means the person who holds it, or its named candidates while nobody does.
         /// </summary>
-        private List<Guid> People(ActorRule rule, WorkTask? task = null)
+        private List<Guid> People(ActorRule rule, WorkTask? task = null, bool members = false)
         {
             var people = new List<Guid>();
             var scope = Scope();
@@ -2437,6 +2476,18 @@ public static class CaseEngine
             if (rule.HasStarter && Case.StartedBy is { } person && !people.Contains(person))
             {
                 people.Add(person);
+            }
+
+            // A list of candidates keeps a group as a group; a list of recipients names its people.
+            if (members)
+            {
+                foreach (var member in rule.Groups.OrEmpty()
+                    .SelectMany(group => _context.Members.GetValueOrDefault(group.Qualified(_definition.Owner)) ?? [])
+                    .Where(member => !people.Contains(member))
+                    .ToList())
+                {
+                    people.Add(member);
+                }
             }
 
             if (rule.HasHolder && task is not null)

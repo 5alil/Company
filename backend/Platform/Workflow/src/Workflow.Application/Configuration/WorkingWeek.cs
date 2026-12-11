@@ -92,7 +92,7 @@ internal static partial class WorkingWeek
         return false;
     }
 
-    private static bool TryReadInterval(string? text, out (TimeSpan From, TimeSpan To) interval)
+    internal static bool TryReadInterval(string? text, out (TimeSpan From, TimeSpan To) interval)
     {
         interval = default;
         var match = Interval().Match(text ?? string.Empty);

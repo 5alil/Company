@@ -1,3 +1,4 @@
+using BB.Application.Jobs;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -16,6 +17,10 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
 {
     public const string Timers = "timers";
     public const string Messages = "messages";
+    public const string Retention = WorkflowJobs.Retention;
+
+    /// <summary>How many closed trees one pass deletes; the next pass takes the next ones.</summary>
+    private const int RetentionTrees = 200;
 
     private readonly string _owner = $"{Environment.MachineName}:{Guid.NewGuid():N}";
 
@@ -23,12 +28,14 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
     [
         new(Timers, options.Workers.TimerPollSeconds, "Fires the timers that are due: timer transitions, task deadlines, escalation entries, job timeouts and job retries."),
         new(Messages, options.Messages.PendingPassSeconds, "Drops the kept messages that expired, and gives the ones kept for a business key to the case that opened for it."),
+        new(Retention, 3600, "Deletes what the Retention settings no longer keep: closed cases with all their rows, technical rows, resolved incidents. One pod at a time."),
     ];
 
     public async Task<int?> RunAsync(string name, CancellationToken cancellationToken) => name switch
     {
         Timers => await FireDueTimersAsync(cancellationToken),
         Messages => await OfferKeptMessagesAsync(cancellationToken),
+        Retention => await SweepAsync(cancellationToken),
         _ => null,
     };
 
@@ -122,6 +129,36 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
         }
 
         return adopted;
+    }
+
+    /// <summary>
+    /// Deletes what is no longer kept. One pod does it at a time, and not again within half an hour; a pass takes a
+    /// bounded part, so a large backlog goes over several passes. Answers how many rows of cases, technical rows and
+    /// incidents went.
+    /// </summary>
+    public async Task<int> SweepAsync(CancellationToken cancellationToken)
+    {
+        var keep = options.Retention;
+        var now = time.GetUtcNow().UtcDateTime;
+        var swept = 0;
+        await using var scope = scopes.CreateAsyncScope();
+        var outcome = await scope.ServiceProvider.GetRequiredService<IJobLock>().RunAsync(
+            WorkflowJobs.Retention,
+            TimeSpan.FromMinutes(30),
+            async token =>
+            {
+                var result = await scope.ServiceProvider.GetRequiredService<IWorkflowStore>().DeleteExpiredAsync(
+                    now.AddDays(-keep.HistoryDays), now.AddDays(-keep.MessagingDays), now.AddDays(-keep.IncidentDays), RetentionTrees, token);
+                swept = result.Total;
+                if (swept > 0)
+                {
+                    logger.LogInformation(
+                        "Retention deleted {Cases} cases, {Technical} technical rows and {Incidents} incidents", result.Cases, result.TechnicalRows, result.Incidents);
+                }
+            },
+            cancellationToken);
+        logger.LogDebug("Retention round: {Outcome}", outcome);
+        return swept;
     }
 
     /// <summary>A timer that failed too many times stops being tried; an incident on its case says so.</summary>

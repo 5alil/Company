@@ -131,6 +131,14 @@ public static class WorkflowErrors
     public static class Calendar
     {
         public static readonly Error NotFound = Error.NotFound("Workflow.Calendar.NotFound", "The calendar was not found.");
+        public static readonly Error Invalid = Error.Validation("Workflow.Calendar.Invalid", "The calendar is not valid.");
+    }
+
+    /// <summary>A setting the definitions read by key.</summary>
+    public static class Setting
+    {
+        public static readonly Error NotFound = Error.NotFound("Workflow.Setting.NotFound", "The setting was not found.");
+        public static readonly Error Invalid = Error.Validation("Workflow.Setting.Invalid", "The setting is not valid.");
     }
 
     /// <summary>A queue of a definition.</summary>

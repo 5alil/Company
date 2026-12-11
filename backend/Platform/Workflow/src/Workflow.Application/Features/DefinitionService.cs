@@ -106,6 +106,10 @@ public sealed class DefinitionService(IWorkflowStore store, CaseRunner runner, I
 
         var catalog = new ValidationCatalog
         {
+            Calendars = (await store.ListCalendarsAsync(cancellationToken)).Select(calendar => new CatalogCalendar(calendar.Owner, calendar.Code)).ToValueList(),
+            Settings = (await store.ListSettingsAsync(cancellationToken))
+                .Select(setting => new CatalogSetting(setting.Owner, setting.Key, setting.Scope, DataValue.Parse(setting.Value)))
+                .ToValueList(),
             PublishedDefinitionKeys = (await store.PublishedKeysAsync(cancellationToken)).ToValueList(),
             MaxAutomaticSteps = options.Engine.MaxAutomaticSteps,
         };

@@ -38,17 +38,17 @@ Last update: 2026-12-11, branch `feature/workflow`.
 | 25 | Escalation (notify, reassign, move) | ✅ | Calendar time only, see 28 |
 | 26 | Delegate and reassign | ✅ | |
 | 27 | Automatic distribution, retain, queue endpoints | ❌ | |
-| 28 | Business calendars (working hours) | ❌ | |
-| 29 | Durations from settings, settings endpoints | ❌ | |
-| 30 | Notify effect on actions | ❌ | |
+| 28 | Business calendars (working hours) | ✅ | `PUT /v1/calendars/{owner}/{code}`; task deadlines, escalation offsets, timer transitions and suspend/resume count working hours |
+| 29 | Durations from settings, settings endpoints | ✅ | `PUT /v1/settings/{owner}/{key}?scope=`; also `settings.<key>` in conditions |
+| 30 | Notify effect on actions | ✅ | A group among the recipients is sent as its people, one by one |
 | 31 | Incidents: raise, list, resolve | ✅ | A data error at case start leaves no incident |
 | 32 | Suspend, resume, move a case | ✅ | API only, no Kafka command |
 | 33 | Job retries, leases, timeouts | ✅ | |
 | 34 | Deadlock transition | ✅ | |
 | 35 | Move running cases to a new version | ❌ | |
 | 36 | Read rules per case | ❌ | |
-| 37 | Audit of definition changes | ❌ | |
-| 38 | Retention cleanup | ❌ | |
+| 37 | Audit of definition changes | ✅ | Definitions, settings and calendars, through the platform's audit topic |
+| 38 | Retention cleanup | ✅ | Round `retention`, hourly, one pod at a time; closed cases, technical rows, resolved incidents |
 | 39 | Client library for other systems | ❌ | Only a start |
 | 40 | OpenAPI and AsyncAPI files | ❌ | |
 | 41 | Background work behind one port, ready for an outside scheduler | ✅ | See the README of the service |
