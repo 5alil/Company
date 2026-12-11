@@ -2,6 +2,7 @@ using BB.Domain;
 using Workflow.Domain.Cases;
 using Workflow.Domain.Data;
 using Workflow.Domain.Definitions;
+using Workflow.Domain.Definitions.Graph;
 using Workflow.Domain.Definitions.Model;
 using Workflow.Domain.Rules;
 
@@ -57,6 +58,11 @@ public static class CaseEngine
             StartedAt = context.Now,
         };
         var work = new CaseWork(@case, [], []);
+        foreach (var kept in request.Kept)
+        {
+            work.Adopt(kept);
+        }
+
         var run = new Run(context, work, request.Starter);
         if (access?.Start is { } rule && request.Starter is { } starter && !run.Matches(rule, starter))
         {
@@ -262,6 +268,7 @@ public static class CaseEngine
             }
 
             run.CloseWork();
+            run.DropMessages();
             work.Case.Status = CaseStatus.Cancelled;
             work.Case.ClosedAt = context.Now;
             work.Case.OpenSlot = null;
@@ -343,6 +350,174 @@ public static class CaseEngine
             return Result.Success();
         });
 
+    /// <summary>
+    /// A due timer fires: its transition is taken, or its task is marked overdue. A timer of a step visit the case has
+    /// left is cancelled instead; one that is not pending or not due yet is left alone.
+    /// </summary>
+    public static Result FireTimer(EngineContext context, CaseWork work, Guid timerId)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(work);
+        var timer = work.Timers.FirstOrDefault(candidate => candidate.Id == timerId);
+        if (timer is null || !timer.IsPending || timer.DueAt > context.Now)
+        {
+            return Result.Success();
+        }
+
+        return new Run(context, work, null).Guarded(run =>
+        {
+            timer.Version++;
+            var task = timer.TaskId is { } taskId ? run.TaskOf(taskId) : null;
+            if (!work.Case.IsOpen || timer.StepVisit != work.Case.StepVisit || (timer.Kind == TimerKind.TaskDue && task is not { IsOpen: true }))
+            {
+                timer.Status = TimerStatus.Cancelled;
+                return Result.Success();
+            }
+
+            timer.Status = TimerStatus.Fired;
+            if (timer.Kind == TimerKind.TaskDue)
+            {
+                run.Line(HistoryKind.TaskOverdue, line =>
+                {
+                    line.TaskId = timer.TaskId;
+                    line.RefId = timer.Id;
+                });
+                run.Tell(FactKind.TaskOverdue, fact => fact with { Task = task });
+                return Result.Success();
+            }
+
+            var transition = context.Definition.FindTransition(work.Case.Step, timer.Ref)
+                ?? throw new EngineDataException($"Step '{work.Case.Step}' has no transition '{timer.Ref}'.");
+            if (!RuleEvaluator.Holds(transition.Condition, run.Scope()))
+            {
+                run.Line(HistoryKind.TimerSkipped, line =>
+                {
+                    line.Transition = transition.Code;
+                    line.RefId = timer.Id;
+                });
+                return Result.Success();
+            }
+
+            run.Move(transition, null, null);
+            run.Advance();
+            return Result.Success();
+        });
+    }
+
+    /// <summary>
+    /// A message arrives for an open case. A step that waits for it takes its first message transition of that name
+    /// whose condition holds. Otherwise the declaration decides: the message is kept for a later step, or refused.
+    /// </summary>
+    public static Result<DeliveryOutcome> Deliver(EngineContext context, CaseWork work, IncomingMessage message)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(work);
+        ArgumentNullException.ThrowIfNull(message);
+        if (!work.Case.IsOpen)
+        {
+            return WorkflowErrors.Case.Closed;
+        }
+
+        var problems = Problems(context.Definition, message, out var declaration);
+        if (problems.Length > 0 || declaration is null)
+        {
+            return Result.Failure<DeliveryOutcome>(problems);
+        }
+
+        var outcome = DeliveryOutcome.Applied;
+        var result = new Run(context, work, null).Guarded(run =>
+        {
+            if (run.Receive(message.Name, message.MessageId, message.Payload, null))
+            {
+                run.Advance();
+                return Result.Success();
+            }
+
+            if (declaration.EffectiveWhenNotAwaited == WhenNotAwaited.Refuse)
+            {
+                return WorkflowErrors.Message.NotAwaited;
+            }
+
+            run.Keep(message, declaration);
+            outcome = DeliveryOutcome.Kept;
+            return Result.Success();
+        });
+        return result.IsSuccess ? outcome : Result.Failure<DeliveryOutcome>([.. result.Errors]);
+    }
+
+    /// <summary>
+    /// Messages kept for the business key while no case existed come under the open case, and its step is offered them.
+    /// </summary>
+    public static Result Adopt(EngineContext context, CaseWork work, IReadOnlyList<KeptMessage> kept) =>
+        new Run(context, work, null).Guarded(run =>
+        {
+            ArgumentNullException.ThrowIfNull(kept);
+            if (!work.Case.IsOpen)
+            {
+                return WorkflowErrors.Case.Closed;
+            }
+
+            foreach (var message in kept)
+            {
+                work.Adopt(message);
+            }
+
+            run.OfferKept();
+            run.Advance();
+            return Result.Success();
+        });
+
+    /// <summary>
+    /// A message whose declaration has `starts` opens a case: the variables of the case are read from its payload.
+    /// </summary>
+    public static Result<CaseWork> StartByMessage(EngineContext context, IncomingMessage message, StartRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(message);
+        ArgumentNullException.ThrowIfNull(request);
+        var problems = Problems(context.Definition, message, out var declaration);
+        if (problems.Length > 0 || declaration is null)
+        {
+            return Result.Failure<CaseWork>(problems);
+        }
+
+        if (declaration.Starts is not { } starts)
+        {
+            return WorkflowErrors.Message.NotAwaited;
+        }
+
+        var scope = new RuleScope
+        {
+            Vars = OrderedMap<DataValue>.Empty,
+            Now = context.Now,
+            Message = message.Payload,
+            Case = DataValue.MapOf(
+                ("businessKey", request.BusinessKey is null ? DataValue.Null : DataValue.Of(request.BusinessKey)),
+                ("scope", request.Scope)),
+        };
+        var variables = starts.Variables.OrEmpty()
+            .Select(entry => KeyValuePair.Create(entry.Key, RuleEvaluator.Resolve(entry.Value, scope)))
+            .Where(entry => entry.Value is not DataNull)
+            .ToOrderedMap();
+        return Start(context, request with { Variables = variables });
+    }
+
+    /// <summary>Whether the definition declares the message and its payload fits the declaration.</summary>
+    public static Error[] Problems(CompiledDefinition definition, IncomingMessage message, out MessageDeclaration? declaration)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        ArgumentNullException.ThrowIfNull(message);
+        declaration = definition.FindMessage(message.Name);
+        if (declaration is null)
+        {
+            return [WorkflowErrors.Message.Unknown];
+        }
+
+        return message.Payload.AsMap() is { } payload
+            ? [.. VariableRules.Check(declaration.Payload, payload, whole: true).Select(key => WorkflowErrors.Message.PayloadInvalid with { Field = key })]
+            : [WorkflowErrors.Message.PayloadInvalid];
+    }
+
     /// <summary>The manual transitions of the current step this person may take now.</summary>
     public static IReadOnlyList<Transition> Offered(EngineContext context, CaseWork work, Actor actor, bool onTask)
     {
@@ -376,6 +551,7 @@ public static class CaseEngine
         private readonly CaseWork _work;
         private readonly Actor? _actor;
         private OrderedMap<DataValue> _vars;
+        private DataValue? _message;
 
         public Run(EngineContext context, CaseWork work, Actor? actor)
         {
@@ -415,6 +591,7 @@ public static class CaseEngine
             Vars = _vars,
             Now = _context.Now,
             Job = job,
+            Message = _message,
             Case = DataValue.MapOf(
                 ("id", Case.Id.ToString("D")),
                 ("businessKey", Case.BusinessKey is null ? DataValue.Null : DataValue.Of(Case.BusinessKey)),
@@ -493,6 +670,7 @@ public static class CaseEngine
                     Case.Outcome = step.Outcome;
                     Case.ClosedAt = _context.Now;
                     Case.OpenSlot = null;
+                    DropMessages();
                     Line(HistoryKind.CaseClosed, line => line.Details = DataValue.MapOf(("outcome", step.Outcome ?? string.Empty)).ToJson());
                     Tell(FactKind.CaseCompleted, fact => fact with { Outcome = step.Outcome });
                     break;
@@ -505,11 +683,137 @@ public static class CaseEngine
                 default:
                     break;
             }
+
+            if (!Case.IsOpen)
+            {
+                return;
+            }
+
+            foreach (var exit in _context.Definition.ExitsOf(step.Code).Where(exit => exit.Trigger == TransitionTrigger.Timer))
+            {
+                var wait = Period(exit.Wait) ?? throw new EngineDataException($"Timer transition '{exit.Code}' has no wait.");
+                AddTimer(TimerKind.Transition, exit.Code, null, _context.Now + wait);
+            }
+
+            OfferKept();
         }
 
-        /// <summary>Cancels the open tasks and jobs of the case: the step that made them is being left.</summary>
+        private void AddTimer(TimerKind kind, string reference, Guid? taskId, DateTime dueAt) =>
+            _work.Add(new WorkTimer
+            {
+                Id = Guid.NewGuid(),
+                CaseId = Case.Id,
+                TaskId = taskId,
+                Kind = kind,
+                Ref = reference,
+                StepVisit = Case.StepVisit,
+                DueAt = dueAt,
+                Status = TimerStatus.Pending,
+                CreatedAt = _context.Now,
+            });
+
+        // ---- messages ---------------------------------------------------------------------------------------------
+
+        /// <summary>
+        /// The case takes its first message transition of this name whose condition holds; false when the step does
+        /// not wait for the message. While the transition is taken, `message.*` reads the payload.
+        /// </summary>
+        public bool Receive(string name, Guid messageId, DataValue payload, KeptMessage? kept)
+        {
+            var previous = _message;
+            _message = payload;
+            try
+            {
+                var scope = Scope();
+                var transition = _context.Definition.ExitsOf(Case.Step)
+                    .FirstOrDefault(exit => exit.Trigger == TransitionTrigger.Message && exit.Message == name && RuleEvaluator.Holds(exit.Condition, scope));
+                if (transition is null)
+                {
+                    return false;
+                }
+
+                if (kept is not null)
+                {
+                    _work.Remove(kept);
+                }
+
+                Line(HistoryKind.MessageApplied, line =>
+                {
+                    line.Transition = transition.Code;
+                    line.RefId = messageId;
+                    line.Details = DataValue.MapOf(("name", name)).ToJson();
+                });
+                Move(transition, null, null);
+                return true;
+            }
+            finally
+            {
+                _message = previous;
+            }
+        }
+
+        public void Keep(IncomingMessage message, MessageDeclaration declaration)
+        {
+            _work.Add(new KeptMessage
+            {
+                Id = Guid.NewGuid(),
+                MessageId = message.MessageId,
+                Name = message.Name,
+                CaseId = Case.Id,
+                DefinitionKey = Case.DefinitionKey,
+                Scope = Case.Scope,
+                BusinessKey = Case.BusinessKey,
+                Payload = message.Payload.ToJson(),
+                ReceivedAt = _context.Now,
+                ExpiresAt = _context.Now + (Period(declaration.KeepFor) ?? _context.KeepMessagesFor),
+            });
+            Line(HistoryKind.MessageKept, line =>
+            {
+                line.RefId = message.MessageId;
+                line.Details = DataValue.MapOf(("name", message.Name)).ToJson();
+            });
+        }
+
+        /// <summary>Offers the kept messages to the current step, oldest first; an expired one is dropped.</summary>
+        public void OfferKept()
+        {
+            foreach (var kept in _work.Messages.OrderBy(message => message.ReceivedAt).ToList())
+            {
+                if (!Case.IsOpen)
+                {
+                    return;
+                }
+
+                if (kept.ExpiresAt <= _context.Now)
+                {
+                    _work.Remove(kept);
+                }
+                else if (Receive(kept.Name, kept.MessageId, DataValue.Parse(kept.Payload), kept))
+                {
+                    // The case moved; the step it entered was offered the rest.
+                    return;
+                }
+            }
+        }
+
+        /// <summary>A closed case keeps no message.</summary>
+        public void DropMessages()
+        {
+            foreach (var kept in _work.Messages.ToList())
+            {
+                _work.Remove(kept);
+            }
+        }
+
+        /// <summary>Cancels the open tasks, jobs and timers of the case: the step that made them is being left.</summary>
         public void CloseWork()
         {
+            foreach (var timer in _work.Timers.Where(timer => timer.IsPending))
+            {
+                timer.Status = TimerStatus.Cancelled;
+                timer.Version++;
+            }
+
             foreach (var task in _work.Tasks.Where(task => task.IsOpen))
             {
                 task.Status = WorkTaskStatus.Cancelled;
@@ -557,6 +861,10 @@ public static class CaseEngine
 
             _work.Add(task);
             Tell(FactKind.TaskCreated, fact => fact with { Task = task });
+            if (task.DueAt is { } due)
+            {
+                AddTimer(TimerKind.TaskDue, task.Id.ToString("D"), task.Id, due);
+            }
 
             Guid? holder = block.Assignment switch
             {

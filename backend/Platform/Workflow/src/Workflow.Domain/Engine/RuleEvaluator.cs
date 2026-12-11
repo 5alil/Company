@@ -19,6 +19,9 @@ public sealed class RuleScope
 
     /// <summary>`job.*`: the result of the job being applied.</summary>
     public DataValue? Job { get; init; }
+
+    /// <summary>`message.*`: the payload of the message being applied.</summary>
+    public DataValue? Message { get; init; }
 }
 
 /// <summary>Conditions, values and decision tables over case data. Pure.</summary>
@@ -37,6 +40,7 @@ public static class RuleEvaluator
             FieldRoot.Case => scope.Case.Find(path.Segments),
             FieldRoot.Actor => scope.Actor?.Find(path.Segments),
             FieldRoot.Job => scope.Job?.Find(path.Segments),
+            FieldRoot.Message => scope.Message?.Find(path.Segments),
             FieldRoot.Now => DataValue.Of(Stamp(scope.Now)),
             _ => null,
         };

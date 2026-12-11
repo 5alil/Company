@@ -28,6 +28,12 @@ public sealed class WorkflowDbContext(DbContextOptions<WorkflowDbContext> option
 
     public DbSet<HistoryEntry> History => Set<HistoryEntry>();
 
+    public DbSet<WorkTimer> Timers => Set<WorkTimer>();
+
+    public DbSet<KeptMessage> KeptMessages => Set<KeptMessage>();
+
+    public DbSet<AppliedRequest> AppliedRequests => Set<AppliedRequest>();
+
     public DbSet<Person> People => Set<Person>();
 
     public DbSet<GroupMembership> Memberships => Set<GroupMembership>();

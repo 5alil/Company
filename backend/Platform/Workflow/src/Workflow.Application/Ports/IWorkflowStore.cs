@@ -58,6 +58,32 @@ public interface IWorkflowStore
     /// <summary>Hands over what the engine made in one command: a new case, new tasks and jobs, history lines.</summary>
     void Track(CaseWork work, bool isNew);
 
+    /// <summary>The messages kept for a business key that has no case yet, tracked: the case that opens takes them over.</summary>
+    Task<IReadOnlyList<KeptMessage>> KeptForKeyAsync(string definitionKey, string scope, string businessKey, CancellationToken cancellationToken);
+
+    void Add(KeptMessage message);
+
+    void Add(AppliedRequest request);
+
+    /// <summary>Whether a request of this key was applied before: a second delivery changes nothing.</summary>
+    Task<bool> WasAppliedAsync(string requestKey, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Takes the due timers for this round, each with one conditional update: of several pods that see the same row,
+    /// one gets it. A lease that ran out is free again.
+    /// </summary>
+    Task<IReadOnlyList<(Guid TimerId, Guid CaseId)>> ClaimDueTimersAsync(string owner, DateTime now, DateTime until, int batch, CancellationToken cancellationToken);
+
+    Task ReleaseTimerAsync(Guid timerId, string owner, CancellationToken cancellationToken);
+
+    /// <summary>Counts a failed attempt: the timer waits longer each time and is given up after the last allowed one.</summary>
+    Task PostponeTimerAsync(Guid timerId, DateTime now, TimeSpan backoff, TimeSpan maxBackoff, int maxAttempts, string error, CancellationToken cancellationToken);
+
+    /// <summary>The business keys that have kept messages and no case yet.</summary>
+    Task<IReadOnlyList<(string DefinitionKey, string Scope, string BusinessKey)>> KeysWithKeptMessagesAsync(int take, CancellationToken cancellationToken);
+
+    Task<int> DeleteExpiredMessagesAsync(DateTime now, CancellationToken cancellationToken);
+
     Task<IReadOnlyList<WorkflowCase>> ListCasesAsync(Guid? startedBy, int take, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<HistoryEntry>> HistoryAsync(Guid caseId, CancellationToken cancellationToken);

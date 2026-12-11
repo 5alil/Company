@@ -18,6 +18,8 @@ public static class DependencyInjection
         services.AddScoped<CaseService>();
         services.AddScoped<TaskService>();
         services.AddScoped<JobService>();
+        services.AddScoped<MessageService>();
+        services.AddScoped<TimerService>();
         services.AddScoped<DirectoryService>();
         return services;
     }

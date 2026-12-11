@@ -67,6 +67,7 @@ public sealed class CaseRunner(
             Now = Now,
             MaxAutomaticSteps = options.Engine.MaxAutomaticSteps,
             JobTimeout = options.Jobs.GetDefaultTimeout(),
+            KeepMessagesFor = options.Messages.GetKeepFor(),
             Managers = await store.ManagersOfAsync(people, cancellationToken),
             Client = client,
         };
@@ -194,6 +195,10 @@ public static class FactPublisher
                 case FactKind.TaskCancelled when task is not null:
                     outbox.Enqueue(WorkflowTopics.Tasks, key, new TaskCancelled(c.Id, c.Id, null, null, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
                         c.CommandKey, fact.Seq, fact.At, task.Id));
+                    break;
+                case FactKind.TaskOverdue when task is not null:
+                    outbox.Enqueue(WorkflowTopics.Tasks, key, new TaskOverdue(c.Id, c.Id, null, null, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
+                        c.CommandKey, fact.Seq, fact.At, task.Id, task.DueAt ?? fact.At));
                     break;
                 case FactKind.JobCreated when job is not null:
                     outbox.Enqueue(WorkflowTopics.Jobs, key, new JobCreated(c.Id, c.Id, null, null, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,

@@ -15,6 +15,7 @@ using Workflow.Application.Ports;
 using Workflow.Infrastructure.Configuration;
 using Workflow.Infrastructure.Messaging;
 using Workflow.Infrastructure.Persistence;
+using Workflow.Infrastructure.Workers;
 
 namespace Workflow.Infrastructure;
 
@@ -77,6 +78,8 @@ public static class DependencyInjection
         services.AddJobLock<WorkflowDbContext>();
         services.AddScoped<IWorkflowStore, EfWorkflowStore>();
         services.AddKafkaConsumer<WorkflowCommandsConsumer>();
+        services.AddSingleton<WorkerRounds>();
+        services.AddHostedService<WorkflowWorker>();
 
         // Time is TimeProvider everywhere (a fake clock in tests). The registrations above already add
         // TimeProvider.System when none is registered, so it is not added again here.

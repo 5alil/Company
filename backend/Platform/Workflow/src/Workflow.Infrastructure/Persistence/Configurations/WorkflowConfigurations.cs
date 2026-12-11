@@ -219,3 +219,52 @@ internal sealed class ManagerRelationConfiguration : IEntityTypeConfiguration<Ma
         Columns.Conventions(builder);
     }
 }
+
+internal sealed class WorkTimerConfiguration : IEntityTypeConfiguration<WorkTimer>
+{
+    public void Configure(EntityTypeBuilder<WorkTimer> builder)
+    {
+        builder.ToTable("TIMERS");
+        builder.HasKey(t => t.Id).HasName("PK_TIMERS");
+        builder.Property(t => t.Id).ValueGeneratedNever();
+        builder.Property(t => t.Ref).HasMaxLength(Columns.Code).IsRequired();
+        builder.Property(t => t.LastError).HasMaxLength(Columns.Text);
+        builder.Property(t => t.LeaseOwner).HasMaxLength(Columns.Key);
+        builder.Property(t => t.Version).IsConcurrencyToken();
+        builder.HasOne<WorkflowCase>().WithMany().HasForeignKey(t => t.CaseId).HasConstraintName("FK_TIMERS_CASE").OnDelete(DeleteBehavior.Restrict);
+        builder.HasIndex(t => new { t.Status, t.DueAt }).HasDatabaseName("IX_TIMERS_DUE");
+        builder.HasIndex(t => t.CaseId).HasDatabaseName("IX_TIMERS_CASE");
+        Columns.Conventions(builder, (nameof(WorkTimer.Version), "ROW_VERSION"));
+    }
+}
+
+internal sealed class KeptMessageConfiguration : IEntityTypeConfiguration<KeptMessage>
+{
+    public void Configure(EntityTypeBuilder<KeptMessage> builder)
+    {
+        builder.ToTable("KEPT_MESSAGES");
+        builder.HasKey(m => m.Id).HasName("PK_KEPT_MESSAGES");
+        builder.Property(m => m.Id).ValueGeneratedNever();
+        builder.Property(m => m.Name).HasMaxLength(Columns.Code).IsRequired();
+        builder.Property(m => m.DefinitionKey).HasMaxLength(Columns.Key).IsRequired();
+        builder.Property(m => m.Scope).HasMaxLength(Columns.Code).IsRequired();
+        builder.Property(m => m.BusinessKey).HasMaxLength(128);
+        builder.Property(m => m.Payload).IsRequired();
+        builder.HasOne<WorkflowCase>().WithMany().HasForeignKey(m => m.CaseId).HasConstraintName("FK_KEPT_MESSAGES_CASE").OnDelete(DeleteBehavior.Restrict);
+        builder.HasIndex(m => m.CaseId).HasDatabaseName("IX_KEPT_MESSAGES_CASE");
+        builder.HasIndex(m => new { m.DefinitionKey, m.Scope, m.BusinessKey }).HasDatabaseName("IX_KEPT_MESSAGES_KEY");
+        builder.HasIndex(m => m.ExpiresAt).HasDatabaseName("IX_KEPT_MESSAGES_EXPIRES");
+        Columns.Conventions(builder);
+    }
+}
+
+internal sealed class AppliedRequestConfiguration : IEntityTypeConfiguration<AppliedRequest>
+{
+    public void Configure(EntityTypeBuilder<AppliedRequest> builder)
+    {
+        builder.ToTable("APPLIED_REQUESTS");
+        builder.HasKey(r => r.RequestKey).HasName("PK_APPLIED_REQUESTS");
+        builder.Property(r => r.RequestKey).HasMaxLength(Columns.Key);
+        Columns.Conventions(builder);
+    }
+}

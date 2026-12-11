@@ -49,4 +49,45 @@ public static class SampleDocuments
           ]
         }
         """;
+
+    /// <summary>
+    /// A delivery: a packer packs, then the case waits for the carrier's message; three days without it and the
+    /// parcel is lost. A message can open the case, one is kept when it comes early, one is refused.
+    /// </summary>
+    public const string Delivery = """
+        {
+          "schemaVersion": 1,
+          "key": "shipping.delivery",
+          "owner": "shipping",
+          "name": { "en": "Delivery", "ar": "توصيل" },
+          "variables": {
+            "address": { "type": "string", "required": true },
+            "tracking": { "type": "string" }
+          },
+          "messages": [
+            { "name": "order-placed", "payload": { "address": { "type": "string", "required": true } },
+              "starts": { "variables": { "address": { "$": "message.address" } } } },
+            { "name": "parcel-collected", "payload": { "tracking": { "type": "string", "required": true } },
+              "whenNotAwaited": "keep", "keepFor": "P1D" },
+            { "name": "order-cancelled" }
+          ],
+          "steps": [
+            { "code": "START", "kind": "start", "name": { "en": "Start", "ar": "البداية" } },
+            { "code": "PACK", "kind": "task", "name": { "en": "Pack", "ar": "تجهيز" },
+              "task": { "title": { "en": "Pack the parcel", "ar": "تجهيز الطرد" }, "actors": { "groups": ["PACKERS"] }, "sla": "PT4H" } },
+            { "code": "TRANSIT", "kind": "wait", "name": { "en": "In transit", "ar": "في الطريق" } },
+            { "code": "DELIVERED", "kind": "end", "name": { "en": "Delivered", "ar": "تم التوصيل" }, "outcome": "DELIVERED" },
+            { "code": "LOST", "kind": "end", "name": { "en": "Lost", "ar": "مفقود" }, "outcome": "LOST" },
+            { "code": "CANCELLED", "kind": "end", "name": { "en": "Cancelled", "ar": "ملغي" }, "outcome": "CANCELLED" }
+          ],
+          "transitions": [
+            { "code": "BEGIN", "from": "START", "to": "PACK", "trigger": "automatic", "order": 1 },
+            { "code": "PACKED", "from": "PACK", "to": "TRANSIT", "trigger": "manual", "order": 1, "name": { "en": "Packed", "ar": "تم التجهيز" } },
+            { "code": "COLLECTED", "from": "TRANSIT", "to": "DELIVERED", "trigger": "message", "order": 1, "message": "parcel-collected",
+              "effects": [ { "do": "setVariables", "set": { "tracking": { "$": "message.tracking" } } } ] },
+            { "code": "CANCEL", "from": "TRANSIT", "to": "CANCELLED", "trigger": "message", "order": 2, "message": "order-cancelled" },
+            { "code": "TIMEOUT", "from": "TRANSIT", "to": "LOST", "trigger": "timer", "order": 3, "wait": "P3D" }
+          ]
+        }
+        """;
 }

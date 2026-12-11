@@ -48,7 +48,7 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner)
             return WorkflowErrors.Definition.NotPublished;
         }
 
-        if (input.BusinessKey is { } businessKey && (string.IsNullOrWhiteSpace(businessKey) || businessKey.Length > MaxBusinessKeyLength || businessKey.Contains('|', StringComparison.Ordinal)))
+        if (input.BusinessKey is { } businessKey && !IsBusinessKey(businessKey))
         {
             return WorkflowErrors.Case.BusinessKeyRequired;
         }
@@ -67,7 +67,8 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner)
         }
 
         var context = await runner.ContextAsync(definition, input.Client, starter is null ? [] : [starter.Id], cancellationToken);
-        var started = CaseEngine.Start(context, new StartRequest(input.BusinessKey, scope, variables, starter));
+        var kept = input.BusinessKey is null ? [] : await store.KeptForKeyAsync(definition.Key, scope, input.BusinessKey, cancellationToken);
+        var started = CaseEngine.Start(context, new StartRequest(input.BusinessKey, scope, variables, starter) { Kept = kept });
         if (started.IsFailure)
         {
             store.Discard();
@@ -132,6 +133,9 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner)
     public async Task<Guid?> FindOpenAsync(string definitionKey, string? scope, string businessKey, CancellationToken cancellationToken) =>
         await store.FindOpenCaseIdAsync($"{definitionKey}|{scope ?? Definition.DefaultScope}|{businessKey}", cancellationToken);
 
+    public static bool IsBusinessKey(string key) =>
+        !string.IsNullOrWhiteSpace(key) && key.Length <= MaxBusinessKeyLength && !key.Contains('|', StringComparison.Ordinal);
+
     internal static CaseDto Describe(EngineContext context, CaseWork work, Actor? actor)
     {
         var @case = work.Case;
@@ -159,7 +163,8 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner)
             @case.StartedAt,
             @case.ClosedAt,
             [.. work.Tasks.Where(task => task.IsOpen).Select(task => TaskDto.Of(task, MayWork(task, actor) ? taskActions : []))],
-            ActionsOf(onTask: false));
+            ActionsOf(onTask: false),
+            [.. work.Timers.Where(timer => timer.IsPending).OrderBy(timer => timer.DueAt).Select(timer => new TimerDto(timer.Id, timer.Kind.ToString(), timer.Ref, timer.DueAt))]);
     }
 
     /// <summary>True when the person holds the task, or may take it because it is Ready and they are a candidate.</summary>

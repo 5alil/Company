@@ -96,7 +96,19 @@ public sealed record CaseDto(
     DateTime StartedAtUtc,
     DateTime? ClosedAtUtc,
     IReadOnlyList<TaskDto> Tasks,
-    IReadOnlyList<ActionDto> Actions);
+    IReadOnlyList<ActionDto> Actions,
+    IReadOnlyList<TimerDto> Timers);
+
+/// <summary>A pending timer of a case: a timer transition of its step, or the due time of a task.</summary>
+public sealed record TimerDto(Guid Id, string Kind, string Ref, DateTime DueAtUtc);
+
+/// <summary>What became of a delivered message: Applied, Kept, Started or Duplicate, with the case it reached.</summary>
+public sealed record DeliveryDto(string Outcome, Guid? CaseId)
+{
+    public const string Started = "Started";
+
+    public const string Duplicate = "Duplicate";
+}
 
 public sealed record CaseSummaryDto(
     Guid Id,

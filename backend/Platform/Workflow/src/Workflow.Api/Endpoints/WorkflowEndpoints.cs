@@ -29,6 +29,8 @@ public sealed record CompleteJobRequest(JsonElement? Result);
 
 public sealed record FailJobRequest(string? ErrorCode, string? Message);
 
+public sealed record MessageRequest(Guid MessageId, string Name, Guid? CaseId, string? DefinitionKey, string? BusinessKey, string? Scope, JsonElement? Payload);
+
 public sealed record PersonGroupRequest(string Code, string? Scope);
 
 public sealed record PersonManagerRequest(string Relation, Guid Subject);
@@ -136,6 +138,16 @@ public static class WorkflowEndpoints
             .WithIdempotency()
             .WithName("FailJob").WithSummary("Report that a job failed; the case takes the matching transition")
             .RequirePermission(WorkflowPermissions.JobsWork);
+
+        v1.MapPost("/messages", async (MessageRequest request, MessageService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.DeliverAsync(
+                    new MessageInput(request.MessageId, request.Name, request.CaseId, request.DefinitionKey, request.BusinessKey, request.Scope, Raw(request.Payload), user.UserId, null),
+                    ct)))
+            .WithIdempotency()
+            .WithTags("Messages")
+            .WithName("DeliverMessage").WithSummary("Deliver a named message to the case that waits for it, or open a case with it")
+            .WithDescription("Addressed by caseId, or by definitionKey with businessKey. The message id makes a repeat harmless: it answers Duplicate.")
+            .RequirePermission(WorkflowPermissions.MessagesSend);
 
         v1.MapPut("/directory/{source}/people/{subject:guid}", async (string source, Guid subject, PersonRequest request, DirectoryService service, CancellationToken ct) =>
                 Done(await service.UpsertAsync(

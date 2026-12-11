@@ -6,6 +6,7 @@ using Workflow.Domain.Definitions;
 using Workflow.Domain.Definitions.Graph;
 using Workflow.Domain.Definitions.Model;
 using Workflow.Domain.Definitions.Validation;
+using Workflow.Domain.Rules;
 
 namespace Workflow.Domain.Engine;
 
@@ -34,13 +35,32 @@ public sealed class EngineContext
 
     public TimeSpan JobTimeout { get; init; } = TimeSpan.FromMinutes(15);
 
+    /// <summary>How long a kept message waits when its declaration gives no `keepFor`.</summary>
+    public TimeSpan KeepMessagesFor { get; init; } = TimeSpan.FromDays(7);
+
     public IReadOnlyList<ManagerLink> Managers { get; init; } = [];
 
     /// <summary>The client system the command came from; null for a person at the API.</summary>
     public string? Client { get; init; }
 }
 
-public sealed record StartRequest(string? BusinessKey, string Scope, OrderedMap<DataValue> Variables, Actor? Starter);
+public sealed record StartRequest(string? BusinessKey, string Scope, OrderedMap<DataValue> Variables, Actor? Starter)
+{
+    /// <summary>The messages kept for the business key before the case existed; the new case takes them over.</summary>
+    public IReadOnlyList<KeptMessage> Kept { get; init; } = [];
+}
+
+/// <summary>A named message for a case, with its payload (a JSON object).</summary>
+public sealed record IncomingMessage(Guid MessageId, string Name, DataValue Payload);
+
+public enum DeliveryOutcome
+{
+    /// <summary>A step waited for the message and the case took its transition.</summary>
+    Applied,
+
+    /// <summary>No step waited for it; it is kept and offered when one does.</summary>
+    Kept,
+}
 
 /// <summary>What a person sends with a manual transition.</summary>
 public sealed record ManualAction(string Transition, OrderedMap<DataValue> Inputs, string? Comment = null, string? Reason = null);
@@ -57,6 +77,7 @@ public enum FactKind
     TaskReleased,
     TaskCompleted,
     TaskCancelled,
+    TaskOverdue,
     JobCreated,
     JobCancelled,
 }
@@ -90,8 +111,18 @@ public sealed record EngineFact(FactKind Kind, long Seq, DateTime At)
 }
 
 /// <summary>A case with its open work, and everything one command added to it.</summary>
-public sealed class CaseWork(WorkflowCase @case, IEnumerable<WorkTask> tasks, IEnumerable<WorkJob> jobs)
+public sealed class CaseWork(
+    WorkflowCase @case,
+    IEnumerable<WorkTask> tasks,
+    IEnumerable<WorkJob> jobs,
+    IEnumerable<WorkTimer>? timers = null,
+    IEnumerable<KeptMessage>? messages = null)
 {
+    private readonly List<WorkTimer> _timers = [.. timers ?? []];
+    private readonly List<WorkTimer> _newTimers = [];
+    private readonly List<KeptMessage> _messages = [.. messages ?? []];
+    private readonly List<KeptMessage> _newMessages = [];
+    private readonly List<KeptMessage> _removedMessages = [];
     private readonly List<WorkTask> _tasks = [.. tasks];
     private readonly List<WorkJob> _jobs = [.. jobs];
     private readonly List<WorkTask> _newTasks = [];
@@ -112,6 +143,50 @@ public sealed class CaseWork(WorkflowCase @case, IEnumerable<WorkTask> tasks, IE
     public IReadOnlyList<HistoryEntry> History => _history;
 
     public IReadOnlyList<EngineFact> Facts => _facts;
+
+    /// <summary>The pending timers of the case.</summary>
+    public IReadOnlyList<WorkTimer> Timers => _timers;
+
+    public IReadOnlyList<WorkTimer> NewTimers => _newTimers;
+
+    /// <summary>The messages kept for the case.</summary>
+    public IReadOnlyList<KeptMessage> Messages => _messages;
+
+    public IReadOnlyList<KeptMessage> NewMessages => _newMessages;
+
+    /// <summary>Stored messages the command used up or dropped: their rows are deleted.</summary>
+    public IReadOnlyList<KeptMessage> RemovedMessages => _removedMessages;
+
+    internal void Add(WorkTimer timer)
+    {
+        _timers.Add(timer);
+        _newTimers.Add(timer);
+    }
+
+    internal void Add(KeptMessage message)
+    {
+        _messages.Add(message);
+        _newMessages.Add(message);
+    }
+
+    /// <summary>A stored message kept for the business key comes under the case.</summary>
+    internal void Adopt(KeptMessage message)
+    {
+        message.CaseId = Case.Id;
+        if (!_messages.Contains(message))
+        {
+            _messages.Add(message);
+        }
+    }
+
+    internal void Remove(KeptMessage message)
+    {
+        _messages.Remove(message);
+        if (!_newMessages.Remove(message))
+        {
+            _removedMessages.Add(message);
+        }
+    }
 
     internal void Add(WorkTask task)
     {
@@ -224,6 +299,16 @@ public static class EngineSupport
                 NotYet(path.Property("task").Property("escalation"), "Escalation");
             }
 
+            if (step.Task is { EffectiveBusinessTime: true })
+            {
+                NotYet(path.Property("task").Property("businessTime"), "Business time");
+            }
+
+            if (step.Task is { Sla: SettingDuration } || step.Job is { Timeout: SettingDuration })
+            {
+                NotYet(path, "A duration read from a setting");
+            }
+
             if (step.Task is { Assignment: TaskAssignment.Distribute or TaskAssignment.Retain })
             {
                 NotYet(path.Property("task").Property("assignment"), "This assignment");
@@ -232,9 +317,21 @@ public static class EngineSupport
 
         for (var i = 0; i < document.Transitions.Count; i++)
         {
-            if (document.Transitions[i].Trigger is TransitionTrigger.Timer or TransitionTrigger.Message or TransitionTrigger.Joined or TransitionTrigger.Deadlock)
+            var transition = document.Transitions[i];
+            var transitionPath = DefinitionPath.Root.Property("transitions").Index(i);
+            if (transition.Trigger is TransitionTrigger.Joined or TransitionTrigger.Deadlock)
             {
-                NotYet(DefinitionPath.Root.Property("transitions").Index(i).Property("trigger"), "A transition with this trigger");
+                NotYet(transitionPath.Property("trigger"), "A transition with this trigger");
+            }
+
+            if (transition.EffectiveBusinessTime)
+            {
+                NotYet(transitionPath.Property("businessTime"), "Business time");
+            }
+
+            if (transition.Wait is SettingDuration)
+            {
+                NotYet(transitionPath.Property("wait"), "A duration read from a setting");
             }
         }
 

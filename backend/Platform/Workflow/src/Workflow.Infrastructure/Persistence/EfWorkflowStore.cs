@@ -56,7 +56,9 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
             .OrderBy(task => task.CreatedAt)
             .ToListAsync(cancellationToken);
         var jobs = await db.Jobs.Where(job => job.CaseId == caseId && job.Status == WorkJobStatus.Ready).ToListAsync(cancellationToken);
-        return new CaseWork(@case, tasks, jobs);
+        var timers = await db.Timers.Where(timer => timer.CaseId == caseId && timer.Status == TimerStatus.Pending).ToListAsync(cancellationToken);
+        var messages = await db.KeptMessages.Where(message => message.CaseId == caseId).ToListAsync(cancellationToken);
+        return new CaseWork(@case, tasks, jobs, timers, messages);
     }
 
     public Task<Guid?> FindOpenCaseIdAsync(string openSlot, CancellationToken cancellationToken) =>
@@ -78,7 +80,90 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
         db.Tasks.AddRange(work.NewTasks);
         db.Jobs.AddRange(work.NewJobs);
         db.History.AddRange(work.History);
+
+        // A timer armed and cancelled by the same command never existed for anyone else.
+        db.Timers.AddRange(work.NewTimers.Where(timer => timer.Status != TimerStatus.Cancelled));
+        db.KeptMessages.AddRange(work.NewMessages);
+        db.KeptMessages.RemoveRange(work.RemovedMessages);
     }
+
+    public async Task<IReadOnlyList<KeptMessage>> KeptForKeyAsync(string definitionKey, string scope, string businessKey, CancellationToken cancellationToken) =>
+        await db.KeptMessages
+            .Where(message => message.CaseId == null && message.DefinitionKey == definitionKey && message.Scope == scope && message.BusinessKey == businessKey)
+            .OrderBy(message => message.ReceivedAt)
+            .ToListAsync(cancellationToken);
+
+    public void Add(KeptMessage message) => db.KeptMessages.Add(message);
+
+    public void Add(AppliedRequest request) => db.AppliedRequests.Add(request);
+
+    public Task<bool> WasAppliedAsync(string requestKey, CancellationToken cancellationToken) =>
+        db.AppliedRequests.AnyAsync(request => request.RequestKey == requestKey, cancellationToken);
+
+    public async Task<IReadOnlyList<(Guid TimerId, Guid CaseId)>> ClaimDueTimersAsync(string owner, DateTime now, DateTime until, int batch, CancellationToken cancellationToken)
+    {
+        var due = await db.Timers.AsNoTracking()
+            .Where(timer => timer.Status == TimerStatus.Pending && timer.DueAt <= now && (timer.LeaseUntil == null || timer.LeaseUntil < now))
+            .OrderBy(timer => timer.DueAt)
+            .Take(batch)
+            .Select(timer => new { timer.Id, timer.CaseId })
+            .ToListAsync(cancellationToken);
+        var claimed = new List<(Guid, Guid)>(due.Count);
+        foreach (var timer in due)
+        {
+            // The eligibility is repeated on the row itself: a pod that read the same row a moment later takes none.
+            var rows = await db.Timers
+                .Where(row => row.Id == timer.Id && row.Status == TimerStatus.Pending && (row.LeaseUntil == null || row.LeaseUntil < now))
+                .ExecuteUpdateAsync(
+                    set => set
+                        .SetProperty(row => row.LeaseOwner, owner)
+                        .SetProperty(row => row.LeaseUntil, (DateTime?)until)
+                        .SetProperty(row => row.Version, row => row.Version + 1),
+                    cancellationToken);
+            if (rows == 1)
+            {
+                claimed.Add((timer.Id, timer.CaseId));
+            }
+        }
+
+        return claimed;
+    }
+
+    public Task ReleaseTimerAsync(Guid timerId, string owner, CancellationToken cancellationToken) =>
+        db.Timers
+            .Where(row => row.Id == timerId && row.LeaseOwner == owner && row.Status == TimerStatus.Pending)
+            .ExecuteUpdateAsync(
+                set => set
+                    .SetProperty(row => row.LeaseOwner, (string?)null)
+                    .SetProperty(row => row.LeaseUntil, (DateTime?)null)
+                    .SetProperty(row => row.Version, row => row.Version + 1),
+                cancellationToken);
+
+    public async Task PostponeTimerAsync(Guid timerId, DateTime now, TimeSpan backoff, TimeSpan maxBackoff, int maxAttempts, string error, CancellationToken cancellationToken)
+    {
+        var timer = await db.Timers.FirstOrDefaultAsync(row => row.Id == timerId && row.Status == TimerStatus.Pending, cancellationToken);
+        if (timer is null)
+        {
+            return;
+        }
+
+        timer.Postpone(now, backoff, maxBackoff, maxAttempts, error);
+        await db.SaveChangesAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<(string DefinitionKey, string Scope, string BusinessKey)>> KeysWithKeptMessagesAsync(int take, CancellationToken cancellationToken)
+    {
+        var keys = await db.KeptMessages.AsNoTracking()
+            .Where(message => message.CaseId == null && message.BusinessKey != null)
+            .Select(message => new { message.DefinitionKey, message.Scope, message.BusinessKey })
+            .Distinct()
+            .Take(take)
+            .ToListAsync(cancellationToken);
+        return [.. keys.Select(key => (key.DefinitionKey, key.Scope, key.BusinessKey!))];
+    }
+
+    public Task<int> DeleteExpiredMessagesAsync(DateTime now, CancellationToken cancellationToken) =>
+        db.KeptMessages.Where(message => message.ExpiresAt <= now).ExecuteDeleteAsync(cancellationToken);
 
     public async Task<IReadOnlyList<WorkflowCase>> ListCasesAsync(Guid? startedBy, int take, CancellationToken cancellationToken) =>
         await db.Cases.AsNoTracking()

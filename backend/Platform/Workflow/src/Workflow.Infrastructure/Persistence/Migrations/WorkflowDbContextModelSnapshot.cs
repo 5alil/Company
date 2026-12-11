@@ -226,6 +226,23 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                     b.ToTable("OUTBOX_MESSAGES", "WORKFLOW");
                 });
 
+            modelBuilder.Entity("Workflow.Domain.Cases.AppliedRequest", b =>
+                {
+                    b.Property<string>("RequestKey")
+                        .HasMaxLength(200)
+                        .HasColumnType("NVARCHAR2(200)")
+                        .HasColumnName("REQUEST_KEY");
+
+                    b.Property<DateTime>("AppliedAt")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("APPLIED_AT");
+
+                    b.HasKey("RequestKey")
+                        .HasName("PK_APPLIED_REQUESTS");
+
+                    b.ToTable("APPLIED_REQUESTS", "WORKFLOW");
+                });
+
             modelBuilder.Entity("Workflow.Domain.Cases.HistoryEntry", b =>
                 {
                     b.Property<Guid>("Id")
@@ -317,6 +334,71 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("UX_HISTORY_CASE_SEQ");
 
                     b.ToTable("HISTORY", "WORKFLOW");
+                });
+
+            modelBuilder.Entity("Workflow.Domain.Cases.KeptMessage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("ID");
+
+                    b.Property<string>("BusinessKey")
+                        .HasMaxLength(128)
+                        .HasColumnType("NVARCHAR2(128)")
+                        .HasColumnName("BUSINESS_KEY");
+
+                    b.Property<Guid?>("CaseId")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("CASE_ID");
+
+                    b.Property<string>("DefinitionKey")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("NVARCHAR2(200)")
+                        .HasColumnName("DEFINITION_KEY");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("EXPIRES_AT");
+
+                    b.Property<Guid>("MessageId")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("MESSAGE_ID");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("NVARCHAR2(100)")
+                        .HasColumnName("NAME");
+
+                    b.Property<string>("Payload")
+                        .IsRequired()
+                        .HasColumnType("NVARCHAR2(2000)")
+                        .HasColumnName("PAYLOAD");
+
+                    b.Property<DateTime>("ReceivedAt")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("RECEIVED_AT");
+
+                    b.Property<string>("Scope")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("NVARCHAR2(100)")
+                        .HasColumnName("SCOPE");
+
+                    b.HasKey("Id")
+                        .HasName("PK_KEPT_MESSAGES");
+
+                    b.HasIndex("CaseId")
+                        .HasDatabaseName("IX_KEPT_MESSAGES_CASE");
+
+                    b.HasIndex("ExpiresAt")
+                        .HasDatabaseName("IX_KEPT_MESSAGES_EXPIRES");
+
+                    b.HasIndex("DefinitionKey", "Scope", "BusinessKey")
+                        .HasDatabaseName("IX_KEPT_MESSAGES_KEY");
+
+                    b.ToTable("KEPT_MESSAGES", "WORKFLOW");
                 });
 
             modelBuilder.Entity("Workflow.Domain.Cases.WorkJob", b =>
@@ -508,6 +590,85 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("IX_TASKS_STATUS");
 
                     b.ToTable("TASKS", "WORKFLOW");
+                });
+
+            modelBuilder.Entity("Workflow.Domain.Cases.WorkTimer", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("ID");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("NUMBER(10)")
+                        .HasColumnName("ATTEMPTS");
+
+                    b.Property<Guid>("CaseId")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("CASE_ID");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("CREATED_AT");
+
+                    b.Property<DateTime>("DueAt")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("DUE_AT");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("NVARCHAR2(30)")
+                        .HasColumnName("KIND");
+
+                    b.Property<string>("LastError")
+                        .HasMaxLength(2000)
+                        .HasColumnType("NVARCHAR2(2000)")
+                        .HasColumnName("LAST_ERROR");
+
+                    b.Property<string>("LeaseOwner")
+                        .HasMaxLength(200)
+                        .HasColumnType("NVARCHAR2(200)")
+                        .HasColumnName("LEASE_OWNER");
+
+                    b.Property<DateTime?>("LeaseUntil")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("LEASE_UNTIL");
+
+                    b.Property<string>("Ref")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("NVARCHAR2(100)")
+                        .HasColumnName("REF");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("NVARCHAR2(30)")
+                        .HasColumnName("STATUS");
+
+                    b.Property<int>("StepVisit")
+                        .HasColumnType("NUMBER(10)")
+                        .HasColumnName("STEP_VISIT");
+
+                    b.Property<Guid?>("TaskId")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("TASK_ID");
+
+                    b.Property<long>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("NUMBER(19)")
+                        .HasColumnName("ROW_VERSION");
+
+                    b.HasKey("Id")
+                        .HasName("PK_TIMERS");
+
+                    b.HasIndex("CaseId")
+                        .HasDatabaseName("IX_TIMERS_CASE");
+
+                    b.HasIndex("Status", "DueAt")
+                        .HasDatabaseName("IX_TIMERS_DUE");
+
+                    b.ToTable("TIMERS", "WORKFLOW");
                 });
 
             modelBuilder.Entity("Workflow.Domain.Cases.WorkflowCase", b =>
@@ -842,6 +1003,15 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                         .HasConstraintName("FK_HISTORY_CASE");
                 });
 
+            modelBuilder.Entity("Workflow.Domain.Cases.KeptMessage", b =>
+                {
+                    b.HasOne("Workflow.Domain.Cases.WorkflowCase", null)
+                        .WithMany()
+                        .HasForeignKey("CaseId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_KEPT_MESSAGES_CASE");
+                });
+
             modelBuilder.Entity("Workflow.Domain.Cases.WorkJob", b =>
                 {
                     b.HasOne("Workflow.Domain.Cases.WorkflowCase", null)
@@ -891,6 +1061,16 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                         });
 
                     b.Navigation("Candidates");
+                });
+
+            modelBuilder.Entity("Workflow.Domain.Cases.WorkTimer", b =>
+                {
+                    b.HasOne("Workflow.Domain.Cases.WorkflowCase", null)
+                        .WithMany()
+                        .HasForeignKey("CaseId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_TIMERS_CASE");
                 });
 
             modelBuilder.Entity("Workflow.Domain.Cases.WorkflowCase", b =>

@@ -137,6 +137,10 @@ public enum HistoryKind
     TaskAllocated,
     TaskReleased,
     JobAttemptFailed,
+    TaskOverdue,
+    MessageApplied,
+    MessageKept,
+    TimerSkipped,
     CaseCancelled,
     CaseClosed,
 }
@@ -187,4 +191,135 @@ public sealed class HistoryEntry
     public string? Details { get; internal set; }
 
     public DateTime At { get; internal set; }
+}
+
+public enum TimerKind
+{
+    /// <summary>Fires a timer transition of the step.</summary>
+    Transition,
+
+    /// <summary>Marks a task overdue at its due time.</summary>
+    TaskDue,
+}
+
+public enum TimerStatus
+{
+    Pending,
+    Fired,
+    Cancelled,
+    Failed,
+}
+
+/// <summary>Something the engine does later, at <see cref="DueAt"/>. Any pod may fire it; the case's row version lets one win.</summary>
+public sealed class WorkTimer
+{
+    internal WorkTimer()
+    {
+    }
+
+    public Guid Id { get; internal set; }
+
+    public Guid CaseId { get; internal set; }
+
+    public Guid? TaskId { get; internal set; }
+
+    public TimerKind Kind { get; internal set; }
+
+    /// <summary>The transition code, or the task id.</summary>
+    public string Ref { get; internal set; } = string.Empty;
+
+    /// <summary>The visit of the step that armed the timer; a timer of a visit the case has left never fires.</summary>
+    public int StepVisit { get; internal set; }
+
+    public DateTime DueAt { get; internal set; }
+
+    public TimerStatus Status { get; internal set; }
+
+    public int Attempts { get; internal set; }
+
+    public string? LastError { get; internal set; }
+
+    /// <summary>The worker round that holds the timer until <see cref="LeaseUntil"/>; no other pod fires it meanwhile.</summary>
+    public string? LeaseOwner { get; internal set; }
+
+    public DateTime? LeaseUntil { get; internal set; }
+
+    public DateTime CreatedAt { get; internal set; }
+
+    public long Version { get; internal set; }
+
+    public bool IsPending => Status == TimerStatus.Pending;
+
+    /// <summary>After a failed attempt: try again later, or give up after the last allowed attempt.</summary>
+    public void Postpone(DateTime now, TimeSpan backoff, TimeSpan maxBackoff, int maxAttempts, string error)
+    {
+        Attempts++;
+        LastError = error is { Length: > 2000 } ? error[..2000] : error;
+        if (Attempts >= maxAttempts)
+        {
+            Status = TimerStatus.Failed;
+        }
+        else
+        {
+            var wait = backoff * Math.Pow(2, Math.Min(Attempts - 1, 20));
+            DueAt = now + (wait < maxBackoff ? wait : maxBackoff);
+        }
+
+        LeaseOwner = null;
+        LeaseUntil = null;
+        Version++;
+    }
+}
+
+/// <summary>
+/// A message that arrived before a step waited for it and that its declaration says to keep. It belongs to a case,
+/// or to a business key while no case exists; it is offered again when a waiting step is entered.
+/// </summary>
+public sealed class KeptMessage
+{
+    internal KeptMessage()
+    {
+    }
+
+    public Guid Id { get; internal set; }
+
+    public Guid MessageId { get; internal set; }
+
+    public string Name { get; internal set; } = string.Empty;
+
+    public Guid? CaseId { get; internal set; }
+
+    public string DefinitionKey { get; internal set; } = string.Empty;
+
+    public string Scope { get; internal set; } = "*";
+
+    public string? BusinessKey { get; internal set; }
+
+    public string Payload { get; internal set; } = "{}";
+
+    public DateTime ReceivedAt { get; internal set; }
+
+    public DateTime ExpiresAt { get; internal set; }
+
+    /// <summary>A message kept for a business key that has no open case yet.</summary>
+    public static KeptMessage ForKey(Guid messageId, string name, string definitionKey, string scope, string businessKey, string payload, DateTime now, TimeSpan keepFor) => new()
+    {
+        Id = Guid.NewGuid(),
+        MessageId = messageId,
+        Name = name,
+        DefinitionKey = definitionKey,
+        Scope = scope,
+        BusinessKey = businessKey,
+        Payload = payload,
+        ReceivedAt = now,
+        ExpiresAt = now + keepFor,
+    };
+}
+
+/// <summary>A request that was applied once (`msg:&lt;message id&gt;`): a second delivery of it changes nothing.</summary>
+public sealed class AppliedRequest(string requestKey, DateTime appliedAt)
+{
+    public string RequestKey { get; private set; } = requestKey;
+
+    public DateTime AppliedAt { get; private set; } = appliedAt;
 }

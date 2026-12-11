@@ -89,6 +89,16 @@ internal sealed class WorkflowCommandsConsumer(
                 return true;
             }
 
+            case nameof(DeliverMessage):
+            {
+                var command = Read<DeliverMessage>(payload);
+                var input = new MessageInput(
+                    command.MessageId, command.Name, command.CaseId, command.DefinitionKey, command.BusinessKey, command.Scope, command.PayloadJson, command.ActingUserId, command.Client);
+                Answer(services, await services.GetRequiredService<MessageService>().DeliverAsync(input, cancellationToken),
+                    command.CommandId, eventType, command.CommandKey, command.Client);
+                return true;
+            }
+
             case nameof(UpsertPerson):
             {
                 var command = Read<UpsertPerson>(payload);
