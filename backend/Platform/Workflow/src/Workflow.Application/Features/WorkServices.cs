@@ -79,13 +79,13 @@ public sealed class TaskService(IWorkflowStore store, CaseRunner runner, Definit
             : []);
     }
 
-    public Task<Result<TaskDto>> ClaimAsync(Guid taskId, Guid subject, CancellationToken cancellationToken) =>
-        RunAsync(taskId, subject, (context, work, actor) => CaseEngine.Claim(context, work, taskId, actor), cancellationToken);
+    public Task<Result<TaskDto>> ClaimAsync(Guid taskId, Guid subject, CancellationToken cancellationToken, ExpectedWorkflowVersion? expected = null) =>
+        RunAsync(taskId, subject, (context, work, actor) => CaseEngine.Claim(context, work, taskId, actor), cancellationToken, expected);
 
-    public Task<Result<TaskDto>> ReleaseAsync(Guid taskId, Guid subject, CancellationToken cancellationToken) =>
-        RunAsync(taskId, subject, (context, work, actor) => CaseEngine.Release(context, work, taskId, actor), cancellationToken);
+    public Task<Result<TaskDto>> ReleaseAsync(Guid taskId, Guid subject, CancellationToken cancellationToken, ExpectedWorkflowVersion? expected = null) =>
+        RunAsync(taskId, subject, (context, work, actor) => CaseEngine.Release(context, work, taskId, actor), cancellationToken, expected);
 
-    public Task<Result<TaskDto>> CompleteAsync(Guid taskId, Guid subject, ActionInput input, CancellationToken cancellationToken)
+    public Task<Result<TaskDto>> CompleteAsync(Guid taskId, Guid subject, ActionInput input, CancellationToken cancellationToken, ExpectedWorkflowVersion? expected = null)
     {
         ArgumentNullException.ThrowIfNull(input);
         if (!CaseRunner.TryReadMap(input.InputsJson, out var inputs))
@@ -94,18 +94,25 @@ public sealed class TaskService(IWorkflowStore store, CaseRunner runner, Definit
         }
 
         var action = new ManualAction(input.Transition, inputs, input.Comment, input.Reason);
-        return RunAsync(taskId, subject, (context, work, actor) => CaseEngine.Complete(context, work, taskId, actor, action), cancellationToken);
+        return RunAsync(taskId, subject, (context, work, actor) => CaseEngine.Complete(context, work, taskId, actor, action), cancellationToken, expected);
     }
 
     /// <summary>The holder hands the task to another person, who holds it from then on.</summary>
-    public Task<Result<TaskDto>> DelegateAsync(Guid taskId, Guid subject, Guid to, string? comment, CancellationToken cancellationToken) =>
-        RunAsync(taskId, subject, (context, work, actor) => CaseEngine.Delegate(context, work, taskId, actor, to, comment), cancellationToken);
+    public async Task<Result<TaskDto>> DelegateAsync(Guid taskId, Guid subject, Guid to, string? comment, CancellationToken cancellationToken, ExpectedWorkflowVersion? expected = null)
+    {
+        if (await store.FindPersonAsync(to, cancellationToken) is not { Active: true })
+        {
+            return WorkflowErrors.Task.NotCandidate;
+        }
+
+        return await RunAsync(taskId, subject, (context, work, actor) => CaseEngine.Delegate(context, work, taskId, actor, to, comment), cancellationToken, expected);
+    }
 
     /// <summary>An administrator gives the task to a person, or back to its candidates when no person is named.</summary>
-    public Task<Result<TaskDto>> ReassignAsync(Guid taskId, Guid administrator, Guid? to, string? reason, CancellationToken cancellationToken) =>
-        RunAsync(taskId, administrator, (context, work, actor) => CaseEngine.Reassign(context, work, taskId, actor, to, reason), cancellationToken);
+    public Task<Result<TaskDto>> ReassignAsync(Guid taskId, Guid administrator, Guid? to, string? reason, CancellationToken cancellationToken, ExpectedWorkflowVersion? expected = null) =>
+        RunAsync(taskId, administrator, (context, work, actor) => CaseEngine.Reassign(context, work, taskId, actor, to, reason), cancellationToken, expected);
 
-    private async Task<Result<TaskDto>> RunAsync(Guid taskId, Guid subject, Func<EngineContext, CaseWork, Actor, Result> command, CancellationToken cancellationToken)
+    private async Task<Result<TaskDto>> RunAsync(Guid taskId, Guid subject, Func<EngineContext, CaseWork, Actor, Result> command, CancellationToken cancellationToken, ExpectedWorkflowVersion? expected = null)
     {
         if (await store.CaseIdOfTaskAsync(taskId, cancellationToken) is not { } caseId)
         {
@@ -113,7 +120,7 @@ public sealed class TaskService(IWorkflowStore store, CaseRunner runner, Definit
         }
 
         var actor = await runner.ActorAsync(subject, cancellationToken);
-        var result = await runner.RunAsync(caseId, null, actor, (context, work) => command(context, work, actor), cancellationToken);
+        var result = await runner.RunAsync(caseId, null, actor, (context, work) => command(context, work, actor), cancellationToken, expected: expected, taskId: taskId);
         if (result.IsFailure)
         {
             return Result.Failure<TaskDto>([.. result.Errors]);
@@ -196,18 +203,48 @@ public sealed class JobService(IWorkflowStore store, CaseRunner runner, Workflow
     public async Task<Result> ExtendAsync(Guid jobId, Guid leaseToken, int? leaseSeconds, CancellationToken cancellationToken)
     {
         var until = runner.Now.AddSeconds(Math.Clamp(leaseSeconds ?? options.Jobs.DefaultLeaseSeconds, 1, MaxLeaseSeconds));
-        return await store.ExtendJobAsync(jobId, leaseToken, until, cancellationToken) ? Result.Success() : Result.Failure(WorkflowErrors.Job.LeaseLost);
+        return await store.ExtendJobAsync(jobId, leaseToken, runner.Now, until, cancellationToken) ? Result.Success() : Result.Failure(WorkflowErrors.Job.LeaseLost);
     }
 
     private async Task<Result> RunAsync(Guid jobId, string? client, Func<EngineContext, CaseWork, Result> command, CancellationToken cancellationToken) =>
         await store.CaseIdOfJobAsync(jobId, cancellationToken) is { } caseId
-            ? await runner.RunAsync(caseId, client, null, command, cancellationToken)
+            ? await runner.RunAsync(caseId, client, null, command, cancellationToken, useJobDefinition: true)
             : Result.Failure(WorkflowErrors.Job.NotFound);
 }
 
 /// <summary>The people directory: who is in which group and who manages whom, as the client systems say.</summary>
 public sealed class DirectoryService(IWorkflowStore store, CaseRunner runner)
 {
+    public async Task<Result<PersonAvailabilityDto>> GetPersonAsync(Guid subject, CancellationToken cancellationToken)
+    {
+        var person = await store.FindPersonAsync(subject, cancellationToken);
+        return person is null ? WorkflowErrors.Person.NotFound
+            : new PersonAvailabilityDto(person.Subject, person.DisplayName, person.Active, person.AwayFrom, person.AwayUntil, person.Deputy);
+    }
+
+    public async Task<Result> SetAvailabilityAsync(Guid subject, bool? active, DateTimeOffset? from,
+        DateTimeOffset? until, Guid? deputy, CancellationToken cancellationToken)
+    {
+        if (from > until || deputy == subject)
+        {
+            return Result.Failure(WorkflowErrors.Action.InputsInvalid);
+        }
+
+        var person = await store.FindPersonAsync(subject, cancellationToken);
+        if (person is null)
+        {
+            return Result.Failure(WorkflowErrors.Person.NotFound);
+        }
+
+        person.Active = active ?? person.Active;
+        person.AwayFrom = from?.UtcDateTime;
+        person.AwayUntil = until?.UtcDateTime;
+        person.Deputy = deputy;
+        person.UpdatedAt = runner.Now;
+        await runner.SaveAsync(cancellationToken);
+        return Result.Success();
+    }
+
     public async Task<Result> UpsertAsync(PersonRecord person, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(person);

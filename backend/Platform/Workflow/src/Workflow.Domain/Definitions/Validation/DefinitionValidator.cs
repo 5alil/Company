@@ -177,6 +177,8 @@ public static class DefinitionValidator
             }
 
             var taskPath = path.Property("task");
+            CheckTitle(task.Title.En, taskPath.Property("title").Property("en"));
+            CheckTitle(task.Title.Ar, taskPath.Property("title").Property("ar"));
             var queue = task.Queue is null ? null : document.Queues.OrEmpty().FirstOrDefault(candidate => candidate.Code == task.Queue);
             if (task.Queue is not null && queue is null)
             {
@@ -287,6 +289,17 @@ public static class DefinitionValidator
             }
         }
 
+        private void CheckTitle(string text, DefinitionPath path)
+        {
+            if (TitleTemplate.TryParse(text, out var template))
+            {
+                foreach (var placeholder in template.Parts.OfType<TitlePlaceholder>())
+                {
+                    Value(new ReferenceValue(placeholder.Path), path, sensitiveAllowed: false);
+                }
+            }
+        }
+
         private void JobStep(Step step, List<Transition> exits, DefinitionPath path)
         {
             if (step.Job is not { } job)
@@ -298,6 +311,11 @@ public static class DefinitionValidator
             if (!job.Type.StartsWith(document.Owner + ".", StringComparison.Ordinal))
             {
                 Error(ValidationCodes.WF001, path.Property("job").Property("type"), $"A job type starts with the owner: '{document.Owner}.'.");
+            }
+
+            foreach (var entry in job.Input.OrEmpty())
+            {
+                Value(entry.Value, path.Property("job").Property("input").Property(entry.Key), sensitiveAllowed: false);
             }
 
             if (job.ResultInto is not null && document.Variables?.Find(job.ResultInto) is null)

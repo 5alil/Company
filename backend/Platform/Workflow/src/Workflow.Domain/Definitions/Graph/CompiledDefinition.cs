@@ -85,6 +85,11 @@ public sealed class CompiledDefinition
                 yield return notify.To;
             }
 
+            if (step.Task is { Multi.Mode: MultiMode.Parallel, Actors: { } voters })
+            {
+                yield return voters;
+            }
+
             foreach (var entry in (step.Task?.Escalation).OrEmpty())
             {
                 if (entry.To is { } to)
@@ -125,6 +130,9 @@ public sealed class CompiledDefinition
     public string Key => Document.Key;
 
     public string Owner => Document.Owner;
+
+    public bool AllowsClient(string client) =>
+        string.Equals(Owner, client, StringComparison.Ordinal) || Document.Access?.Clients?.Contains(client) == true;
 
     /// <summary>The single start step.</summary>
     public Step Start { get; }

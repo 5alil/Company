@@ -11,7 +11,7 @@ public enum CaseStatus
 }
 
 /// <summary>One run of a definition version. Only the engine changes it.</summary>
-public sealed class WorkflowCase
+public sealed class WorkflowCase : BB.Domain.IVersioned
 {
     internal WorkflowCase()
     {
@@ -69,6 +69,10 @@ public sealed class WorkflowCase
 
     /// <summary>The sequence of the last published event.</summary>
     public long EventSeq { get; internal set; }
+
+    public long TaskEventSeq { get; internal set; }
+
+    public long JobEventSeq { get; internal set; }
 
     /// <summary>The row's concurrency token: grows on every engine write.</summary>
     public long Version { get; internal set; }

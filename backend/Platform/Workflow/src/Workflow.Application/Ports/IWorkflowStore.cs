@@ -2,6 +2,7 @@ using Workflow.Domain.Administration;
 using Workflow.Domain.Cases;
 using Workflow.Domain.Definitions;
 using Workflow.Domain.Engine;
+using Workflow.Domain.Directory;
 
 namespace Workflow.Application.Ports;
 
@@ -68,7 +69,7 @@ public interface IWorkflowStore
     Task<IReadOnlyList<WorkJob>> ActivateJobsAsync(string jobType, string worker, DateTime now, DateTime until, int max, CancellationToken cancellationToken);
 
     /// <summary>The worker that holds the lease keeps the job longer. False when the lease is no longer its own.</summary>
-    Task<bool> ExtendJobAsync(Guid jobId, Guid leaseToken, DateTime until, CancellationToken cancellationToken);
+    Task<bool> ExtendJobAsync(Guid jobId, Guid leaseToken, DateTime now, DateTime until, CancellationToken cancellationToken);
 
     /// <summary>Hands over what the engine made in one command: a new case, new tasks and jobs, history lines.</summary>
     void Track(CaseWork work, bool isNew);
@@ -89,23 +90,23 @@ public interface IWorkflowStore
     /// </summary>
     Task<IReadOnlyList<(Guid TimerId, Guid CaseId)>> ClaimDueTimersAsync(string owner, DateTime now, DateTime until, int batch, CancellationToken cancellationToken);
 
-    Task ReleaseTimerAsync(Guid timerId, string owner, CancellationToken cancellationToken);
+    Task ReleaseTimerAsync(Guid timerId, string owner, DateTime now, CancellationToken cancellationToken);
 
     /// <summary>Counts a failed attempt: the timer waits longer each time and is given up after the last allowed one.</summary>
-    Task<bool> PostponeTimerAsync(Guid timerId, DateTime now, TimeSpan backoff, TimeSpan maxBackoff, int maxAttempts, string error, CancellationToken cancellationToken);
+
 
     /// <summary>The business keys that have kept messages and no case yet.</summary>
     Task<IReadOnlyList<(string DefinitionKey, string Scope, string BusinessKey)>> KeysWithKeptMessagesAsync(int take, CancellationToken cancellationToken);
 
     Task<int> DeleteExpiredMessagesAsync(DateTime now, CancellationToken cancellationToken);
 
-    Task<IReadOnlyList<WorkflowCase>> ListCasesAsync(Guid? startedBy, int take, CancellationToken cancellationToken);
+    Task<IReadOnlyList<WorkflowCase>> ListCasesAsync(Guid? startedBy, int take, CancellationToken cancellationToken, int offset = 0);
 
     /// <summary>
     /// The root cases a person may read without a rule that needs the case itself: the ones they started, the ones
     /// with a task they hold, may take or did anywhere in the tree, and the ones of these definitions.
     /// </summary>
-    Task<IReadOnlyList<WorkflowCase>> ListReadableCasesAsync(Actor actor, IReadOnlyCollection<Guid> definitions, int take, CancellationToken cancellationToken);
+    Task<bool> CompletedWorkInTreeAsync(Guid root, Guid subject, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<HistoryEntry>> HistoryAsync(Guid caseId, CancellationToken cancellationToken);
 
@@ -152,6 +153,8 @@ public interface IWorkflowStore
     Task<IReadOnlyList<ManagerLink>> ManagersOfAsync(IReadOnlyCollection<Guid> subjects, CancellationToken cancellationToken);
 
     /// <summary>Replaces what one client system says about a person.</summary>
+    Task<Person?> FindPersonAsync(Guid subject, CancellationToken cancellationToken);
+
     Task ReplacePersonAsync(PersonRecord person, DateTime now, CancellationToken cancellationToken);
 
     /// <summary>Every setting; the table is small and the services choose from it.</summary>

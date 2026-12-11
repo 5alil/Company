@@ -86,6 +86,30 @@ public sealed class ReadRulesFlowTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task Duplicate_start_hides_an_unreadable_case_and_replays_it_for_the_starter()
+    {
+        var id = await Start("buying.checked", "read-replay");
+        var retry = new StartCaseInput("buying.checked", "read-replay", null, null, null, Stranger, null);
+        var hidden = await In(services => services.GetRequiredService<CaseService>().StartAsync(retry, default));
+        Assert.Equal(WorkflowErrors.Case.NotFound, Assert.Single(hidden.Errors));
+        var allowed = await In(services => services.GetRequiredService<CaseService>().StartAsync(retry with { Starter = Requester }, default));
+        Assert.True(allowed.IsSuccess);
+        Assert.False(allowed.Value.Created);
+        Assert.Equal(id, allowed.Value.Case.Id);
+    }
+
+    [Fact]
+    public async Task Only_the_owning_client_can_change_this_case()
+    {
+        var id = await Start("buying.checked", "owned");
+        var rejected = await In(services => services.GetRequiredService<CaseService>().CancelAsync(id, "close", null, "unrelated", default));
+        Assert.Equal(WorkflowErrors.Client.NotOwner, Assert.Single(rejected.Errors));
+        Assert.Equal("Running", (await Case(id, Requester)).Value.Status);
+        var allowed = await In(services => services.GetRequiredService<CaseService>().CancelAsync(id, "close", null, "buying", default));
+        Assert.True(allowed.IsSuccess);
+    }
+
     public async Task DisposeAsync()
     {
         await _app.DisposeAsync();

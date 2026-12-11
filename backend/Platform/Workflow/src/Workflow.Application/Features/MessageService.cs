@@ -99,6 +99,11 @@ public sealed class MessageService(IWorkflowStore store, CaseRunner runner, Work
 
         var sender = input.Sender is { } subject ? await runner.ActorAsync(subject, cancellationToken) : null;
         var engine = await runner.ContextAsync(definition, scope, input.Client, sender is null ? [] : [sender.Id], [], cancellationToken);
+        if (input.Client is { } client && !engine.Definition.AllowsClient(client))
+        {
+            return WorkflowErrors.Client.NotOwner;
+        }
+
         var problems = CaseEngine.Problems(engine.Definition, message, out var declaration);
         if (problems.Length > 0 || declaration is null)
         {
@@ -137,15 +142,30 @@ public sealed class MessageService(IWorkflowStore store, CaseRunner runner, Work
 public sealed class TimerService(IWorkflowStore store, CaseRunner runner)
 {
     /// <summary>Fires one due timer of a case. A timer that is no longer pending is left alone.</summary>
-    public async Task<Result> FireAsync(Guid caseId, Guid timerId, CancellationToken cancellationToken)
+    public async Task<Result> FireAsync(Guid caseId, Guid timerId, CancellationToken cancellationToken, string? claim = null)
     {
-        var run = await runner.RunAsync(caseId, null, null, (context, work) => CaseEngine.FireTimer(context, work, timerId), cancellationToken);
+        var run = await runner.RunAsync(caseId, null, null, (context, work) =>
+            claim is null || work.Timers.Any(timer => timer.Id == timerId && timer.LeaseOwner == claim && timer.LeaseUntil > context.Now)
+                ? CaseEngine.FireTimer(context, work, timerId)
+                : Result.Failure(WorkflowErrors.Job.LeaseLost), cancellationToken);
         return run.IsSuccess ? Result.Success() : Result.Failure([.. run.Errors]);
     }
 
-    /// <summary>A timer was given up after too many failures: an incident on its case says so.</summary>
-    public async Task GiveUpAsync(Guid caseId, Guid timerId, string? error, CancellationToken cancellationToken) =>
-        await runner.RunAsync(caseId, null, null, (context, work) => CaseEngine.GiveUpTimer(context, work, timerId, error), cancellationToken);
+    /// <summary>Record the failed claim and its terminal incident in a single save.</summary>
+    public Task<Result<(CaseWork Work, EngineContext Context)>> PostponeAsync(Guid caseId, Guid timerId, string claim,
+        TimeSpan backoff, TimeSpan maximum, int maxAttempts, string error, CancellationToken cancellationToken) =>
+        runner.RunAsync(caseId, null, null, (context, work) =>
+        {
+            var timer = work.Timers.FirstOrDefault(candidate => candidate.Id == timerId && candidate.IsPending
+                && candidate.LeaseOwner == claim && candidate.LeaseUntil > context.Now);
+            if (timer is null)
+            {
+                return Result.Failure(WorkflowErrors.Job.LeaseLost);
+            }
+
+            timer.Postpone(context.Now, backoff, maximum, maxAttempts, error);
+            return timer.Status == TimerStatus.Failed ? CaseEngine.GiveUpTimer(context, work, timerId, error) : Result.Success();
+        }, cancellationToken);
 
     /// <summary>
     /// Messages kept for a business key before its case existed come under the case that is open for the key now.

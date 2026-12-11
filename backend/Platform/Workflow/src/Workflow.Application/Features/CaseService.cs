@@ -26,7 +26,7 @@ public sealed record StartCaseInput(
 public sealed record ActionInput(string Transition, string? InputsJson, string? Comment, string? Reason);
 
 /// <summary>Start cases, read them, and act on them outside a task.</summary>
-public sealed class CaseService(IWorkflowStore store, CaseRunner runner, DefinitionCache definitions, ICallerPermissions permissions)
+public sealed class CaseService(IWorkflowStore store, CaseRunner runner, ICallerPermissions permissions)
 {
     public const int MaxBusinessKeyLength = 128;
 
@@ -39,17 +39,12 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner, Definit
         ArgumentNullException.ThrowIfNull(input);
         var scope = input.Scope ?? Definition.DefaultScope;
         var definition = input.Version is { } version
-            ? await store.FindDefinitionVersionAsync(input.DefinitionKey, scope, version, cancellationToken)
+            ? await FindStartVersionAsync(input.DefinitionKey, scope, version, cancellationToken)
             : await store.FindLiveDefinitionAsync(input.DefinitionKey, scope, cancellationToken)
                 ?? await store.FindLiveDefinitionAsync(input.DefinitionKey, Definition.DefaultScope, cancellationToken);
         if (definition is null)
         {
             return WorkflowErrors.Definition.NotFound;
-        }
-
-        if (definition.Status != DefinitionStatus.Published)
-        {
-            return WorkflowErrors.Definition.NotPublished;
         }
 
         if (input.BusinessKey is { } businessKey && !IsBusinessKey(businessKey))
@@ -63,16 +58,30 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner, Definit
         }
 
         var starter = input.Starter is { } subject ? await runner.ActorAsync(subject, cancellationToken) : null;
+        var context = await runner.ContextAsync(definition, scope, input.Client, starter is null ? [] : [starter.Id], [], cancellationToken);
+        var request = new StartRequest(input.BusinessKey, scope, variables, starter);
         if (input.BusinessKey is not null
             && await store.FindOpenCaseIdAsync($"{definition.Key}|{scope}|{input.BusinessKey}", cancellationToken) is { } open
             && await runner.LoadAsync(open, input.Client, starter, cancellationToken) is { } existing)
         {
+            var preconditions = CaseEngine.PrepareStart(context, request);
+            if (preconditions.IsFailure)
+            {
+                return Result.Failure<StartedCaseDto>([.. preconditions.Errors]);
+            }
+
+            if (input.Client is { } client
+                ? !existing.Context.Definition.AllowsClient(client)
+                : !await MayReadAsync(existing.Context, existing.Work, starter, cancellationToken))
+            {
+                return WorkflowErrors.Case.NotFound;
+            }
+
             return new StartedCaseDto(Describe(existing.Context, existing.Work, starter), Created: false);
         }
 
-        var context = await runner.ContextAsync(definition, scope, input.Client, starter is null ? [] : [starter.Id], [], cancellationToken);
         var kept = input.BusinessKey is null ? [] : await store.KeptForKeyAsync(definition.Key, scope, input.BusinessKey, cancellationToken);
-        var started = CaseEngine.Start(context, new StartRequest(input.BusinessKey, scope, variables, starter) { Kept = kept });
+        var started = CaseEngine.Start(context, request with { Kept = kept });
         if (started.IsFailure)
         {
             store.Discard();
@@ -83,11 +92,23 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner, Definit
         return new StartedCaseDto(Describe(context, started.Value, starter), Created: true);
     }
 
+    private async Task<Definition?> FindStartVersionAsync(string key, string scope, int version, CancellationToken cancellationToken)
+    {
+        var scoped = await store.FindDefinitionVersionAsync(key, scope, version, cancellationToken);
+        if (scoped is { Status: not DefinitionStatus.Draft } || scope == Definition.DefaultScope)
+        {
+            return scoped is { Status: not DefinitionStatus.Draft } ? scoped : null;
+        }
+
+        var fallback = await store.FindDefinitionVersionAsync(key, Definition.DefaultScope, version, cancellationToken);
+        return fallback is { Status: not DefinitionStatus.Draft } ? fallback : null;
+    }
+
     public async Task<Result<CaseDto>> GetAsync(Guid id, Guid? reader, CancellationToken cancellationToken)
     {
         // A case the caller may not read is answered like one that does not exist.
         var actor = reader is { } subject ? await runner.ActorAsync(subject, cancellationToken) : null;
-        return await runner.LoadAsync(id, null, actor, cancellationToken) is { } found && MayRead(found.Context, found.Work, actor)
+        return await runner.LoadAsync(id, null, actor, cancellationToken) is { } found && await MayReadAsync(found.Context, found.Work, actor, cancellationToken)
             ? Describe(found.Context, found.Work, actor)
             : WorkflowErrors.Case.NotFound;
     }
@@ -116,24 +137,37 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner, Definit
         }
 
         var actor = await runner.ActorAsync(subject, cancellationToken);
-        var open = new List<Guid>();
-        foreach (var definition in await store.ListDefinitionsAsync(cancellationToken))
+        var result = new List<CaseSummaryDto>(take);
+        const int batch = 64;
+        for (var offset = 0; result.Count < take; offset += batch)
         {
-            if (definition.Status != DefinitionStatus.Draft
-                && definitions.Compile(definition).Document is { Access: { } access } document
-                && (Lets(access.Read, document.Owner, actor) || Lets(access.Administer, document.Owner, actor)))
+            var roots = await store.ListCasesAsync(null, batch, cancellationToken, offset);
+            foreach (var root in roots)
             {
-                open.Add(definition.Id);
+                if (await runner.LoadAsync(root.Id, null, actor, cancellationToken) is { } loaded
+                    && await MayReadAsync(loaded.Context, loaded.Work, actor, cancellationToken))
+                {
+                    result.Add(CaseSummaryDto.Of(root));
+                    if (result.Count == take)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            if (roots.Count < batch)
+            {
+                break;
             }
         }
 
-        return [.. (await store.ListReadableCasesAsync(actor, open, take, cancellationToken)).Select(CaseSummaryDto.Of)];
+        return result;
     }
 
     public async Task<Result<IReadOnlyList<HistoryDto>>> HistoryAsync(Guid id, Guid? reader, CancellationToken cancellationToken)
     {
         var actor = reader is { } subject ? await runner.ActorAsync(subject, cancellationToken) : null;
-        if (await runner.LoadAsync(id, null, actor, cancellationToken) is not { } found || !MayRead(found.Context, found.Work, actor))
+        if (await runner.LoadAsync(id, null, actor, cancellationToken) is not { } found || !await MayReadAsync(found.Context, found.Work, actor, cancellationToken))
         {
             return WorkflowErrors.Case.NotFound;
         }
@@ -145,7 +179,7 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner, Definit
     }
 
     /// <summary>A case action: a manual transition the step offers on the case itself.</summary>
-    public async Task<Result<CaseDto>> ActAsync(Guid id, Guid subject, ActionInput input, CancellationToken cancellationToken)
+    public async Task<Result<CaseDto>> ActAsync(Guid id, Guid subject, ActionInput input, CancellationToken cancellationToken, ExpectedWorkflowVersion? expected = null)
     {
         ArgumentNullException.ThrowIfNull(input);
         if (!CaseRunner.TryReadMap(input.InputsJson, out var inputs))
@@ -155,38 +189,38 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner, Definit
 
         var actor = await runner.ActorAsync(subject, cancellationToken);
         var action = new ManualAction(input.Transition, inputs, input.Comment, input.Reason);
-        return Answer(await runner.RunAsync(id, null, actor, (context, work) => CaseEngine.Act(context, work, actor, action), cancellationToken), actor);
+        return Answer(await runner.RunAsync(id, null, actor, (context, work) => CaseEngine.Act(context, work, actor, action), cancellationToken, expected: expected), actor);
     }
 
-    public async Task<Result<CaseDto>> CancelAsync(Guid id, string reason, Guid? by, string? client, CancellationToken cancellationToken)
+    public async Task<Result<CaseDto>> CancelAsync(Guid id, string reason, Guid? by, string? client, CancellationToken cancellationToken, ExpectedWorkflowVersion? expected = null)
     {
         var actor = by is { } subject ? await runner.ActorAsync(subject, cancellationToken) : null;
-        return Answer(await runner.RunAsync(id, client, actor, (context, work) => CaseEngine.Cancel(context, work, reason, actor), cancellationToken), actor);
+        return Answer(await runner.RunAsync(id, client, actor, (context, work) => CaseEngine.Cancel(context, work, reason, actor), cancellationToken, expected: expected), actor);
     }
 
     /// <summary>Stops a root case and its whole tree for a while; nothing is lost.</summary>
-    public async Task<Result<CaseDto>> SuspendAsync(Guid id, string? reason, Guid? by, string? client, CancellationToken cancellationToken)
+    public async Task<Result<CaseDto>> SuspendAsync(Guid id, string? reason, Guid? by, string? client, CancellationToken cancellationToken, ExpectedWorkflowVersion? expected = null)
     {
         var actor = by is { } subject ? await runner.ActorAsync(subject, cancellationToken) : null;
-        return Answer(await runner.RunAsync(id, client, actor, (context, work) => CaseEngine.Suspend(context, work, reason, actor), cancellationToken), actor);
+        return Answer(await runner.RunAsync(id, client, actor, (context, work) => CaseEngine.Suspend(context, work, reason, actor), cancellationToken, expected: expected), actor);
     }
 
     /// <summary>A suspended tree runs again, and what waited meanwhile is applied.</summary>
-    public async Task<Result<CaseDto>> ResumeAsync(Guid id, string? reason, Guid? by, string? client, CancellationToken cancellationToken)
+    public async Task<Result<CaseDto>> ResumeAsync(Guid id, string? reason, Guid? by, string? client, CancellationToken cancellationToken, ExpectedWorkflowVersion? expected = null)
     {
         var actor = by is { } subject ? await runner.ActorAsync(subject, cancellationToken) : null;
-        return Answer(await runner.RunAsync(id, client, actor, (context, work) => CaseEngine.Resume(context, work, reason, actor), cancellationToken), actor);
+        return Answer(await runner.RunAsync(id, client, actor, (context, work) => CaseEngine.Resume(context, work, reason, actor), cancellationToken, expected: expected), actor);
     }
 
     /// <summary>An operator's repair: the case is put at another step of its own flow.</summary>
-    public async Task<Result<CaseDto>> MoveAsync(Guid id, string? to, string? reason, Guid? by, string? client, CancellationToken cancellationToken)
+    public async Task<Result<CaseDto>> MoveAsync(Guid id, string? to, string? reason, Guid? by, string? client, CancellationToken cancellationToken, ExpectedWorkflowVersion? expected = null)
     {
         var actor = by is { } subject ? await runner.ActorAsync(subject, cancellationToken) : null;
         return Answer(
-            await runner.RunAsync(id, client, actor, (context, work) => CaseEngine.MoveTo(context, work, to ?? string.Empty, reason, actor), cancellationToken), actor);
+            await runner.RunAsync(id, client, actor, (context, work) => CaseEngine.MoveTo(context, work, to ?? string.Empty, reason, actor), cancellationToken, expected: expected), actor);
     }
 
-    public async Task<Result<CaseDto>> SetVariablesAsync(Guid id, string? variablesJson, Guid? by, string? client, CancellationToken cancellationToken)
+    public async Task<Result<CaseDto>> SetVariablesAsync(Guid id, string? variablesJson, Guid? by, string? client, CancellationToken cancellationToken, ExpectedWorkflowVersion? expected = null)
     {
         if (!CaseRunner.TryReadMap(variablesJson, out var values))
         {
@@ -194,7 +228,7 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner, Definit
         }
 
         var actor = by is { } subject ? await runner.ActorAsync(subject, cancellationToken) : null;
-        return Answer(await runner.RunAsync(id, client, actor, (context, work) => CaseEngine.SetVariables(context, work, values, actor), cancellationToken), actor);
+        return Answer(await runner.RunAsync(id, client, actor, (context, work) => CaseEngine.SetVariables(context, work, values, actor), cancellationToken, expected: expected), actor);
     }
 
     /// <summary>The open case of a business key, for commands that name a case that way.</summary>
@@ -237,18 +271,13 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner, Definit
             @case.ParentCaseId,
             @case.BranchCode,
             [.. work.Children.Select(child => new ChildCaseDto(child.Case.Id, child.Case.DefinitionKey, child.Case.BranchCode, child.Case.Step, child.Case.Status.ToString()))],
-            [.. work.Incidents.Where(incident => incident.IsOpen).Select(IncidentDto.Of)]);
+            [.. work.Incidents.Where(incident => incident.IsOpen).Select(IncidentDto.Of)]) { Version = @case.Version, StepVisit = @case.StepVisit };
     }
 
     /// <summary>Whether the caller may read the case: by the permission for every case, or by the rule of the case.</summary>
-    private bool MayRead(EngineContext context, CaseWork work, Actor? actor) =>
-        permissions.Current.Contains(ReadAllPermission) || (actor is not null && CaseEngine.MayRead(context, work, actor));
-
-    /// <summary>The part of an access rule that needs no case to be asked: the groups and the permission.</summary>
-    private static bool Lets(ActorRule? rule, string owner, Actor actor) =>
-        rule is not null
-        && (rule.Groups.OrEmpty().Any(group => actor.Groups.Contains(group.Qualified(owner)))
-            || (rule.Permission is { } permission && actor.Permissions.Contains(permission)));
+    private async Task<bool> MayReadAsync(EngineContext context, CaseWork work, Actor? actor, CancellationToken cancellationToken) =>
+        permissions.Current.Contains(ReadAllPermission) || (actor is not null && (CaseEngine.MayRead(context, work, actor)
+            || await store.CompletedWorkInTreeAsync(work.Case.RootCaseId, actor.Id, cancellationToken)));
 
     /// <summary>True when the person holds the task, or may take it because it is Ready and they are a candidate.</summary>
     internal static bool MayWork(WorkTask task, Actor? actor) =>

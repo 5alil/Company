@@ -7,6 +7,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Workflow.Application.Cases;
+using Workflow.Application.Configuration;
+using Workflow.Domain.Cases;
 using Workflow.Application.Features;
 using Workflow.Application.Models;
 using Workflow.Application.Ports;
@@ -36,90 +38,94 @@ internal sealed class WorkflowCommandsConsumer(
 
     protected override async Task<bool> HandleAsync(string eventType, string payload, IServiceProvider services, CancellationToken cancellationToken)
     {
-        // The base class saves once, together with the inbox row.
-        services.GetRequiredService<CaseRunner>().DeferSave = true;
+        IWorkflowCommand? command = eventType switch
+        {
+            nameof(StartCase) => Read<StartCase>(payload),
+            nameof(CancelCase) => Read<CancelCase>(payload),
+            nameof(UpdateCaseVariables) => Read<UpdateCaseVariables>(payload),
+            nameof(CompleteJob) => Read<CompleteJob>(payload),
+            nameof(FailJob) => Read<FailJob>(payload),
+            nameof(DeliverMessage) => Read<DeliverMessage>(payload),
+            nameof(UpsertPerson) => Read<UpsertPerson>(payload),
+            nameof(SetAvailability) => Read<SetAvailability>(payload),
+            _ => null,
+        };
+        if (command is null)
+        {
+            return false;
+        }
+
+        var options = services.GetRequiredService<WorkflowOptions>();
+        if (string.IsNullOrWhiteSpace(command.Client) || !options.Clients.TryGetValue(command.Client, out var registration))
+        {
+            Answer(services, Result.Failure(WorkflowErrors.Client.Unknown), command.CommandId, eventType, command.CommandKey, command.Client);
+            return true;
+        }
+
+        var runner = services.GetRequiredService<CaseRunner>();
+        runner.DeferSave = true;
+        var store = services.GetRequiredService<IWorkflowStore>();
+        var receipt = $"cmd:{command.Client}:{command.CommandId:D}";
+        if (await store.WasAppliedAsync(receipt, cancellationToken))
+        {
+            return true;
+        }
+
+        var result = await DispatchAsync(command, services, registration, options.Directory.PersonSource, cancellationToken);
+        Answer(services, result, command.CommandId, eventType, command.CommandKey, command.Client);
+        if (!result.Errors.Any(error => error.Code == WorkflowErrors.Action.DataError.Code))
+        {
+            store.Add(new AppliedRequest(receipt, runner.Now));
+        }
+
+        return true;
+    }
+
+    private static async Task<Result> DispatchAsync(
+        IWorkflowCommand message, IServiceProvider services, WorkflowClientOptions registration, string personSource, CancellationToken cancellationToken)
+    {
         var cases = services.GetRequiredService<CaseService>();
         var jobs = services.GetRequiredService<JobService>();
-        switch (eventType)
+        Guid? ActingUser(Guid? subject) => registration.MayActForPeople ? subject : null;
+        switch (message)
         {
-            case nameof(StartCase):
+            case StartCase command:
+                return await cases.StartAsync(new StartCaseInput(command.DefinitionKey, command.BusinessKey, command.Scope,
+                    command.Version, command.VariablesJson, ActingUser(command.ActingUserId), command.Client), cancellationToken);
+            case CancelCase command:
             {
-                var command = Read<StartCase>(payload);
-                var result = await cases.StartAsync(
-                    new StartCaseInput(command.DefinitionKey, command.BusinessKey, command.Scope, command.Version, command.VariablesJson, command.ActingUserId, command.Client),
-                    cancellationToken);
-                Answer(services, result, command.CommandId, eventType, command.CommandKey, command.Client);
-                return true;
-            }
-
-            case nameof(CancelCase):
-            {
-                var command = Read<CancelCase>(payload);
                 var id = await CaseIdAsync(cases, command.CaseId, command.DefinitionKey, command.Scope, command.BusinessKey, cancellationToken);
-                var result = id is { } caseId
-                    ? await cases.CancelAsync(caseId, command.Reason, command.ActingUserId, command.Client, cancellationToken)
+                return id is { } caseId
+                    ? await cases.CancelAsync(caseId, command.Reason, ActingUser(command.ActingUserId), command.Client, cancellationToken)
                     : Result.Failure(WorkflowErrors.Case.NotFound);
-                Answer(services, result, command.CommandId, eventType, command.CommandKey, command.Client);
-                return true;
             }
-
-            case nameof(UpdateCaseVariables):
+            case UpdateCaseVariables command:
             {
-                var command = Read<UpdateCaseVariables>(payload);
                 var id = await CaseIdAsync(cases, command.CaseId, command.DefinitionKey, command.Scope, command.BusinessKey, cancellationToken);
-                var result = id is { } caseId
-                    ? await cases.SetVariablesAsync(caseId, command.VariablesJson, command.ActingUserId, command.Client, cancellationToken)
+                return id is { } caseId
+                    ? await cases.SetVariablesAsync(caseId, command.VariablesJson, ActingUser(command.ActingUserId), command.Client, cancellationToken)
                     : Result.Failure(WorkflowErrors.Case.NotFound);
-                Answer(services, result, command.CommandId, eventType, command.CommandKey, command.Client);
-                return true;
             }
-
-            case nameof(CompleteJob):
-            {
-                var command = Read<CompleteJob>(payload);
-                Answer(services, await jobs.CompleteAsync(command.JobId, command.ResultJson, command.Client, cancellationToken),
-                    command.CommandId, eventType, command.CommandKey, command.Client);
-                return true;
-            }
-
-            case nameof(FailJob):
-            {
-                var command = Read<FailJob>(payload);
-                Answer(services, await jobs.FailAsync(
-                        command.JobId,
-                        new JobFailure(command.ErrorCode, command.Message, command.Retry, command.Attempt > 0 ? command.Attempt : null),
-                        command.Client,
-                        cancellationToken),
-                    command.CommandId, eventType, command.CommandKey, command.Client);
-                return true;
-            }
-
-            case nameof(DeliverMessage):
-            {
-                var command = Read<DeliverMessage>(payload);
-                var input = new MessageInput(
-                    command.MessageId, command.Name, command.CaseId, command.DefinitionKey, command.BusinessKey, command.Scope, command.PayloadJson, command.ActingUserId, command.Client);
-                Answer(services, await services.GetRequiredService<MessageService>().DeliverAsync(input, cancellationToken),
-                    command.CommandId, eventType, command.CommandKey, command.Client);
-                return true;
-            }
-
-            case nameof(UpsertPerson):
-            {
-                var command = Read<UpsertPerson>(payload);
-                var person = new PersonRecord(
-                    command.Client,
-                    command.Subject,
-                    command.DisplayName,
+            case CompleteJob command:
+                return await jobs.CompleteAsync(command.JobId, command.ResultJson, command.Client, cancellationToken);
+            case FailJob command:
+                return await jobs.FailAsync(command.JobId,
+                    new JobFailure(command.ErrorCode, command.Message, command.Retry, command.Attempt > 0 ? command.Attempt : null),
+                    command.Client, cancellationToken);
+            case DeliverMessage command:
+                var input = new MessageInput(command.MessageId, command.Name, command.CaseId, command.DefinitionKey, command.BusinessKey,
+                    command.Scope, command.PayloadJson, ActingUser(command.ActingUserId), command.Client);
+                return await services.GetRequiredService<MessageService>().DeliverAsync(input, cancellationToken);
+            case UpsertPerson command when registration.MayWriteDirectory:
+                var person = new PersonRecord(command.Client, command.Subject, command.DisplayName,
                     [.. (command.Groups ?? []).Select(group => (group.Code, group.Scope))],
                     [.. (command.Managers ?? []).Select(manager => (manager.Relation, manager.Subject))]);
-                Answer(services, await services.GetRequiredService<DirectoryService>().UpsertAsync(person, cancellationToken),
-                    command.CommandId, eventType, command.CommandKey, command.Client);
-                return true;
-            }
-
+                return await services.GetRequiredService<DirectoryService>().UpsertAsync(person, cancellationToken);
+            case SetAvailability command when command.Client == personSource:
+                return await services.GetRequiredService<DirectoryService>().SetAvailabilityAsync(command.Subject, command.Active,
+                    command.AwayFrom, command.AwayUntil, command.Deputy, cancellationToken);
             default:
-                return false;
+                return Result.Failure(WorkflowErrors.Client.NotOwner);
         }
     }
 

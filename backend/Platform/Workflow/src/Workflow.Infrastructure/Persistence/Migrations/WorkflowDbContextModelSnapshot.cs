@@ -667,6 +667,10 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                         .HasColumnType("RAW(16)")
                         .HasColumnName("CASE_ID");
 
+                    b.Property<Guid?>("DeferredForCaseId")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("DEFERRED_FOR_CASE_ID");
+
                     b.Property<string>("DefinitionKey")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -1097,6 +1101,10 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                         .HasColumnType("NUMBER(19)")
                         .HasColumnName("EVENT_SEQ");
 
+                    b.Property<long>("JobEventSeq")
+                        .HasColumnType("NUMBER(19)")
+                        .HasColumnName("JOB_EVENT_SEQ");
+
                     b.Property<int>("JoinArrived")
                         .HasColumnType("NUMBER(10)")
                         .HasColumnName("JOIN_ARRIVED");
@@ -1199,6 +1207,10 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                     b.Property<int>("StepVisit")
                         .HasColumnType("NUMBER(10)")
                         .HasColumnName("STEP_VISIT");
+
+                    b.Property<long>("TaskEventSeq")
+                        .HasColumnType("NUMBER(19)")
+                        .HasColumnName("TASK_EVENT_SEQ");
 
                     b.Property<string>("TreeKey")
                         .HasMaxLength(450)
@@ -1410,6 +1422,18 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                     b.Property<bool>("Active")
                         .HasColumnType("BOOLEAN")
                         .HasColumnName("ACTIVE");
+
+                    b.Property<DateTime?>("AwayFrom")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("AWAY_FROM");
+
+                    b.Property<DateTime?>("AwayUntil")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("AWAY_UNTIL");
+
+                    b.Property<Guid?>("Deputy")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("DEPUTY");
 
                     b.Property<string>("DisplayName")
                         .HasMaxLength(200)

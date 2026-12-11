@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using BB.Domain;
 using Workflow.Domain.Administration;
 using Workflow.Domain.Cases;
@@ -19,6 +20,33 @@ public static class CaseEngine
 {
     public static Result<CaseWork> Start(EngineContext context, StartRequest request)
     {
+        var prepared = PrepareStart(context, request);
+        if (prepared.IsFailure)
+        {
+            return prepared;
+        }
+
+        var work = prepared.Value;
+        foreach (var kept in request.Kept)
+        {
+            work.Adopt(kept);
+        }
+
+        var run = new Run(context, work, request.Starter);
+        var definition = context.Definition;
+        var result = run.Guarded(() =>
+        {
+            run.Line(HistoryKind.CaseOpened, line => line.ToStep = definition.Start.Code);
+            run.Tell(FactKind.CaseStarted, fact => fact with { ToStep = definition.Start.Code });
+            run.Enter(definition.Start);
+            run.Advance();
+            return Result.Success();
+        });
+        return result.IsSuccess ? work : Result.Failure<CaseWork>([.. result.Errors]);
+    }
+
+    public static Result<CaseWork> PrepareStart(EngineContext context, StartRequest request)
+    {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(request);
         var definition = context.Definition;
@@ -28,7 +56,7 @@ public static class CaseEngine
             return WorkflowErrors.Case.StarterRequired;
         }
 
-        if (context.Client is { } client && access?.Clients is { } clients && !clients.Contains(client))
+        if (context.Client is { } client && !definition.AllowsClient(client))
         {
             return WorkflowErrors.Client.NotOwner;
         }
@@ -61,26 +89,13 @@ public static class CaseEngine
         };
         @case.RootCaseId = @case.Id;
         var work = new CaseWork(@case, [], []) { IsNew = true };
-        foreach (var kept in request.Kept)
-        {
-            work.Adopt(kept);
-        }
-
         var run = new Run(context, work, request.Starter);
-        if (access?.Start is { } rule && request.Starter is { } starter && !run.Matches(rule, starter))
+        if (context.Client is null && access?.Start is { } rule && request.Starter is { } starter && !run.Matches(rule, starter))
         {
             return WorkflowErrors.Case.StartNotPermitted;
         }
 
-        var result = run.Guarded(() =>
-        {
-            run.Line(HistoryKind.CaseOpened, line => line.ToStep = @case.Step);
-            run.Tell(FactKind.CaseStarted, fact => fact with { ToStep = @case.Step });
-            run.Enter(definition.Start);
-            run.Advance();
-            return Result.Success();
-        });
-        return result.IsSuccess ? work : Result.Failure<CaseWork>([.. result.Errors]);
+        return work;
     }
 
     /// <summary>A candidate takes a Ready task.</summary>
@@ -373,9 +388,22 @@ public static class CaseEngine
                 return Result.Failure([.. problems.Select(key => WorkflowErrors.Case.VariablesInvalid with { Field = key })]);
             }
 
-            run.Take(values);
-            run.Line(HistoryKind.VariablesChanged, line => line.Inputs = run.Masked(values));
-            run.Advance();
+            var waiting = new List<CaseWork> { work };
+            for (var index = 0; index < waiting.Count; index++)
+            {
+                var member = waiting[index];
+                var target = run.For(member);
+                target.Take(values);
+                target.Line(HistoryKind.VariablesChanged, line => line.Inputs = target.Masked(values));
+                waiting.AddRange(member.Children.Where(child => child.Case.IsOpen && child.Case.BranchCode is not null));
+            }
+
+            foreach (var member in waiting)
+            {
+                var target = run.For(member);
+                target.OfferKept();
+                target.Advance();
+            }
             return Result.Success();
         });
 
@@ -520,6 +548,21 @@ public static class CaseEngine
             {
                 problems.Add($"Step '{step}' is not in version {move.Target.Version}.");
                 continue;
+            }
+
+            var variables = DataValue.Parse(member.Case.Data).AsMap() ?? OrderedMap<DataValue>.Empty;
+            foreach (var key in VariableRules.Check(target.Document.Variables, variables, whole: true))
+            {
+                problems.Add($"Stored variable '{key}' is incompatible with version {move.Target.Version}.");
+            }
+
+            if (source.FindStep(member.Case.Step) is { Kind: StepKind.Fork } forkStep
+                && (forkStep.Join != to.Join
+                    || !forkStep.Branches.OrEmpty().Select(branch => branch.Code).ToHashSet(StringComparer.Ordinal)
+                        .SetEquals(to.Branches.OrEmpty().Select(branch => branch.Code))
+                    || !forkStep.EndEarlyOn.OrEmpty().ToHashSet(StringComparer.Ordinal).SetEquals(to.EndEarlyOn.OrEmpty())))
+            {
+                problems.Add($"The open join at '{step}' has different completion rules or branches in the target.");
             }
 
             if (source.FindStep(member.Case.Step) is { } from && from.Kind != to.Kind)
@@ -693,7 +736,8 @@ public static class CaseEngine
                 return WorkflowErrors.Job.StaleAttempt;
             }
 
-            if (leaseToken is { } token && token != job.LeaseToken)
+            if ((job.Status == WorkJobStatus.Leased && (leaseToken is null || job.LeaseUntil <= context.Now))
+                || (leaseToken is { } token && token != job.LeaseToken))
             {
                 return WorkflowErrors.Job.LeaseLost;
             }
@@ -824,7 +868,18 @@ public static class CaseEngine
         var result = new Run(context, root, null).Guarded(run =>
         {
             var taken = false;
-            foreach (var (member, _) in run.Suspended ? [] : receivers)
+            if (run.Suspended)
+            {
+                foreach (var (member, declared) in receivers)
+                {
+                    run.Keep(message, declared, member.Case.Id);
+                }
+
+                outcome = DeliveryOutcome.Kept;
+                return Result.Success();
+            }
+
+            foreach (var (member, _) in receivers)
             {
                 var receiver = run.For(member);
                 if (member.Case.IsOpen && receiver.Receive(message.Name, message.MessageId, message.Payload, null))
@@ -985,6 +1040,18 @@ public static class CaseEngine
         private readonly EngineContext _context;
         private readonly CompiledDefinition _definition;
         private readonly Dictionary<CaseWork, Run> _runs;
+        private readonly AutomaticBudget _budget;
+
+        private sealed class AutomaticBudget(int remaining)
+        {
+            public void Charge()
+            {
+                if (remaining-- <= 0)
+                {
+                    throw new EngineDataException("The command exceeded its automatic step budget.", "AutoCapReached");
+                }
+            }
+        }
         private readonly CaseWork _work;
         private readonly Actor? _actor;
         private OrderedMap<DataValue> _vars;
@@ -999,12 +1066,12 @@ public static class CaseEngine
         private bool _entering;
 
         public Run(EngineContext context, CaseWork work, Actor? actor)
-            : this(context, work, actor, [])
+            : this(context, work, actor, [], new AutomaticBudget(context.MaxAutomaticSteps))
         {
         }
 
         /// <summary>One run per case the command touches; they share the command, and are saved or dropped together.</summary>
-        private Run(EngineContext context, CaseWork work, Actor? actor, Dictionary<CaseWork, Run> runs)
+        private Run(EngineContext context, CaseWork work, Actor? actor, Dictionary<CaseWork, Run> runs, AutomaticBudget budget)
         {
             ArgumentNullException.ThrowIfNull(context);
             ArgumentNullException.ThrowIfNull(work);
@@ -1014,12 +1081,13 @@ public static class CaseEngine
             _definition = context.Of(work.Case).Compiled;
             _vars = DataValue.Parse(work.Case.Data).AsMap() ?? OrderedMap<DataValue>.Empty;
             _arrivals = DataValue.Parse(work.Case.Arrivals).AsMap() ?? OrderedMap<DataValue>.Empty;
+            _budget = budget;
             _runs = runs;
             _runs[work] = this;
         }
 
         /// <summary>The run of another case of the tree within the same command.</summary>
-        public Run For(CaseWork work) => _runs.TryGetValue(work, out var run) ? run : new Run(_context, work, _actor, _runs);
+        public Run For(CaseWork work) => _runs.TryGetValue(work, out var run) ? run : new Run(_context, work, _actor, _runs, _budget);
 
         private WorkflowCase Case => _work.Case;
 
@@ -1035,9 +1103,20 @@ public static class CaseEngine
                     // Every case the command touched moves its row version: two commands that touch one case never both win.
                     foreach (var run in _runs.Values)
                     {
-                        run.Case.Data = new DataMap(run._vars).ToJson();
+                        var data = new DataMap(run._vars).ToJson();
+                        if (Encoding.UTF8.GetByteCount(data) > _context.MaxDataBytes)
+                        {
+                            throw new EngineDataException("The case data exceeds the configured byte limit.", "DataTooLarge");
+                        }
+
+                        run.Case.Data = data;
                         run.Case.Arrivals = new DataMap(run._arrivals).ToJson();
                         run.Case.Version++;
+                    }
+
+                    if (!_runs.ContainsKey(_work.Root))
+                    {
+                        _work.Root.Case.Version++;
                     }
                 }
 
@@ -1054,6 +1133,7 @@ public static class CaseEngine
             Vars = _vars,
             Now = _context.Now,
             Job = job,
+            Step = DataValue.MapOf(("votes", DataValue.Parse(Case.Participants).Find("votes") ?? DataValue.MapOf())),
             Message = _message,
             Branches = _arrivals.Find("branches"),
             Calls = _arrivals.Find("calls"),
@@ -1070,7 +1150,7 @@ public static class CaseEngine
                 : DataValue.MapOf(
                     ("id", _actor.Id.ToString("D")),
                     ("kind", "user"),
-                    ("groups", DataValue.ListOf(_actor.Groups.Order(StringComparer.Ordinal).Select(DataValue.Of)))),
+                    ("groups", DataValue.ListOf(_actor.Groups.Where(group => !group.Contains('@')).Order(StringComparer.Ordinal).Select(DataValue.Of)))),
         };
 
         public WorkTask? TaskOf(Guid id) => _work.Tasks.FirstOrDefault(task => task.Id == id);
@@ -1080,7 +1160,7 @@ public static class CaseEngine
         /// <summary>Takes automatic transitions until none holds or the case closes.</summary>
         public void Advance()
         {
-            for (var steps = 0; Case.Status == CaseStatus.Running; steps++)
+            while (Case.Status == CaseStatus.Running)
             {
                 var scope = Scope();
                 var next = _definition.ExitsOf(Case.Step)
@@ -1090,22 +1170,22 @@ public static class CaseEngine
                     return;
                 }
 
-                if (steps >= _context.MaxAutomaticSteps)
-                {
-                    throw new EngineDataException($"More than {_context.MaxAutomaticSteps} automatic steps in a row.", "AutoCapReached");
-                }
-
                 Move(next, null, null);
             }
         }
 
-        public void Move(Transition transition, Guid? taskId, ManualAction? action)
+        public void Move(Transition transition, Guid? taskId, ManualAction? action, DataValue? jobContext = null)
         {
+            if (transition.Trigger is TransitionTrigger.Automatic or TransitionTrigger.Joined)
+            {
+                _budget.Charge();
+            }
+
             var from = _definition.StepOf(Case.Step);
             var to = _definition.StepOf(transition.To);
             _acted = taskId is { } acted ? TaskOf(acted) : null;
-            Apply(from.OnExit);
-            Apply(transition.Effects);
+            Apply(from.OnExit, jobContext);
+            Apply(transition.Effects, jobContext);
             _acted = null;
             CloseWork(transition.Trigger == TransitionTrigger.Joined ? "JoinFired" : "ParentMoved");
             Case.Participants = "{}";
@@ -1233,6 +1313,11 @@ public static class CaseEngine
             }
 
             var scope = Scope();
+            if (block.Input.OrEmpty().Any(entry => entry.Value is ReferenceValue reference && IsSensitive(reference.Path)))
+            {
+                throw new EngineDataException("A job input references a sensitive variable.", "ValueInvalid");
+            }
+
             var input = block.Input.OrEmpty()
                 .Select(entry => KeyValuePair.Create(entry.Key, RuleEvaluator.Resolve(entry.Value, scope)))
                 .Where(entry => entry.Value is not DataNull)
@@ -1251,6 +1336,7 @@ public static class CaseEngine
 
         private Run Spawn(Step step, string? branch, PinnedDefinition pinned, string start, OrderedMap<DataValue> vars, string arrivals, bool detached)
         {
+            _budget.Charge();
             if (Case.Depth >= _context.MaxDepth)
             {
                 throw new EngineDataException($"A tree of cases is at most {_context.MaxDepth} levels deep.", "TreeTooDeep");
@@ -1471,7 +1557,7 @@ public static class CaseEngine
             }
         }
 
-        public void Keep(IncomingMessage message, MessageDeclaration declaration)
+        public void Keep(IncomingMessage message, MessageDeclaration declaration, Guid? deferredFor = null)
         {
             _work.Add(new KeptMessage
             {
@@ -1484,7 +1570,8 @@ public static class CaseEngine
                 BusinessKey = Case.BusinessKey,
                 Payload = message.Payload.ToJson(),
                 ReceivedAt = _context.Now,
-                ExpiresAt = _context.Now + (Period(declaration.KeepFor) ?? _context.KeepMessagesFor),
+                DeferredForCaseId = deferredFor,
+                ExpiresAt = deferredFor.HasValue ? DateTime.MaxValue : _context.Now + (Period(declaration.KeepFor) ?? _context.KeepMessagesFor),
             });
             Line(HistoryKind.MessageKept, line =>
             {
@@ -1503,7 +1590,8 @@ public static class CaseEngine
                 return;
             }
 
-            foreach (var kept in holder.Messages.OrderBy(message => message.ReceivedAt).ToList())
+            foreach (var kept in holder.Messages.Where(message => message.DeferredForCaseId == null || message.DeferredForCaseId == Case.Id)
+                .OrderBy(message => message.ReceivedAt).ThenBy(message => message.Id).ToList())
             {
                 if (!Case.IsOpen)
                 {
@@ -1514,7 +1602,8 @@ public static class CaseEngine
                 {
                     holder.Remove(kept);
                 }
-                else if (Receive(kept.Name, kept.MessageId, DataValue.Parse(kept.Payload), kept))
+                else if (Problems(_definition, new IncomingMessage(kept.MessageId, kept.Name, DataValue.Parse(kept.Payload)), out _).Length == 0
+                    && Receive(kept.Name, kept.MessageId, DataValue.Parse(kept.Payload), kept))
                 {
                     // The case moved; the step it entered was offered the rest.
                     return;
@@ -1563,7 +1652,7 @@ public static class CaseEngine
 
         private void CreateTask(Step step, TaskBlock block)
         {
-            if (block.Multi is { } multi && block.Actors is { } voters && People(voters) is { Count: > 0 } people)
+            if (block.Multi is { } multi && block.Actors is { } voters && People(voters, members: multi.Mode == MultiMode.Parallel) is { Count: > 0 } people)
             {
                 // One task per voter, held by that person. A sequential step gives out one task at a time.
                 var issued = multi.Mode == MultiMode.Sequential ? 1 : people.Count;
@@ -1578,7 +1667,7 @@ public static class CaseEngine
 
             // One task. A multi-person step whose rule names nobody falls back to it too: completing it is no vote.
             var queue = _definition.FindQueue(block.Queue);
-            var candidates = Candidates(block.Actors ?? queue?.Audience);
+            var candidates = Candidates(block.Multi is null ? block.Actors ?? queue?.Audience : block.Fallback);
             if (candidates.Count == 0)
             {
                 candidates = Candidates(block.Fallback);
@@ -1666,7 +1755,7 @@ public static class CaseEngine
         private Guid? Retained(TaskBlock block)
         {
             var key = block.RetainFrom ?? LastActor;
-            foreach (var member in new[] { _work }.Concat(_work.Root.Tree().Where(other => other != _work)))
+            foreach (var member in _work.Root.Tree())
             {
                 if (DataValue.Parse(member.Case.StepActors).Find(key)?.AsList() is { Count: > 0 } people
                     && people[^1] is DataText text
@@ -1750,6 +1839,11 @@ public static class CaseEngine
         private void CreateJob(Step step, JobBlock block)
         {
             var scope = Scope();
+            if (block.Input.OrEmpty().Any(entry => entry.Value is ReferenceValue reference && IsSensitive(reference.Path)))
+            {
+                throw new EngineDataException("A job input references a sensitive variable.", "ValueInvalid");
+            }
+
             var input = block.Input.OrEmpty()
                 .Select(entry => KeyValuePair.Create(entry.Key, RuleEvaluator.Resolve(entry.Value, scope)))
                 .ToOrderedMap();
@@ -1805,6 +1899,9 @@ public static class CaseEngine
             }
         }
 
+        private bool IsSensitive(FieldPath path) =>
+            path is { Root: FieldRoot.Vars, First: { } key } && _definition.Document.Variables?.Find(key) is { EffectiveSensitive: true };
+
         private string Render(string text)
         {
             if (!TitleTemplate.TryParse(text, out var template))
@@ -1816,6 +1913,7 @@ public static class CaseEngine
             return string.Concat(template.Parts.Select(part => part switch
             {
                 TitleText plain => plain.Text,
+                TitlePlaceholder placeholder when IsSensitive(placeholder.Path) => string.Empty,
                 TitlePlaceholder placeholder => RuleEvaluator.Read(placeholder.Path, scope) switch
                 {
                     DataText value => value.Value,
@@ -1853,11 +1951,11 @@ public static class CaseEngine
                 .Select(entry => KeyValuePair.Create(entry.Key, _definition.FindVariable(entry.Key) is { EffectiveSensitive: true } ? DataValue.Of("***") : entry.Value))
                 .ToOrderedMap()).ToJson();
 
-        private void Apply(ValueList<Effect>? effects)
+        private void Apply(ValueList<Effect>? effects, DataValue? jobContext = null)
         {
             foreach (var effect in effects.OrEmpty())
             {
-                var scope = Scope();
+                var scope = Scope(jobContext);
                 switch (effect)
                 {
                     case SetVariablesEffect set:
@@ -1948,6 +2046,11 @@ public static class CaseEngine
             var step = _definition.StepOf(Case.Step);
             var block = step.Task ?? throw new EngineDataException($"Step '{step.Code}' has no task.");
             var (people, issued, votes) = Ballot();
+            if (_work.Tasks.Any(other => other.StepVisit == task.StepVisit && other.CompletedBy == actor.Id))
+            {
+                return Result.Failure(WorkflowErrors.Action.NotPermitted);
+            }
+
             task.Status = WorkTaskStatus.Completed;
             task.Outcome = transition.Code;
             task.CompletedBy = actor.Id;
@@ -2141,10 +2244,9 @@ public static class CaseEngine
 
             var actions = _definition.ExitsOf(Case.Step).Where(exit => exit.IsTaskAction).ToList();
             var id = DataValue.Of(person.ToString("D"));
-            var ledger = DataValue.Parse(Case.StepActors);
             return actions.Count > 0 && actions.All(exit => exit.Rights is { } rights
                 && ((rights.EffectiveNotStarter && Case.StartedBy == person)
-                    || rights.NotActorOf.OrEmpty().Any(step => ledger.Find(step)?.AsList()?.Contains(id) == true)));
+                    || rights.NotActorOf.OrEmpty().Any(step => ActedOn(step, id))));
         }
 
         /// <summary>Gives the task to a person, who holds it and is one of its candidates from then on.</summary>
@@ -2222,10 +2324,11 @@ public static class CaseEngine
                 Settle(incident, "Repaired");
             }
 
+            var jobContext = DataValue.MapOf(("result", result));
             var transition = _definition.ExitsOf(job.Step)
-                .FirstOrDefault(exit => exit.Trigger == TransitionTrigger.JobCompleted && RuleEvaluator.Holds(exit.Condition, Scope(result)))
+                .FirstOrDefault(exit => exit.Trigger == TransitionTrigger.JobCompleted && RuleEvaluator.Holds(exit.Condition, Scope(jobContext)))
                 ?? throw new EngineDataException($"No 'jobCompleted' transition of step '{job.Step}' holds.", "NoEligibleTransition");
-            Move(transition, null, null);
+            Move(transition, null, null, jobContext);
             Advance();
         }
 
@@ -2241,7 +2344,8 @@ public static class CaseEngine
                 line.RefId = job.Id;
                 line.Details = DataValue.MapOf(("attempt", job.Attempt), ("errorCode", errorCode)).ToJson();
             });
-            var scope = Scope();
+            var jobContext = DataValue.MapOf(("errorCode", errorCode));
+            var scope = Scope(jobContext);
             var exits = _definition.ExitsOf(job.Step).Where(exit => exit.Trigger == TransitionTrigger.JobFailed && RuleEvaluator.Holds(exit.Condition, scope)).ToList();
             var named = exits.FirstOrDefault(exit => exit.ErrorCode == errorCode);
             if (named is null && retry && job.RetriesLeft > 0)
@@ -2264,7 +2368,7 @@ public static class CaseEngine
             {
                 job.Status = WorkJobStatus.Failed;
                 job.CompletedAt = _context.Now;
-                Move(transition, null, null);
+                Move(transition, null, null, jobContext);
                 Advance();
                 return;
             }
@@ -2607,8 +2711,11 @@ public static class CaseEngine
 
         public bool Matches(ActorRule rule, Actor actor) =>
             People(rule).Contains(actor.Id)
-            || rule.Groups.OrEmpty().Any(group => actor.Groups.Contains(group.Qualified(_definition.Owner)))
+            || rule.GroupKeys(_definition.Owner, Case.Scope).Any(actor.Groups.Contains)
             || (rule.Permission is { } permission && actor.Permissions.Contains(permission));
+
+        private bool ActedOn(string step, DataValue subject) =>
+            _work.Root.Tree().Any(member => DataValue.Parse(member.Case.StepActors).Find(step)?.AsList()?.Contains(subject) == true);
 
         public bool Permitted(Transition transition, Actor actor)
         {
@@ -2628,8 +2735,7 @@ public static class CaseEngine
             }
 
             var id = DataValue.Of(actor.Id.ToString("D"));
-            var ledger = DataValue.Parse(Case.StepActors);
-            return !rights.NotActorOf.OrEmpty().Any(step => ledger.Find(step)?.AsList()?.Contains(id) == true);
+            return !rights.NotActorOf.OrEmpty().Any(step => ActedOn(step, id));
         }
 
         /// <summary>Why the action is refused, or null when it may be taken.</summary>
@@ -2646,6 +2752,16 @@ public static class CaseEngine
             }
 
             var invalid = new List<string>();
+            if (action.Comment?.Length > 2000)
+            {
+                invalid.Add("comment");
+            }
+
+            if (action.Reason?.Length > 100)
+            {
+                invalid.Add("reason");
+            }
+
             if (transition.EffectiveRequiresComment && string.IsNullOrWhiteSpace(action.Comment))
             {
                 invalid.Add("comment");
@@ -2681,10 +2797,11 @@ public static class CaseEngine
         /// <summary>Writes the person into the ledger of the current step, which `notActorOf` reads.</summary>
         public void Remember(Actor actor)
         {
-            var ledger = DataValue.Parse(Case.StepActors).AsMap() ?? OrderedMap<DataValue>.Empty;
+            var root = _work.Root.Case;
+            var ledger = DataValue.Parse(root.StepActors).AsMap() ?? OrderedMap<DataValue>.Empty;
             var id = DataValue.Of(actor.Id.ToString("D"));
-            var people = (ledger.Find(Case.Step)?.AsList()).OrEmpty().Where(known => known != id).Append(id).TakeLast(50);
-            Case.StepActors = new DataMap(ledger.Set(Case.Step, DataValue.ListOf(people)).Set(LastActor, DataValue.ListOf([id]))).ToJson();
+            var people = (ledger.Find(Case.Step)?.AsList()).OrEmpty().Where(known => known != id).Append(id);
+            root.StepActors = new DataMap(ledger.Set(Case.Step, DataValue.ListOf(people)).Set(LastActor, DataValue.ListOf([id]))).ToJson();
         }
 
         private static bool Fits(FormField field, DataValue value) => value switch
@@ -2706,7 +2823,7 @@ public static class CaseEngine
             }
 
             candidates.AddRange(People(rule, task).Select(person => (CandidateKind.User, person.ToString("D"))));
-            candidates.AddRange(rule.Groups.OrEmpty().Select(group => (CandidateKind.Group, group.Qualified(_definition.Owner))));
+            candidates.AddRange(rule.GroupKeys(_definition.Owner, Case.Scope).Select(group => (CandidateKind.Group, group)));
             if (rule.Permission is { } permission)
             {
                 candidates.Add((CandidateKind.Permission, permission));
@@ -2773,8 +2890,9 @@ public static class CaseEngine
             // A list of candidates keeps a group as a group; a list of recipients names its people.
             if (members)
             {
-                foreach (var member in rule.Groups.OrEmpty()
-                    .SelectMany(group => _context.Members.GetValueOrDefault(group.Qualified(_definition.Owner)) ?? [])
+                foreach (var member in rule.GroupKeys(_definition.Owner, Case.Scope)
+                    .SelectMany(group => _context.Members.GetValueOrDefault(group) ?? [])
+                    .Distinct()
                     .Where(member => !people.Contains(member))
                     .ToList())
                 {
@@ -2814,7 +2932,16 @@ public static class CaseEngine
             _work.Add(line);
         }
 
-        public void Tell(FactKind kind, Func<EngineFact, EngineFact> fill) =>
-            _work.Add(fill(new EngineFact(kind, ++Case.EventSeq, _context.Now)));
+        public void Tell(FactKind kind, Func<EngineFact, EngineFact> fill)
+        {
+            var sequence = kind switch
+            {
+                FactKind.TaskCreated or FactKind.TaskAssigned or FactKind.TaskReleased or FactKind.TaskCompleted
+                    or FactKind.TaskCancelled or FactKind.TaskOverdue or FactKind.TaskEscalated or FactKind.NotificationRequested => ++Case.TaskEventSeq,
+                FactKind.JobCreated or FactKind.JobCancelled => ++Case.JobEventSeq,
+                _ => ++Case.EventSeq,
+            };
+            _work.Add(fill(new EngineFact(kind, sequence, _context.Now)));
+        }
     }
 }

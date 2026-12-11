@@ -20,4 +20,4 @@ public sealed record SetAvailability(
     bool? Active,
     DateTimeOffset? AwayFrom,
     DateTimeOffset? AwayUntil,
-    Guid? Deputy);
+    Guid? Deputy) : IWorkflowCommand;

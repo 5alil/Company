@@ -63,6 +63,7 @@ EOF
 send() {
   local type=$1 key=$2 bk=$3
   "$K" -n "$NS" exec "$POD" -- sh -c '
+    set -eu
     type=$1; key=$2; bk=$3; cluster=$4; user=$5; topic=$6
     id() { cat /proc/sys/kernel/random/uuid; }
     umask 077
@@ -80,8 +81,7 @@ P
     esac
     printf "message-id:%s,event-type:%s\t%s\t%s\n" "$(id)" "$type" "$key|$bk" "$body" \
       | /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server "$cluster-kafka-bootstrap:9093" --topic "$topic" \
-          --producer.config /tmp/client.properties --property parse.headers=true --property parse.key=true 2>&1 \
-      | grep -v -i -E "deprecated|^$" || true
+          --producer.config /tmp/client.properties --sync --producer-property acks=all --property parse.headers=true --property parse.key=true
     echo "sent $type $key|$bk"
   ' sh "$type" "$key" "$bk" "$CLUSTER" "$USER_NAME" "$TOPIC"
 }

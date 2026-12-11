@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using Platform.Authorization.Client.Enforcement;
 using Workflow.Api.Permissions;
+using Workflow.Application.Cases;
 using Workflow.Application.Features;
 using Workflow.Application.Models;
 using Workflow.Application.Ports;
@@ -19,25 +20,29 @@ public sealed record ImportDefinitionRequest(JsonElement Document, string? Scope
 
 public sealed record StartCaseRequest(string DefinitionKey, string? BusinessKey, string? Scope, int? Version, JsonElement? Variables);
 
-public sealed record ActionRequest(string? Transition, JsonElement? Inputs, string? Comment, string? Reason);
+public sealed record ActionRequest(string? Transition, JsonElement? Inputs, string? Comment, string? Reason, long? Version = null, int? StepVisit = null);
 
 /// <summary>The person a held task is handed to.</summary>
-public sealed record DelegateRequest(Guid To, string? Comment);
+public sealed record AvailabilityRequest(bool? Active, DateTimeOffset? AwayFrom, DateTimeOffset? AwayUntil, Guid? Deputy);
+
+public sealed record DelegateRequest(Guid To, string? Comment, long? Version = null);
 
 /// <summary>The person a task is given to, or none to give it back to its candidates, and the reason.</summary>
-public sealed record ReassignRequest(Guid? To, string? Reason);
+public sealed record ReassignRequest(Guid? To, string? Reason, long? Version = null);
 
-public sealed record CancelCaseRequest(string? Reason);
+public sealed record VersionRequest(long? Version);
 
-public sealed record VariablesRequest(JsonElement? Variables);
+public sealed record CancelCaseRequest(string? Reason, long? Version = null);
+
+public sealed record VariablesRequest(JsonElement? Variables, long? Version = null);
 
 public sealed record CompleteJobRequest(JsonElement? Result, Guid? LeaseToken = null);
 
 /// <summary>Why a case is suspended or resumed.</summary>
-public sealed record ReasonRequest(string? Reason);
+public sealed record ReasonRequest(string? Reason, long? Version = null);
 
 /// <summary>Where an operator puts a case, and why.</summary>
-public sealed record MoveCaseRequest(string? To, string? Reason);
+public sealed record MoveCaseRequest(string? To, string? Reason, long? Version = null);
 
 /// <summary>The job types a worker serves, how many jobs it takes and for how long.</summary>
 public sealed record ActivateJobsRequest(IReadOnlyList<string>? Types, int? Max, int? LeaseSeconds, string? Worker);
@@ -112,33 +117,33 @@ public static class WorkflowEndpoints
             .WithName("GetCaseHistory").WithSummary("The record of a case, in order")
             .RequirePermission(WorkflowPermissions.CasesRead);
         cases.MapPost("/{id:guid}/actions/{code}", async (Guid id, string code, ActionRequest? request, CaseService service, ICurrentUser user, CancellationToken ct) =>
-                Ok(await service.ActAsync(id, user.RequiredUserId, Action(code, request), ct)))
+                Ok(await service.ActAsync(id, user.RequiredUserId, Action(code, request), ct, new ExpectedWorkflowVersion(request?.Version, request?.StepVisit, RequireVisit: true))))
             .WithIdempotency()
             .WithName("ActOnCase").WithSummary("Take an action the current step offers on the case itself")
             .RequirePermission(WorkflowPermissions.CasesAct);
         cases.MapPost("/{id:guid}/cancel", async (Guid id, CancelCaseRequest? request, CaseService service, ICurrentUser user, CancellationToken ct) =>
-                Ok(await service.CancelAsync(id, request?.Reason ?? string.Empty, user.UserId, null, ct)))
+                Ok(await service.CancelAsync(id, request?.Reason ?? string.Empty, user.UserId, null, ct, new ExpectedWorkflowVersion(request?.Version))))
             .WithIdempotency()
             .WithName("CancelCase").WithSummary("Stop a case; its open tasks and jobs are cancelled")
             .RequirePermission(WorkflowPermissions.CasesOperate);
         cases.MapPost("/{id:guid}/suspend", async (Guid id, ReasonRequest? request, CaseService service, ICurrentUser user, CancellationToken ct) =>
-                Ok(await service.SuspendAsync(id, request?.Reason, user.UserId, null, ct)))
+                Ok(await service.SuspendAsync(id, request?.Reason, user.UserId, null, ct, new ExpectedWorkflowVersion(request?.Version))))
             .WithIdempotency()
             .WithName("SuspendCase").WithSummary("Stop a case and its whole tree for a while; nothing is lost")
             .WithDescription("Tasks cannot be worked, timers stop counting, and what client systems report meanwhile waits until the case is resumed.")
             .RequirePermission(WorkflowPermissions.CasesOperate);
         cases.MapPost("/{id:guid}/resume", async (Guid id, ReasonRequest? request, CaseService service, ICurrentUser user, CancellationToken ct) =>
-                Ok(await service.ResumeAsync(id, request?.Reason, user.UserId, null, ct)))
+                Ok(await service.ResumeAsync(id, request?.Reason, user.UserId, null, ct, new ExpectedWorkflowVersion(request?.Version))))
             .WithIdempotency()
             .WithName("ResumeCase").WithSummary("Let a suspended case run again; what waited meanwhile is applied")
             .RequirePermission(WorkflowPermissions.CasesOperate);
         cases.MapPost("/{id:guid}/move", async (Guid id, MoveCaseRequest request, CaseService service, ICurrentUser user, CancellationToken ct) =>
-                Ok(await service.MoveAsync(id, request.To, request.Reason, user.UserId, null, ct)))
+                Ok(await service.MoveAsync(id, request.To, request.Reason, user.UserId, null, ct, new ExpectedWorkflowVersion(request?.Version))))
             .WithIdempotency()
             .WithName("MoveCase").WithSummary("An operator's repair: put the case at another step of its own flow")
             .RequirePermission(WorkflowPermissions.CasesOperate);
         cases.MapPost("/{id:guid}/variables", async (Guid id, VariablesRequest request, CaseService service, ICurrentUser user, CancellationToken ct) =>
-                Ok(await service.SetVariablesAsync(id, Raw(request.Variables), user.UserId, null, ct)))
+                Ok(await service.SetVariablesAsync(id, Raw(request.Variables), user.UserId, null, ct, new ExpectedWorkflowVersion(request?.Version))))
             .WithIdempotency()
             .WithName("SetCaseVariables").WithSummary("Change variables of a case; the conditions of its step are evaluated again")
             .RequirePermission(WorkflowPermissions.CasesOperate);
@@ -156,28 +161,28 @@ public static class WorkflowEndpoints
                 Ok(await service.GetAsync(id, user.RequiredUserId, ct)))
             .WithName("GetTask").WithSummary("A task with the actions the caller may take on it")
             .RequirePermission(WorkflowPermissions.TasksWork);
-        tasks.MapPost("/{id:guid}/claim", async (Guid id, TaskService service, ICurrentUser user, CancellationToken ct) =>
-                Ok(await service.ClaimAsync(id, user.RequiredUserId, ct)))
+        tasks.MapPost("/{id:guid}/claim", async (Guid id, VersionRequest? request, TaskService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.ClaimAsync(id, user.RequiredUserId, ct, new ExpectedWorkflowVersion(request?.Version))))
             .WithIdempotency()
             .WithName("ClaimTask").WithSummary("Take a Ready task the caller is a candidate of")
             .RequirePermission(WorkflowPermissions.TasksWork);
-        tasks.MapPost("/{id:guid}/release", async (Guid id, TaskService service, ICurrentUser user, CancellationToken ct) =>
-                Ok(await service.ReleaseAsync(id, user.RequiredUserId, ct)))
+        tasks.MapPost("/{id:guid}/release", async (Guid id, VersionRequest? request, TaskService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.ReleaseAsync(id, user.RequiredUserId, ct, new ExpectedWorkflowVersion(request?.Version))))
             .WithIdempotency()
             .WithName("ReleaseTask").WithSummary("Give a held task back to its candidates")
             .RequirePermission(WorkflowPermissions.TasksWork);
         tasks.MapPost("/{id:guid}/complete", async (Guid id, ActionRequest request, TaskService service, ICurrentUser user, CancellationToken ct) =>
-                Ok(await service.CompleteAsync(id, user.RequiredUserId, Action(request.Transition ?? string.Empty, request), ct)))
+                Ok(await service.CompleteAsync(id, user.RequiredUserId, Action(request.Transition ?? string.Empty, request), ct, new ExpectedWorkflowVersion(request.Version))))
             .WithIdempotency()
             .WithName("CompleteTask").WithSummary("Complete a task with one of its actions; the case moves on")
             .RequirePermission(WorkflowPermissions.TasksWork);
         tasks.MapPost("/{id:guid}/delegate", async (Guid id, DelegateRequest request, TaskService service, ICurrentUser user, CancellationToken ct) =>
-                Ok(await service.DelegateAsync(id, user.RequiredUserId, request.To, request.Comment, ct)))
+                Ok(await service.DelegateAsync(id, user.RequiredUserId, request.To, request.Comment, ct, new ExpectedWorkflowVersion(request.Version))))
             .WithIdempotency()
             .WithName("DelegateTask").WithSummary("Hand a held task to another person")
             .RequirePermission(WorkflowPermissions.TasksWork);
         tasks.MapPost("/{id:guid}/reassign", async (Guid id, ReassignRequest request, TaskService service, ICurrentUser user, CancellationToken ct) =>
-                Ok(await service.ReassignAsync(id, user.RequiredUserId, request.To, request.Reason, ct)))
+                Ok(await service.ReassignAsync(id, user.RequiredUserId, request.To, request.Reason, ct, new ExpectedWorkflowVersion(request.Version))))
             .WithIdempotency()
             .WithName("ReassignTask").WithSummary("Give a task to a person, or back to its candidates; a reason is required")
             .RequirePermission(WorkflowPermissions.TasksAdminister);
@@ -277,6 +282,21 @@ public static class WorkflowEndpoints
             .WithDescription("Addressed by caseId, or by definitionKey with businessKey. The message id makes a repeat harmless: it answers Duplicate.")
             .RequirePermission(WorkflowPermissions.MessagesSend);
 
+        v1.MapGet("/directory/people/{subject:guid}", async (Guid subject, DirectoryService service, CancellationToken ct) =>
+                Ok(await service.GetPersonAsync(subject, ct)))
+            .WithTags("Directory").WithName("GetWorkflowPerson")
+            .RequirePermission(WorkflowPermissions.DirectoryManage);
+        v1.MapPut("/directory/people/{subject:guid}/availability", async (Guid subject, AvailabilityRequest request, DirectoryService service, CancellationToken ct) =>
+                Done(await service.SetAvailabilityAsync(subject, request.Active, request.AwayFrom, request.AwayUntil, request.Deputy, ct)))
+            .WithTags("Directory").WithName("SetPersonAvailability")
+            .RequirePermission(WorkflowPermissions.DirectoryManage);
+        v1.MapPut("/directory/me/availability", async (AvailabilityRequest request, DirectoryService service, ICurrentUser user, CancellationToken ct) =>
+                Done(user.UserId is { } subject
+                    ? await service.SetAvailabilityAsync(subject, request.Active, request.AwayFrom, request.AwayUntil, request.Deputy, ct)
+                    : Result.Failure(WorkflowErrors.Person.NotFound)))
+            .WithTags("Directory").WithName("SetMyAvailability")
+            .RequirePermission(WorkflowPermissions.TasksWork);
+
         v1.MapPut("/directory/{source}/people/{subject:guid}", async (string source, Guid subject, PersonRequest request, DirectoryService service, CancellationToken ct) =>
                 Done(await service.UpsertAsync(
                     new PersonRecord(
@@ -294,7 +314,7 @@ public static class WorkflowEndpoints
         settings.MapGet("/", async (string? owner, AdministrationService service, CancellationToken ct) =>
                 TypedResults.Ok(await service.SettingsAsync(owner, ct)))
             .WithName("ListSettings").WithSummary("The settings the definitions read by key")
-            .RequirePermission(WorkflowPermissions.DefinitionsRead);
+            .RequirePermission(WorkflowPermissions.SettingsManage);
         settings.MapPut("/{owner}/{key}", async (string owner, string key, string? scope, SettingRequest request, AdministrationService service, ICurrentUser user, CancellationToken ct) =>
                 Ok(await service.PutSettingAsync(owner, key, scope, Raw(request.Value), user.UserId, ct)))
             .WithName("PutSetting").WithSummary("Write the value of a setting for one client system, or * for every one")
@@ -308,11 +328,11 @@ public static class WorkflowEndpoints
         var calendars = v1.MapGroup("/calendars").WithTags("Administration");
         calendars.MapGet("/", async (AdministrationService service, CancellationToken ct) => TypedResults.Ok(await service.CalendarsAsync(ct)))
             .WithName("ListCalendars").WithSummary("The calendars deadlines in business time are counted on")
-            .RequirePermission(WorkflowPermissions.DefinitionsRead);
+            .RequirePermission(WorkflowPermissions.SettingsManage);
         calendars.MapGet("/{owner}/{code}", async (string owner, string code, AdministrationService service, CancellationToken ct) =>
                 Ok(await service.GetCalendarAsync(owner, code, ct)))
             .WithName("GetCalendar").WithSummary("One calendar")
-            .RequirePermission(WorkflowPermissions.DefinitionsRead);
+            .RequirePermission(WorkflowPermissions.SettingsManage);
         calendars.MapPut("/{owner}/{code}", async (string owner, string code, CalendarRequest request, AdministrationService service, ICurrentUser user, CancellationToken ct) =>
                 Ok(await service.PutCalendarAsync(owner, code, new CalendarInput(request.TimeZone, request.Week, request.Days), user.UserId, ct)))
             .WithName("PutCalendar").WithSummary("Write a calendar whole: its time zone, its week and the days that differ")

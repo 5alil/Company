@@ -1,6 +1,5 @@
 using System.Collections.Frozen;
-using BB.Messaging.Inbox;
-using BB.Messaging.Outbox;
+using BB.Application.Messaging;
 using Microsoft.EntityFrameworkCore;
 using Workflow.Application.Ports;
 using Workflow.Domain.Administration;
@@ -13,7 +12,7 @@ using Workflow.Domain.Engine;
 namespace Workflow.Infrastructure.Persistence;
 
 /// <summary>The store over the service's own schema. The scoped context is the unit of work.</summary>
-internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
+internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messagePurge) : IWorkflowStore
 {
     public void Add(Definition definition) => db.Definitions.Add(definition);
 
@@ -123,7 +122,7 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
     {
         var open = await db.Jobs.AsNoTracking()
             .Where(job => job.JobType == jobType && job.Parked == null
-                && (job.Status == WorkJobStatus.Ready || (job.Status == WorkJobStatus.Leased && job.LeaseUntil < now)))
+                && (job.Status == WorkJobStatus.Ready || (job.Status == WorkJobStatus.Leased && job.LeaseUntil <= now)))
             .OrderBy(job => job.CreatedAt)
             .Take(max)
             .Select(job => job.Id)
@@ -135,7 +134,7 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
             var token = Guid.NewGuid();
             var rows = await db.Jobs
                 .Where(row => row.Id == id && row.Parked == null
-                    && (row.Status == WorkJobStatus.Ready || (row.Status == WorkJobStatus.Leased && row.LeaseUntil < now)))
+                    && (row.Status == WorkJobStatus.Ready || (row.Status == WorkJobStatus.Leased && row.LeaseUntil <= now)))
                 .ExecuteUpdateAsync(
                     set => set
                         .SetProperty(row => row.Status, WorkJobStatus.Leased)
@@ -144,7 +143,7 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
                         .SetProperty(row => row.LeaseUntil, (DateTime?)until)
                         .SetProperty(row => row.Version, row => row.Version + 1),
                     cancellationToken);
-            if (rows == 1 && await db.Jobs.AsNoTracking().FirstOrDefaultAsync(row => row.Id == id, cancellationToken) is { } job)
+            if (rows == 1 && await db.Jobs.AsNoTracking().FirstOrDefaultAsync(row => row.Id == id && row.LeaseToken == token, cancellationToken) is { } job)
             {
                 taken.Add(job);
             }
@@ -153,9 +152,9 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
         return taken;
     }
 
-    public async Task<bool> ExtendJobAsync(Guid jobId, Guid leaseToken, DateTime until, CancellationToken cancellationToken) =>
+    public async Task<bool> ExtendJobAsync(Guid jobId, Guid leaseToken, DateTime now, DateTime until, CancellationToken cancellationToken) =>
         await db.Jobs
-            .Where(row => row.Id == jobId && row.Status == WorkJobStatus.Leased && row.LeaseToken == leaseToken)
+            .Where(row => row.Id == jobId && row.Status == WorkJobStatus.Leased && row.LeaseToken == leaseToken && row.LeaseUntil > now)
             .ExecuteUpdateAsync(
                 set => set.SetProperty(row => row.LeaseUntil, (DateTime?)until).SetProperty(row => row.Version, row => row.Version + 1),
                 cancellationToken) == 1;
@@ -198,7 +197,7 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
     public async Task<IReadOnlyList<(Guid TimerId, Guid CaseId)>> ClaimDueTimersAsync(string owner, DateTime now, DateTime until, int batch, CancellationToken cancellationToken)
     {
         var due = await db.Timers.AsNoTracking()
-            .Where(timer => timer.Status == TimerStatus.Pending && timer.DueAt <= now && (timer.LeaseUntil == null || timer.LeaseUntil < now))
+            .Where(timer => timer.Status == TimerStatus.Pending && timer.DueAt <= now && (timer.LeaseUntil == null || timer.LeaseUntil <= now))
             .OrderBy(timer => timer.DueAt)
             .Take(batch)
             .Select(timer => new { timer.Id, timer.CaseId })
@@ -208,7 +207,7 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
         {
             // The eligibility is repeated on the row itself: a pod that read the same row a moment later takes none.
             var rows = await db.Timers
-                .Where(row => row.Id == timer.Id && row.Status == TimerStatus.Pending && (row.LeaseUntil == null || row.LeaseUntil < now))
+                .Where(row => row.Id == timer.Id && row.Status == TimerStatus.Pending && (row.LeaseUntil == null || row.LeaseUntil <= now))
                 .ExecuteUpdateAsync(
                     set => set
                         .SetProperty(row => row.LeaseOwner, owner)
@@ -224,28 +223,15 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
         return claimed;
     }
 
-    public Task ReleaseTimerAsync(Guid timerId, string owner, CancellationToken cancellationToken) =>
+    public Task ReleaseTimerAsync(Guid timerId, string owner, DateTime now, CancellationToken cancellationToken) =>
         db.Timers
-            .Where(row => row.Id == timerId && row.LeaseOwner == owner && row.Status == TimerStatus.Pending)
+            .Where(row => row.Id == timerId && row.LeaseOwner == owner && row.LeaseUntil > now && row.Status == TimerStatus.Pending)
             .ExecuteUpdateAsync(
                 set => set
                     .SetProperty(row => row.LeaseOwner, (string?)null)
                     .SetProperty(row => row.LeaseUntil, (DateTime?)null)
                     .SetProperty(row => row.Version, row => row.Version + 1),
                 cancellationToken);
-
-    public async Task<bool> PostponeTimerAsync(Guid timerId, DateTime now, TimeSpan backoff, TimeSpan maxBackoff, int maxAttempts, string error, CancellationToken cancellationToken)
-    {
-        var timer = await db.Timers.FirstOrDefaultAsync(row => row.Id == timerId && row.Status == TimerStatus.Pending, cancellationToken);
-        if (timer is null)
-        {
-            return false;
-        }
-
-        timer.Postpone(now, backoff, maxBackoff, maxAttempts, error);
-        await db.SaveChangesAsync(cancellationToken);
-        return timer.Status == TimerStatus.Failed;
-    }
 
     public async Task<IReadOnlyList<(string DefinitionKey, string Scope, string BusinessKey)>> KeysWithKeptMessagesAsync(int take, CancellationToken cancellationToken)
     {
@@ -261,36 +247,15 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
     public Task<int> DeleteExpiredMessagesAsync(DateTime now, CancellationToken cancellationToken) =>
         db.KeptMessages.Where(message => message.ExpiresAt <= now).ExecuteDeleteAsync(cancellationToken);
 
-    public async Task<IReadOnlyList<WorkflowCase>> ListCasesAsync(Guid? startedBy, int take, CancellationToken cancellationToken) =>
+    public async Task<IReadOnlyList<WorkflowCase>> ListCasesAsync(Guid? startedBy, int take, CancellationToken cancellationToken, int offset = 0) =>
         await db.Cases.AsNoTracking()
             .Where(@case => @case.ParentCaseId == null && (startedBy == null || @case.StartedBy == startedBy))
-            .OrderByDescending(@case => @case.StartedAt)
-            .Take(take)
+            .OrderByDescending(@case => @case.StartedAt).ThenBy(@case => @case.Id)
+            .Skip(offset).Take(take)
             .ToListAsync(cancellationToken);
 
-    public async Task<IReadOnlyList<WorkflowCase>> ListReadableCasesAsync(Actor actor, IReadOnlyCollection<Guid> definitions, int take, CancellationToken cancellationToken)
-    {
-        var id = actor.Id.ToString("D");
-        var groups = actor.Groups.ToList();
-        var permissions = actor.Permissions.ToList();
-        var open = definitions.ToList();
-        var person = actor.Id;
-        return await db.Cases.AsNoTracking()
-            .Where(root => root.ParentCaseId == null
-                && (root.StartedBy == person
-                    || open.Contains(root.DefinitionId)
-                    || db.Tasks.Any(task =>
-                        db.Cases.Any(member => member.Id == task.CaseId && member.RootCaseId == root.Id)
-                        && (task.Assignee == person
-                            || task.CompletedBy == person
-                            || task.Candidates.Any(candidate =>
-                                (candidate.Kind == CandidateKind.User && candidate.Value == id)
-                                || (candidate.Kind == CandidateKind.Group && groups.Contains(candidate.Value))
-                                || (candidate.Kind == CandidateKind.Permission && permissions.Contains(candidate.Value)))))))
-            .OrderByDescending(root => root.StartedAt)
-            .Take(take)
-            .ToListAsync(cancellationToken);
-    }
+    public Task<bool> CompletedWorkInTreeAsync(Guid root, Guid subject, CancellationToken cancellationToken) =>
+        db.Tasks.AnyAsync(task => task.CompletedBy == subject && db.Cases.Any(member => member.Id == task.CaseId && member.RootCaseId == root), cancellationToken);
 
     public async Task<IReadOnlyList<HistoryEntry>> HistoryAsync(Guid caseId, CancellationToken cancellationToken) =>
         await db.History.AsNoTracking().Where(line => line.CaseId == caseId).OrderBy(line => line.Seq).ToListAsync(cancellationToken);
@@ -394,7 +359,7 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
 
     public async Task<IReadOnlySet<string>> GroupsOfAsync(Guid subject, CancellationToken cancellationToken) =>
         (await db.Memberships.AsNoTracking().Where(membership => membership.Subject == subject).ToListAsync(cancellationToken))
-            .Select(membership => membership.Qualified)
+            .SelectMany(membership => new[] { membership.Qualified, membership.Qualified + "@" + membership.Scope })
             .ToFrozenSet(StringComparer.Ordinal);
 
     public async Task<IReadOnlyList<ManagerLink>> ManagersOfAsync(IReadOnlyCollection<Guid> subjects, CancellationToken cancellationToken)
@@ -410,6 +375,9 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
             .Select(relation => new ManagerLink(relation.Subject, relation.Source, relation.Relation, relation.Manager))
             .ToListAsync(cancellationToken);
     }
+
+    public Task<Person?> FindPersonAsync(Guid subject, CancellationToken cancellationToken) =>
+        db.People.FirstOrDefaultAsync(candidate => candidate.Subject == subject, cancellationToken);
 
     public async Task ReplacePersonAsync(PersonRecord person, DateTime now, CancellationToken cancellationToken)
     {
@@ -482,7 +450,12 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
             .ToListAsync(cancellationToken);
         return rows
             .Where(membership => groups.Contains(membership.Qualified))
-            .GroupBy(membership => membership.Qualified, StringComparer.Ordinal)
+            .SelectMany(membership => new[]
+            {
+                (Key: membership.Qualified, membership.Subject),
+                (Key: membership.Qualified + "@" + membership.Scope, membership.Subject),
+            })
+            .GroupBy(membership => membership.Key, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, IReadOnlyList<Guid> (group) => [.. group.Select(membership => membership.Subject).Distinct().Order()], StringComparer.Ordinal);
     }
 
@@ -515,11 +488,14 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
             }
         }
 
-        var technical = await db.AppliedRequests.Where(request => request.AppliedAt <= technicalBefore).ExecuteDeleteAsync(cancellationToken)
-            + await db.Set<InboxMessage>().Where(message => message.HandledAtUtc <= technicalBefore).ExecuteDeleteAsync(cancellationToken)
-            + await db.Set<OutboxMessage>().Where(message => message.ProcessedAtUtc != null && message.ProcessedAtUtc <= technicalBefore).ExecuteDeleteAsync(cancellationToken);
+        var technical = await db.AppliedRequests.Where(request => request.AppliedAt < technicalBefore)
+            .OrderBy(request => request.AppliedAt).ThenBy(request => request.RequestKey)
+            .Take(trees).ExecuteDeleteAsync(cancellationToken);
+        technical += await messagePurge.DeleteHandledInboxAsync(technicalBefore, trees, cancellationToken);
+        technical += await messagePurge.DeleteProcessedOutboxAsync(technicalBefore, trees, cancellationToken);
         var incidents = await db.Incidents
-            .Where(incident => incident.Status != IncidentStatus.Open && incident.ResolvedAt != null && incident.ResolvedAt <= incidentsBefore)
+            .Where(incident => incident.Status != IncidentStatus.Open && incident.ResolvedAt != null && incident.ResolvedAt < incidentsBefore)
+            .OrderBy(incident => incident.ResolvedAt).ThenBy(incident => incident.Id).Take(trees)
             .ExecuteDeleteAsync(cancellationToken);
         return new RetentionSwept(cases, technical, incidents);
     }

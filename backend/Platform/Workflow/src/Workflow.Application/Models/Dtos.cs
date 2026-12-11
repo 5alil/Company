@@ -74,11 +74,13 @@ public sealed record TaskDto(
     Guid? DelegatedBy,
     IReadOnlyList<ActionDto> Actions)
 {
+    public long Version { get; init; }
+
     public static TaskDto Of(WorkTask task, IReadOnlyList<ActionDto>? actions = null)
     {
         ArgumentNullException.ThrowIfNull(task);
         return new(task.Id, task.CaseId, task.DefinitionKey, task.Step, task.TitleEn, task.TitleAr, task.Status.ToString(), task.Assignee,
-            task.QueueCode, task.DueAt, task.Priority, task.CreatedAt, task.Outcome, task.DelegatedBy, actions ?? []);
+            task.QueueCode, task.DueAt, task.Priority, task.CreatedAt, task.Outcome, task.DelegatedBy, actions ?? []) { Version = task.Version };
     }
 }
 
@@ -103,7 +105,12 @@ public sealed record CaseDto(
     Guid? ParentCaseId,
     string? BranchCode,
     IReadOnlyList<ChildCaseDto> Children,
-    IReadOnlyList<IncidentDto> Incidents);
+    IReadOnlyList<IncidentDto> Incidents)
+{
+    public long Version { get; init; }
+
+    public int StepVisit { get; init; }
+}
 
 /// <summary>A case opened by a fork or a call step of this case, as far as this unit of work knows it.</summary>
 public sealed record ChildCaseDto(Guid Id, string DefinitionKey, string? BranchCode, string Step, string Status);
@@ -137,6 +144,8 @@ public sealed record CaseSummaryDto(
 }
 
 /// <summary>The answer to a start: the case, and whether this call made it or found it already open.</summary>
+public sealed record PersonAvailabilityDto(Guid Subject, string? DisplayName, bool Active, DateTime? AwayFrom, DateTime? AwayUntil, Guid? Deputy);
+
 public sealed record StartedCaseDto(CaseDto Case, bool Created);
 
 public sealed record HistoryDto(

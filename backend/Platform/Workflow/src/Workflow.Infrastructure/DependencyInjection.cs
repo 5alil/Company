@@ -70,6 +70,7 @@ public static class DependencyInjection
         // Events: written to OUTBOX_MESSAGES by the use cases, sent to the workflow.*.v1 topics in the background.
         services.AddKafkaMessaging(configuration);
         services.AddKafkaOutbox<WorkflowDbContext>();
+        services.AddMessagePurge<WorkflowDbContext>();
 
         // Who changed an audited entity and when goes to audit.entries.v1, through the same outbox.
         services.AddPlatformAudit(configuration, serviceName: "Workflow");

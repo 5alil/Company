@@ -189,6 +189,9 @@ public sealed class PeopleWorkFlowTests : IAsyncLifetime
         var tasks = new Func<IServiceProvider, TaskService>(services => services.GetRequiredService<TaskService>());
         Assert.True((await In(services => tasks(services).ClaimAsync(task.Id, Clerk, default))).IsSuccess);
 
+        var unknown = await In(services => tasks(services).DelegateAsync(task.Id, Clerk, Guid.NewGuid(), null, default));
+        Assert.Equal(WorkflowErrors.Task.NotCandidate, Assert.Single(unknown.Errors));
+        await In(services => services.GetRequiredService<DirectoryService>().UpsertAsync(new PersonRecord("buying", Requester, null, [], []), default));
         var delegated = await In(services => tasks(services).DelegateAsync(task.Id, Clerk, Requester, "on leave", default));
         Assert.True(delegated.IsSuccess, string.Join("; ", delegated.Errors));
         Assert.Equal((Requester, Clerk), (delegated.Value.Assignee, delegated.Value.DelegatedBy));

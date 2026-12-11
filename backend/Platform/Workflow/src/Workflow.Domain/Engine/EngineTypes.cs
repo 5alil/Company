@@ -34,6 +34,8 @@ public sealed class EngineContext
 
     public int MaxAutomaticSteps { get; init; } = 64;
 
+    public int MaxDataBytes { get; init; } = 262144;
+
     public TimeSpan JobTimeout { get; init; } = TimeSpan.FromMinutes(15);
 
     /// <summary>How long a kept message waits when its declaration gives no `keepFor`.</summary>

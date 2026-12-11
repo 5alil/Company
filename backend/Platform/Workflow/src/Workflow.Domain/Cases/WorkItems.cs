@@ -19,7 +19,7 @@ public enum CandidateKind
 }
 
 /// <summary>A piece of human work created by a task step.</summary>
-public sealed class WorkTask
+public sealed class WorkTask : BB.Domain.IVersioned
 {
     internal WorkTask()
     {
@@ -377,6 +377,8 @@ public sealed class KeptMessage
     public DateTime ReceivedAt { get; internal set; }
 
     public DateTime ExpiresAt { get; internal set; }
+
+    public Guid? DeferredForCaseId { get; internal set; }
 
     /// <summary>A message kept for a business key that has no open case yet.</summary>
     public static KeptMessage ForKey(Guid messageId, string name, string definitionKey, string scope, string businessKey, string payload, DateTime now, TimeSpan keepFor) => new()

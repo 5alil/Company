@@ -16,6 +16,8 @@ using Workflow.Domain.Engine;
 
 namespace Workflow.Application.Cases;
 
+public sealed record ExpectedWorkflowVersion(long? Version, int? StepVisit = null, bool RequireVisit = false);
+
 /// <summary>Compiled documents by version id. A published version never changes, so an entry is never stale.</summary>
 public sealed class DefinitionCache
 {
@@ -167,6 +169,8 @@ public sealed class CaseRunner(
             DefinitionVersion = definition.Version,
             Now = Now,
             MaxAutomaticSteps = options.Engine.MaxAutomaticSteps,
+            MaxDepth = options.Engine.MaxTreeDepth,
+            MaxDataBytes = options.Engine.MaxDataBytes,
             JobTimeout = options.Jobs.GetDefaultTimeout(),
             JobRetries = options.Jobs.DefaultRetries,
             JobBackoff = options.Jobs.GetDefaultBackoff(),
@@ -237,7 +241,8 @@ public sealed class CaseRunner(
         string? client,
         Actor? actor,
         Func<EngineContext, CaseWork, Result> command,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool useJobDefinition = false, ExpectedWorkflowVersion? expected = null, Guid? taskId = null)
     {
         ArgumentNullException.ThrowIfNull(command);
         var loaded = await LoadAsync(caseId, client, actor, cancellationToken);
@@ -246,12 +251,42 @@ public sealed class CaseRunner(
             return WorkflowErrors.Case.NotFound;
         }
 
+        if (client is not null)
+        {
+            var target = useJobDefinition ? found.Work.Case : found.Work.Root.Case;
+            if (!found.Context.Of(target).Compiled.AllowsClient(client))
+            {
+                return WorkflowErrors.Client.NotOwner;
+            }
+        }
+
+        Result? versionCheck = null;
+        if (expected is not null)
+        {
+            IVersioned? entity = taskId is { } id ? found.Work.Tasks.FirstOrDefault(task => task.Id == id) : found.Work.Case;
+            if (entity is not null)
+            {
+                versionCheck = Concurrency.Check(entity, expected.Version);
+            }
+
+            if (expected.RequireVisit && expected.StepVisit != found.Work.Case.StepVisit)
+            {
+                return WorkflowErrors.Action.StepMoved;
+            }
+        }
+
         var result = command(found.Context, found.Work);
         if (result.IsFailure)
         {
             store.Discard();
             await RecordFaultAsync(caseId, client, result, cancellationToken);
             return Result.Failure<(CaseWork, EngineContext)>([.. result.Errors]);
+        }
+
+        if (versionCheck is { IsFailure: true })
+        {
+            store.Discard();
+            return Result.Failure<(CaseWork, EngineContext)>([.. versionCheck.Errors]);
         }
 
         await CommitAsync(found.Work, isNew: false, cancellationToken);

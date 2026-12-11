@@ -120,19 +120,29 @@ public sealed class TimersAndMessagesFlowTests : IAsyncLifetime
 
         // A pod that died keeps nothing: its lease runs out.
         var later = now.AddSeconds(61);
-        Assert.Single(await In(services => services.GetRequiredService<IWorkflowStore>().ClaimDueTimersAsync("pod-b", later, later.AddSeconds(60), 50, default)));
+        _clock.Advance(later - now);
+        var replacement = Assert.Single(await In(services => services.GetRequiredService<IWorkflowStore>().ClaimDueTimersAsync("pod-b", later, later.AddSeconds(60), 50, default)));
+        var stale = await In(services => services.GetRequiredService<TimerService>().PostponeAsync(replacement.CaseId, timerId,
+            "pod-a", TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(15), 3, "old claim", default));
+        Assert.True(stale.IsFailure);
 
         foreach (var attempt in Enumerable.Range(1, 3))
         {
-            await In(async services =>
+            if (attempt > 1)
             {
-                await services.GetRequiredService<IWorkflowStore>().PostponeTimerAsync(timerId, later, TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(15), 3, "boom", default);
-                return true;
-            });
+                _clock.Advance(TimeSpan.FromMinutes(5));
+                Assert.Single(await In(services => services.GetRequiredService<IWorkflowStore>().ClaimDueTimersAsync("pod-b", Now, Now.AddMinutes(1), 50, default)));
+            }
+
+            var result = await In(services => services.GetRequiredService<TimerService>().PostponeAsync(replacement.CaseId, timerId,
+                "pod-b", TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(15), 3, "boom", default));
+            Assert.True(result.IsSuccess);
             var row = await In(services => services.GetRequiredService<WorkflowDbContext>().Timers.AsNoTracking().SingleAsync(candidate => candidate.Id == timerId));
             Assert.Equal((attempt, attempt < 3 ? TimerStatus.Pending : TimerStatus.Failed), (row.Attempts, row.Status));
             Assert.Null(row.LeaseOwner);
         }
+
+        Assert.Equal(1, await In(services => services.GetRequiredService<WorkflowDbContext>().Incidents.CountAsync(incident => incident.RefId == timerId)));
     }
 
     [Fact]

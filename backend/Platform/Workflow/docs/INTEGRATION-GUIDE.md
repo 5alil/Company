@@ -60,10 +60,10 @@ client (`ClientPackageTests` holds that).
 
    ```csharp
    if (WorkflowEventReader.TryRead<CaseCompleted>(eventType, payload, out var completed)
-       && CaseSeqGuard.Check(order.WorkflowMark, completed.CaseSeq) != CaseSeqVerdict.Drop)
+       && CaseSeqGuard.Check(checkpoints.Read(completed.CaseId, WorkflowTopics.Cases), completed.CaseSeq) != CaseSeqVerdict.Drop)
    {
        order.Close(completed.Outcome);
-       order.WorkflowMark = completed.CaseSeq;
+       checkpoints.Write(completed.CaseId, WorkflowTopics.Cases, completed.CaseSeq);
    }
    ```
 
@@ -72,6 +72,10 @@ client (`ClientPackageTests` holds that).
    versions and the move of running cases (`POST /v1/migrations`) with the process owner.
 
 ## Rules that keep it correct
+
+- The commands topic is shared by trusted producers. A registration authorizes the declared client and its targets. Provision broker write access only to identities trusted to assert those names.
+- Persist a worker's business effect and its unique JobId receipt in the same local transaction. Redelivery or another attempt of that JobId reuses the recorded result. Keep the outcome available until the reply has been published from the outbox.
+- Keep each consumer checkpoint per case ID and topic. Commit it together with the consuming business operation. Reusing a business key starts a different case with independent sequence numbers.
 
 - Delivery is at least once in both directions. Commands are idempotent by `CommandId`; events are dropped by
   `message-id` (the platform inbox) or by `CaseSeq`.

@@ -44,7 +44,8 @@ public sealed class CaseEngineTests
         Assert.Equal(WorkTaskStatus.Ready, task.Status);
         Assert.Equal("buying:FINANCE", Assert.Single(task.Candidates).Value);
         Assert.Equal([FactKind.CaseStarted, FactKind.StepChanged, FactKind.StepChanged, FactKind.TaskCreated], work.Facts.Select(fact => fact.Kind));
-        Assert.Equal([1L, 2L, 3L, 4L], work.Facts.Select(fact => fact.Seq));
+        Assert.Equal([1L, 2L, 3L], work.Facts.Where(fact => fact.Kind != FactKind.TaskCreated).Select(fact => fact.Seq));
+        Assert.Equal(1L, work.Facts.Single(fact => fact.Kind == FactKind.TaskCreated).Seq);
     }
 
     [Fact]
