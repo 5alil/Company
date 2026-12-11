@@ -141,6 +141,8 @@ public enum HistoryKind
     MessageApplied,
     MessageKept,
     TimerSkipped,
+    ArrivalCounted,
+    ArrivalDiscarded,
     CaseCancelled,
     CaseClosed,
 }

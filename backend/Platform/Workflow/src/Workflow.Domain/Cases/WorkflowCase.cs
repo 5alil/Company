@@ -73,5 +73,38 @@ public sealed class WorkflowCase
     public bool IsOpen => Status == CaseStatus.Running;
 
     /// <summary>The Kafka key of everything about this case: one partition, so one order.</summary>
-    public string CommandKey => DefinitionKey + "|" + (BusinessKey ?? Id.ToString("D"));
+    /// <summary>The first case of the tree; a root names itself.</summary>
+    public Guid RootCaseId { get; internal set; }
+
+    /// <summary>The case whose fork or call step opened this one.</summary>
+    public Guid? ParentCaseId { get; internal set; }
+
+    /// <summary>The branch of the fork that opened the case; none for a root and for a called case.</summary>
+    public string? BranchCode { get; internal set; }
+
+    public string? ParentStep { get; internal set; }
+
+    /// <summary>The visit of the parent's step that opened the case: a child of a visit the parent left is not counted.</summary>
+    public int ParentStepVisit { get; internal set; }
+
+    /// <summary>A branch of a fork that waits for nobody: it never reports to its parent.</summary>
+    public bool Detached { get; internal set; }
+
+    public int Depth { get; internal set; }
+
+    /// <summary>How many arrivals the fork or call step the case stands at waits for.</summary>
+    public int JoinExpected { get; internal set; }
+
+    public int JoinArrived { get; internal set; }
+
+    /// <summary>`branches.*` and `calls.*`: what the children of the case reported, as JSON.</summary>
+    public string Arrivals { get; internal set; } = "{}";
+
+    /// <summary>The command key of the tree, kept on a child.</summary>
+    public string? TreeKey { get; internal set; }
+
+    public bool IsRoot => ParentCaseId is null;
+
+    /// <summary>One key for the whole tree: commands and events of its cases keep their order.</summary>
+    public string CommandKey => TreeKey ?? DefinitionKey + "|" + (BusinessKey ?? Id.ToString("D"));
 }

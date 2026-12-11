@@ -90,4 +90,82 @@ public static class SampleDocuments
           ]
         }
         """;
+
+    /// <summary>
+    /// A review: finance and legal look at a purchase at the same time; one rejection ends both. An approved one
+    /// goes to the vendor check, a case of its own on <see cref="VendorCheck"/>.
+    /// </summary>
+    public const string Review = """
+        {
+          "schemaVersion": 1,
+          "key": "buying.review",
+          "owner": "buying",
+          "name": { "en": "Review", "ar": "مراجعة" },
+          "variables": {
+            "vendor": { "type": "string", "required": true },
+            "finNote": { "type": "string" }
+          },
+          "steps": [
+            { "code": "START", "kind": "start", "name": { "en": "Start", "ar": "البداية" } },
+            { "code": "REVIEWS", "kind": "fork", "name": { "en": "Reviews", "ar": "المراجعات" },
+              "branches": [ { "code": "FINANCE", "start": "FIN_REVIEW", "outputs": ["finNote"] },
+                            { "code": "LEGAL", "start": "LEGAL_REVIEW" } ],
+              "join": "all", "endEarlyOn": ["REJECTED"] },
+            { "code": "FIN_REVIEW", "kind": "task", "name": { "en": "Finance review", "ar": "مراجعة المالية" },
+              "task": { "title": { "en": "Finance review", "ar": "مراجعة المالية" }, "actors": { "groups": ["FINANCE"] } } },
+            { "code": "FIN_OK", "kind": "end", "name": { "en": "Finance agreed", "ar": "وافقت المالية" }, "outcome": "APPROVED" },
+            { "code": "FIN_NO", "kind": "end", "name": { "en": "Finance refused", "ar": "رفضت المالية" }, "outcome": "REJECTED" },
+            { "code": "LEGAL_REVIEW", "kind": "task", "name": { "en": "Legal review", "ar": "مراجعة قانونية" },
+              "task": { "title": { "en": "Legal review", "ar": "مراجعة قانونية" }, "actors": { "groups": ["LEGAL"] } } },
+            { "code": "LEGAL_OK", "kind": "end", "name": { "en": "Legal agreed", "ar": "وافق القانوني" }, "outcome": "APPROVED" },
+            { "code": "LEGAL_NO", "kind": "end", "name": { "en": "Legal refused", "ar": "رفض القانوني" }, "outcome": "REJECTED" },
+            { "code": "DECIDE", "kind": "route", "name": { "en": "Decide", "ar": "قرار" } },
+            { "code": "VENDOR", "kind": "call", "name": { "en": "Vendor check", "ar": "فحص المورد" },
+              "call": { "definition": "buying.vendor-check", "input": { "vendor": { "$": "vars.vendor" } }, "outputs": ["score"] } },
+            { "code": "DONE", "kind": "end", "name": { "en": "Done", "ar": "تم" }, "outcome": "APPROVED" },
+            { "code": "REFUSED", "kind": "end", "name": { "en": "Refused", "ar": "مرفوض" }, "outcome": "REJECTED" }
+          ],
+          "transitions": [
+            { "code": "BEGIN", "from": "START", "to": "REVIEWS", "trigger": "automatic", "order": 1 },
+            { "code": "JOINED", "from": "REVIEWS", "to": "DECIDE", "trigger": "joined", "order": 1 },
+            { "code": "STALLED", "from": "REVIEWS", "to": "REFUSED", "trigger": "timer", "order": 2, "wait": "P14D" },
+            { "code": "FIN_APPROVE", "from": "FIN_REVIEW", "to": "FIN_OK", "trigger": "manual", "order": 1, "name": { "en": "Approve", "ar": "اعتماد" },
+              "form": [ { "key": "finNote", "label": { "en": "Note", "ar": "ملاحظة" }, "type": "text" } ] },
+            { "code": "FIN_REJECT", "from": "FIN_REVIEW", "to": "FIN_NO", "trigger": "manual", "order": 2, "name": { "en": "Reject", "ar": "رفض" } },
+            { "code": "LEGAL_APPROVE", "from": "LEGAL_REVIEW", "to": "LEGAL_OK", "trigger": "manual", "order": 1, "name": { "en": "Approve", "ar": "اعتماد" } },
+            { "code": "LEGAL_REJECT", "from": "LEGAL_REVIEW", "to": "LEGAL_NO", "trigger": "manual", "order": 2, "name": { "en": "Reject", "ar": "رفض" } },
+            { "code": "FIN_SAID_NO", "from": "DECIDE", "to": "REFUSED", "trigger": "automatic", "order": 1,
+              "condition": { "field": "branches.FINANCE.outcome", "op": "eq", "value": "REJECTED" } },
+            { "code": "LEGAL_SAID_NO", "from": "DECIDE", "to": "REFUSED", "trigger": "automatic", "order": 2,
+              "condition": { "field": "branches.LEGAL.outcome", "op": "eq", "value": "REJECTED" } },
+            { "code": "AGREED", "from": "DECIDE", "to": "VENDOR", "trigger": "automatic", "order": 3 },
+            { "code": "CHECKED", "from": "VENDOR", "to": "DONE", "trigger": "joined", "order": 1 }
+          ]
+        }
+        """;
+
+    /// <summary>A vendor check: a buyer scores the vendor. Other definitions call it.</summary>
+    public const string VendorCheck = """
+        {
+          "schemaVersion": 1,
+          "key": "buying.vendor-check",
+          "owner": "buying",
+          "name": { "en": "Vendor check", "ar": "فحص المورد" },
+          "variables": {
+            "vendor": { "type": "string", "required": true },
+            "score": { "type": "number" }
+          },
+          "steps": [
+            { "code": "START", "kind": "start", "name": { "en": "Start", "ar": "البداية" } },
+            { "code": "CHECK", "kind": "task", "name": { "en": "Check", "ar": "فحص" },
+              "task": { "title": { "en": "Check {vars.vendor}", "ar": "فحص {vars.vendor}" }, "actors": { "groups": ["BUYERS"] } } },
+            { "code": "CLEARED", "kind": "end", "name": { "en": "Cleared", "ar": "سليم" }, "outcome": "CLEARED" }
+          ],
+          "transitions": [
+            { "code": "BEGIN", "from": "START", "to": "CHECK", "trigger": "automatic", "order": 1 },
+            { "code": "SCORE", "from": "CHECK", "to": "CLEARED", "trigger": "manual", "order": 1, "name": { "en": "Score", "ar": "تقييم" },
+              "form": [ { "key": "score", "label": { "en": "Score", "ar": "التقييم" }, "type": "number" } ] }
+          ]
+        }
+        """;
 }

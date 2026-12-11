@@ -57,7 +57,8 @@ public static class CaseEngine
             StartedByClient = context.Client,
             StartedAt = context.Now,
         };
-        var work = new CaseWork(@case, [], []);
+        @case.RootCaseId = @case.Id;
+        var work = new CaseWork(@case, [], []) { IsNew = true };
         foreach (var kept in request.Kept)
         {
             work.Adopt(kept);
@@ -267,13 +268,12 @@ public static class CaseEngine
                 return WorkflowErrors.Case.Closed;
             }
 
-            run.CloseWork();
-            run.DropMessages();
-            work.Case.Status = CaseStatus.Cancelled;
-            work.Case.ClosedAt = context.Now;
-            work.Case.OpenSlot = null;
-            run.Line(HistoryKind.CaseCancelled, line => line.CommentText = reason);
-            run.Tell(FactKind.CaseCancelled, fact => fact with { Reason = reason });
+            if (!work.Case.IsRoot)
+            {
+                return WorkflowErrors.Case.NotRoot;
+            }
+
+            run.CancelBy(reason);
             return Result.Success();
         });
 
@@ -413,23 +413,55 @@ public static class CaseEngine
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(work);
         ArgumentNullException.ThrowIfNull(message);
-        if (!work.Case.IsOpen)
+        var root = work.Root;
+        if (!root.Case.IsOpen)
         {
             return WorkflowErrors.Case.Closed;
         }
 
-        var problems = Problems(context.Definition, message, out var declaration);
-        if (problems.Length > 0 || declaration is null)
+        // Every open case of the tree reads the message from its own definition: the root first, then its children.
+        var receivers = new List<(CaseWork Work, MessageDeclaration Declaration)>();
+        Error[] problems = [WorkflowErrors.Message.Unknown];
+        foreach (var member in root.Tree().Where(member => member.Case.IsOpen))
+        {
+            var found = Problems(context.Of(member.Case).Compiled, message, out var declared);
+            if (declared is null)
+            {
+                continue;
+            }
+
+            if (found.Length > 0)
+            {
+                problems = found;
+            }
+            else
+            {
+                receivers.Add((member, declared));
+            }
+        }
+
+        if (receivers.Count == 0)
         {
             return Result.Failure<DeliveryOutcome>(problems);
         }
 
+        var declaration = receivers[0].Declaration;
         var outcome = DeliveryOutcome.Applied;
-        var result = new Run(context, work, null).Guarded(run =>
+        var result = new Run(context, root, null).Guarded(run =>
         {
-            if (run.Receive(message.Name, message.MessageId, message.Payload, null))
+            var taken = false;
+            foreach (var (member, _) in receivers)
             {
-                run.Advance();
+                var receiver = run.For(member);
+                if (member.Case.IsOpen && receiver.Receive(message.Name, message.MessageId, message.Payload, null))
+                {
+                    receiver.Advance();
+                    taken = true;
+                }
+            }
+
+            if (taken)
+            {
                 return Result.Success();
             }
 
@@ -548,20 +580,37 @@ public static class CaseEngine
     private sealed class Run
     {
         private readonly EngineContext _context;
+        private readonly CompiledDefinition _definition;
+        private readonly Dictionary<CaseWork, Run> _runs;
         private readonly CaseWork _work;
         private readonly Actor? _actor;
         private OrderedMap<DataValue> _vars;
+        private OrderedMap<DataValue> _arrivals;
         private DataValue? _message;
+        private bool _entering;
 
         public Run(EngineContext context, CaseWork work, Actor? actor)
+            : this(context, work, actor, [])
+        {
+        }
+
+        /// <summary>One run per case the command touches; they share the command, and are saved or dropped together.</summary>
+        private Run(EngineContext context, CaseWork work, Actor? actor, Dictionary<CaseWork, Run> runs)
         {
             ArgumentNullException.ThrowIfNull(context);
             ArgumentNullException.ThrowIfNull(work);
             _context = context;
             _work = work;
             _actor = actor;
+            _definition = context.Of(work.Case).Compiled;
             _vars = DataValue.Parse(work.Case.Data).AsMap() ?? OrderedMap<DataValue>.Empty;
+            _arrivals = DataValue.Parse(work.Case.Arrivals).AsMap() ?? OrderedMap<DataValue>.Empty;
+            _runs = runs;
+            _runs[work] = this;
         }
+
+        /// <summary>The run of another case of the tree within the same command.</summary>
+        public Run For(CaseWork work) => _runs.TryGetValue(work, out var run) ? run : new Run(_context, work, _actor, _runs);
 
         private WorkflowCase Case => _work.Case;
 
@@ -574,8 +623,13 @@ public static class CaseEngine
                 var result = command().Result;
                 if (result.IsSuccess)
                 {
-                    Case.Data = new DataMap(_vars).ToJson();
-                    Case.Version++;
+                    // Every case the command touched moves its row version: two commands that touch one case never both win.
+                    foreach (var run in _runs.Values)
+                    {
+                        run.Case.Data = new DataMap(run._vars).ToJson();
+                        run.Case.Arrivals = new DataMap(run._arrivals).ToJson();
+                        run.Case.Version++;
+                    }
                 }
 
                 return result;
@@ -592,6 +646,8 @@ public static class CaseEngine
             Now = _context.Now,
             Job = job,
             Message = _message,
+            Branches = _arrivals.Find("branches"),
+            Calls = _arrivals.Find("calls"),
             Case = DataValue.MapOf(
                 ("id", Case.Id.ToString("D")),
                 ("businessKey", Case.BusinessKey is null ? DataValue.Null : DataValue.Of(Case.BusinessKey)),
@@ -617,7 +673,7 @@ public static class CaseEngine
             for (var steps = 0; Case.IsOpen; steps++)
             {
                 var scope = Scope();
-                var next = _context.Definition.ExitsOf(Case.Step)
+                var next = _definition.ExitsOf(Case.Step)
                     .FirstOrDefault(exit => exit.Trigger == TransitionTrigger.Automatic && RuleEvaluator.Holds(exit.Condition, scope));
                 if (next is null)
                 {
@@ -635,11 +691,11 @@ public static class CaseEngine
 
         public void Move(Transition transition, Guid? taskId, ManualAction? action)
         {
-            var from = _context.Definition.StepOf(Case.Step);
-            var to = _context.Definition.StepOf(transition.To);
+            var from = _definition.StepOf(Case.Step);
+            var to = _definition.StepOf(transition.To);
             Apply(from.OnExit);
             Apply(transition.Effects);
-            CloseWork();
+            CloseWork(transition.Trigger == TransitionTrigger.Joined ? "JoinFired" : "ParentMoved");
             Case.PreviousStep = from.Code;
             Case.Step = to.Code;
             Case.StepVisit++;
@@ -662,6 +718,7 @@ public static class CaseEngine
 
         public void Enter(Step step)
         {
+            var visit = Case.StepVisit;
             Apply(step.OnEnter);
             switch (step.Kind)
             {
@@ -673,12 +730,24 @@ public static class CaseEngine
                     DropMessages();
                     Line(HistoryKind.CaseClosed, line => line.Details = DataValue.MapOf(("outcome", step.Outcome ?? string.Empty)).ToJson());
                     Tell(FactKind.CaseCompleted, fact => fact with { Outcome = step.Outcome });
+                    CancelChildren("ParentClosed", detachedToo: true);
+                    if (_work.Parent is { } parent)
+                    {
+                        For(parent).Arrive(this);
+                    }
+
                     break;
                 case StepKind.Task when step.Task is { } block:
                     CreateTask(step, block);
                     break;
                 case StepKind.Job when step.Job is { } block:
                     CreateJob(step, block);
+                    break;
+                case StepKind.Fork:
+                    Fork(step);
+                    break;
+                case StepKind.Call when step.Call is { } block:
+                    Call(step, block);
                     break;
                 default:
                     break;
@@ -689,13 +758,232 @@ public static class CaseEngine
                 return;
             }
 
-            foreach (var exit in _context.Definition.ExitsOf(step.Code).Where(exit => exit.Trigger == TransitionTrigger.Timer))
+            foreach (var exit in _definition.ExitsOf(step.Code).Where(exit => exit.Trigger == TransitionTrigger.Timer))
             {
                 var wait = Period(exit.Wait) ?? throw new EngineDataException($"Timer transition '{exit.Code}' has no wait.");
                 AddTimer(TimerKind.Transition, exit.Code, null, _context.Now + wait);
             }
 
             OfferKept();
+
+            // Children that ended while they were entered are counted by now: the join is checked once.
+            if (Case.IsOpen && Case.StepVisit == visit && step.Kind is StepKind.Fork or StepKind.Call)
+            {
+                JoinCheck();
+            }
+        }
+
+        // ---- children ---------------------------------------------------------------------------------------------
+
+        /// <summary>A fork opens one child per branch, on the definition of its parent, with a copy of the parent's data.</summary>
+        private void Fork(Step step)
+        {
+            var branches = step.Branches.OrEmpty();
+            var join = step.Join ?? Join.All;
+            Case.JoinExpected = join.Kind switch
+            {
+                JoinKind.All => branches.Count,
+                JoinKind.Any => 1,
+                JoinKind.Count => join.Count ?? branches.Count,
+                _ => 0,
+            };
+            Case.JoinArrived = 0;
+            foreach (var branch in branches)
+            {
+                Report("branches", branch.Code, null);
+            }
+
+            var pinned = _context.Of(Case);
+            var arrivals = new DataMap(_arrivals).ToJson();
+            Begin([.. branches.Select(branch => Spawn(step, branch.Code, pinned, branch.Start, _vars, arrivals, join.Kind == JoinKind.None))]);
+        }
+
+        /// <summary>A call opens one child on another definition; the child holds only the input of the call.</summary>
+        private void Call(Step step, CallBlock block)
+        {
+            var name = block.EffectiveVersion.Number is { } number ? $"{block.Definition}@{number}" : block.Definition;
+            if (!_context.Callable.TryGetValue(name, out var pinned))
+            {
+                throw new EngineDataException($"Definition '{name}' has no published version to call.");
+            }
+
+            if (pinned.Compiled.UsesStarter && Case.StartedBy is null)
+            {
+                throw new EngineDataException($"Definition '{block.Definition}' needs a person as the starter of the case.");
+            }
+
+            var scope = Scope();
+            var input = block.Input.OrEmpty()
+                .Select(entry => KeyValuePair.Create(entry.Key, RuleEvaluator.Resolve(entry.Value, scope)))
+                .Where(entry => entry.Value is not DataNull)
+                .ToOrderedMap();
+            var problems = VariableRules.Check(pinned.Compiled.Document.Variables, input, whole: true);
+            if (problems.Count > 0)
+            {
+                throw new EngineDataException($"The input of call '{step.Code}' does not fit: {string.Join(", ", problems)}.");
+            }
+
+            Case.JoinExpected = 1;
+            Case.JoinArrived = 0;
+            Report("calls", step.Code, null);
+            Begin([Spawn(step, null, pinned, pinned.Compiled.Start.Code, input, "{}", detached: false)]);
+        }
+
+        private Run Spawn(Step step, string? branch, PinnedDefinition pinned, string start, OrderedMap<DataValue> vars, string arrivals, bool detached)
+        {
+            if (Case.Depth >= _context.MaxDepth)
+            {
+                throw new EngineDataException($"A tree of cases is at most {_context.MaxDepth} levels deep.");
+            }
+
+            var child = new WorkflowCase
+            {
+                Id = Guid.NewGuid(),
+                DefinitionId = pinned.Id,
+                DefinitionKey = pinned.Compiled.Key,
+                DefinitionVersion = pinned.Version,
+                Owner = pinned.Compiled.Owner,
+                BusinessKey = Case.BusinessKey,
+                Scope = Case.Scope,
+                Status = CaseStatus.Running,
+                Step = start,
+                StepVisit = 1,
+                StepEnteredAt = _context.Now,
+                Priority = Case.Priority,
+                Data = new DataMap(vars).ToJson(),
+                Arrivals = arrivals,
+                StartedBy = Case.StartedBy,
+                StartedByClient = Case.StartedByClient,
+                StartedAt = _context.Now,
+                RootCaseId = Case.RootCaseId,
+                ParentCaseId = Case.Id,
+                BranchCode = branch,
+                ParentStep = step.Code,
+                ParentStepVisit = Case.StepVisit,
+                Detached = detached,
+                Depth = Case.Depth + 1,
+                TreeKey = Case.CommandKey,
+            };
+            var work = new CaseWork(child, [], []) { IsNew = true };
+            _work.Attach(work);
+            return For(work);
+        }
+
+        /// <summary>
+        /// Enters the children in document order. One that ends at once is counted, and the join waits until all of
+        /// them are entered.
+        /// </summary>
+        private void Begin(List<Run> children)
+        {
+            _entering = true;
+            try
+            {
+                foreach (var child in children)
+                {
+                    child.Line(HistoryKind.CaseOpened, line => line.ToStep = child.Case.Step);
+                    child.Tell(FactKind.CaseStarted, fact => fact with { ToStep = child.Case.Step });
+                    child.Enter(child._definition.StepOf(child.Case.Step));
+                    child.Advance();
+                }
+            }
+            finally
+            {
+                _entering = false;
+            }
+        }
+
+        /// <summary>A child ended: its outcome and declared outputs are written on the parent, then the join is checked.</summary>
+        private void Arrive(Run child)
+        {
+            var arrived = child.Case;
+            if (arrived.Detached || !Case.IsOpen || Case.Step != arrived.ParentStep || Case.StepVisit != arrived.ParentStepVisit)
+            {
+                child.Line(HistoryKind.ArrivalDiscarded, line => line.RefId = Case.Id);
+                return;
+            }
+
+            var step = _definition.StepOf(Case.Step);
+            var outputs = arrived.BranchCode is { } code
+                ? step.Branches.OrEmpty().FirstOrDefault(branch => branch.Code == code)?.Outputs
+                : step.Call?.Outputs;
+            var report = OrderedMap<DataValue>.Empty.Set("outcome", DataValue.Of(arrived.Outcome ?? string.Empty));
+            foreach (var key in outputs.OrEmpty())
+            {
+                if (child._vars.Find(key) is { } value and not DataNull)
+                {
+                    report = report.Set(key, value);
+                }
+            }
+
+            var name = arrived.BranchCode ?? step.Code;
+            Report(arrived.BranchCode is null ? "calls" : "branches", name, report);
+            Case.JoinArrived++;
+            Line(HistoryKind.ArrivalCounted, line =>
+            {
+                line.RefId = arrived.Id;
+                line.Details = DataValue.MapOf(("child", name), ("outcome", arrived.Outcome ?? string.Empty)).ToJson();
+            });
+            if (!_entering && JoinCheck())
+            {
+                Advance();
+            }
+        }
+
+        /// <summary>
+        /// Takes the joined transition when enough children arrived, or when a branch ended with an outcome that ends
+        /// the fork early. The children still open are cancelled by the move.
+        /// </summary>
+        private bool JoinCheck()
+        {
+            var step = _definition.StepOf(Case.Step);
+            if (!Case.IsOpen || step.Kind is not (StepKind.Fork or StepKind.Call))
+            {
+                return false;
+            }
+
+            var early = step.EndEarlyOn.OrEmpty();
+            var endsEarly = early.Count > 0 && step.Branches.OrEmpty().Any(branch =>
+                _arrivals.Find("branches")?.Find(branch.Code, "outcome") is DataText outcome && early.Any(word => word == outcome.Value));
+            if (Case.JoinArrived < Case.JoinExpected && !endsEarly)
+            {
+                return false;
+            }
+
+            var joined = _definition.ExitsOf(step.Code).FirstOrDefault(exit => exit.Trigger == TransitionTrigger.Joined)
+                ?? throw new EngineDataException($"Step '{step.Code}' has no 'joined' transition.");
+            Move(joined, null, null);
+            return true;
+        }
+
+        /// <summary>Writes, or clears, what one child reported under `branches` or `calls`.</summary>
+        private void Report(string root, string name, OrderedMap<DataValue>? report)
+        {
+            var reports = _arrivals.Find(root)?.AsMap() ?? OrderedMap<DataValue>.Empty;
+            reports = report is null
+                ? reports.Where(entry => entry.Key != name).ToOrderedMap()
+                : reports.Set(name, new DataMap(report));
+            _arrivals = _arrivals.Set(root, new DataMap(reports));
+        }
+
+        private void CancelChildren(string reason, bool detachedToo)
+        {
+            foreach (var child in _work.Children.Where(child => child.Case.IsOpen && (detachedToo || !child.Case.Detached)).ToList())
+            {
+                For(child).CancelBy(reason);
+            }
+        }
+
+        /// <summary>Stops the case and everything under it. A case stopped from above reports nothing to its parent.</summary>
+        public void CancelBy(string reason)
+        {
+            CloseWork(reason);
+            CancelChildren(reason, detachedToo: true);
+            DropMessages();
+            Case.Status = CaseStatus.Cancelled;
+            Case.ClosedAt = _context.Now;
+            Case.OpenSlot = null;
+            Line(HistoryKind.CaseCancelled, line => line.CommentText = reason);
+            Tell(FactKind.CaseCancelled, fact => fact with { Reason = reason });
         }
 
         private void AddTimer(TimerKind kind, string reference, Guid? taskId, DateTime dueAt) =>
@@ -725,7 +1013,7 @@ public static class CaseEngine
             try
             {
                 var scope = Scope();
-                var transition = _context.Definition.ExitsOf(Case.Step)
+                var transition = _definition.ExitsOf(Case.Step)
                     .FirstOrDefault(exit => exit.Trigger == TransitionTrigger.Message && exit.Message == name && RuleEvaluator.Holds(exit.Condition, scope));
                 if (transition is null)
                 {
@@ -734,7 +1022,7 @@ public static class CaseEngine
 
                 if (kept is not null)
                 {
-                    _work.Remove(kept);
+                    _work.Root.Remove(kept);
                 }
 
                 Line(HistoryKind.MessageApplied, line =>
@@ -777,7 +1065,9 @@ public static class CaseEngine
         /// <summary>Offers the kept messages to the current step, oldest first; an expired one is dropped.</summary>
         public void OfferKept()
         {
-            foreach (var kept in _work.Messages.OrderBy(message => message.ReceivedAt).ToList())
+            // The root keeps the messages of the whole tree; any of its cases may be the one that waits for one.
+            var holder = _work.Root;
+            foreach (var kept in holder.Messages.OrderBy(message => message.ReceivedAt).ToList())
             {
                 if (!Case.IsOpen)
                 {
@@ -786,7 +1076,7 @@ public static class CaseEngine
 
                 if (kept.ExpiresAt <= _context.Now)
                 {
-                    _work.Remove(kept);
+                    holder.Remove(kept);
                 }
                 else if (Receive(kept.Name, kept.MessageId, DataValue.Parse(kept.Payload), kept))
                 {
@@ -806,8 +1096,9 @@ public static class CaseEngine
         }
 
         /// <summary>Cancels the open tasks, jobs and timers of the case: the step that made them is being left.</summary>
-        public void CloseWork()
+        public void CloseWork(string childReason = "ParentMoved")
         {
+            CancelChildren(childReason, detachedToo: false);
             foreach (var timer in _work.Timers.Where(timer => timer.IsPending))
             {
                 timer.Status = TimerStatus.Cancelled;
@@ -831,7 +1122,7 @@ public static class CaseEngine
 
         private void CreateTask(Step step, TaskBlock block)
         {
-            var queue = _context.Definition.FindQueue(block.Queue);
+            var queue = _definition.FindQueue(block.Queue);
             var candidates = Candidates(block.Actors ?? queue?.Audience);
             if (candidates.Count == 0)
             {
@@ -964,7 +1255,7 @@ public static class CaseEngine
 
         public void Set(string key, DataValue value)
         {
-            var declaration = _context.Definition.FindVariable(key);
+            var declaration = _definition.FindVariable(key);
             if (declaration is null || !VariableRules.Fits(declaration, value))
             {
                 throw new EngineDataException($"The value for variable '{key}' does not fit its declaration.");
@@ -984,7 +1275,7 @@ public static class CaseEngine
         /// <summary>The inputs as JSON for history, with the values of sensitive variables hidden.</summary>
         public string Masked(OrderedMap<DataValue> values) =>
             new DataMap(values
-                .Select(entry => KeyValuePair.Create(entry.Key, _context.Definition.FindVariable(entry.Key) is { EffectiveSensitive: true } ? DataValue.Of("***") : entry.Value))
+                .Select(entry => KeyValuePair.Create(entry.Key, _definition.FindVariable(entry.Key) is { EffectiveSensitive: true } ? DataValue.Of("***") : entry.Value))
                 .ToOrderedMap()).ToJson();
 
         private void Apply(ValueList<Effect>? effects)
@@ -1011,7 +1302,7 @@ public static class CaseEngine
                         Set(increment.Variable, DataValue.Of(current + increment.EffectiveBy));
                         break;
                     case DecideEffect decide:
-                        var table = _context.Definition.FindDecision(decide.Decision)
+                        var table = _definition.FindDecision(decide.Decision)
                             ?? throw new EngineDataException($"Decision '{decide.Decision}' is not declared.");
                         Set(decide.Into, new DataMap(RuleEvaluator.Decide(table, scope)));
                         break;
@@ -1049,7 +1340,7 @@ public static class CaseEngine
 
         public bool Matches(ActorRule rule, Actor actor) =>
             People(rule).Contains(actor.Id)
-            || rule.Groups.OrEmpty().Any(group => actor.Groups.Contains(group.Qualified(_context.Definition.Owner)))
+            || rule.Groups.OrEmpty().Any(group => actor.Groups.Contains(group.Qualified(_definition.Owner)))
             || (rule.Permission is { } permission && actor.Permissions.Contains(permission));
 
         public bool Permitted(Transition transition, Actor actor)
@@ -1093,7 +1384,7 @@ public static class CaseEngine
                 invalid.Add("comment");
             }
 
-            var reasons = transition.ReasonList is { } list ? _context.Definition.Document.ReasonLists?.Find(list) : null;
+            var reasons = transition.ReasonList is { } list ? _definition.Document.ReasonLists?.Find(list) : null;
             if (action.Reason is null ? transition.EffectiveRequiresReason : reasons?.Any(reason => reason.Code == action.Reason) != true)
             {
                 invalid.Add("reason");
@@ -1111,7 +1402,7 @@ public static class CaseEngine
                         invalid.Add(field.Key);
                     }
                 }
-                else if (_context.Definition.FindVariable(field.Key) is not { } declaration || !VariableRules.Fits(declaration, value) || !Fits(field, value))
+                else if (_definition.FindVariable(field.Key) is not { } declaration || !VariableRules.Fits(declaration, value) || !Fits(field, value))
                 {
                     invalid.Add(field.Key);
                 }
@@ -1147,7 +1438,7 @@ public static class CaseEngine
             }
 
             candidates.AddRange(People(rule).Select(person => (CandidateKind.User, person.ToString("D"))));
-            candidates.AddRange(rule.Groups.OrEmpty().Select(group => (CandidateKind.Group, group.Qualified(_context.Definition.Owner))));
+            candidates.AddRange(rule.Groups.OrEmpty().Select(group => (CandidateKind.Group, group.Qualified(_definition.Owner))));
             if (rule.Permission is { } permission)
             {
                 candidates.Add((CandidateKind.Permission, permission));
@@ -1194,7 +1485,7 @@ public static class CaseEngine
                     _ => null,
                 });
                 (people, subjects) = (subjects, people);
-                var source = managerOf.EffectiveSource(_context.Definition.Owner);
+                var source = managerOf.EffectiveSource(_definition.Owner);
                 people.UnionWith(_context.Managers
                     .Where(link => subjects.Contains(link.Subject) && link.Source == source && link.Relation == managerOf.EffectiveRelation)
                     .Select(link => link.Manager));

@@ -66,7 +66,7 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner)
             return new StartedCaseDto(Describe(existing.Context, existing.Work, starter), Created: false);
         }
 
-        var context = await runner.ContextAsync(definition, input.Client, starter is null ? [] : [starter.Id], cancellationToken);
+        var context = await runner.ContextAsync(definition, scope, input.Client, starter is null ? [] : [starter.Id], [], cancellationToken);
         var kept = input.BusinessKey is null ? [] : await store.KeptForKeyAsync(definition.Key, scope, input.BusinessKey, cancellationToken);
         var started = CaseEngine.Start(context, new StartRequest(input.BusinessKey, scope, variables, starter) { Kept = kept });
         if (started.IsFailure)
@@ -164,7 +164,11 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner)
             @case.ClosedAt,
             [.. work.Tasks.Where(task => task.IsOpen).Select(task => TaskDto.Of(task, MayWork(task, actor) ? taskActions : []))],
             ActionsOf(onTask: false),
-            [.. work.Timers.Where(timer => timer.IsPending).OrderBy(timer => timer.DueAt).Select(timer => new TimerDto(timer.Id, timer.Kind.ToString(), timer.Ref, timer.DueAt))]);
+            [.. work.Timers.Where(timer => timer.IsPending).OrderBy(timer => timer.DueAt).Select(timer => new TimerDto(timer.Id, timer.Kind.ToString(), timer.Ref, timer.DueAt))],
+            @case.RootCaseId,
+            @case.ParentCaseId,
+            @case.BranchCode,
+            [.. work.Children.Select(child => new ChildCaseDto(child.Case.Id, child.Case.DefinitionKey, child.Case.BranchCode, child.Case.Step, child.Case.Status.ToString()))]);
     }
 
     /// <summary>True when the person holds the task, or may take it because it is Ready and they are a candidate.</summary>

@@ -40,9 +40,38 @@ public sealed class EngineContext
 
     public IReadOnlyList<ManagerLink> Managers { get; init; } = [];
 
+    /// <summary>The other definitions the cases of the tree are pinned to, by id.</summary>
+    public IReadOnlyDictionary<Guid, PinnedDefinition> Pinned { get; init; } = new Dictionary<Guid, PinnedDefinition>();
+
+    /// <summary>
+    /// The published definitions a call step may open: by key for the live version, by `key@n` for a numbered one.
+    /// </summary>
+    public IReadOnlyDictionary<string, PinnedDefinition> Callable { get; init; } = new Dictionary<string, PinnedDefinition>();
+
+    /// <summary>How deep a tree of forks and calls may grow.</summary>
+    public int MaxDepth { get; init; } = 8;
+
+    /// <summary>The definition a case of the tree is pinned to.</summary>
+    public PinnedDefinition Of(WorkflowCase @case)
+    {
+        ArgumentNullException.ThrowIfNull(@case);
+        if (@case.DefinitionId == DefinitionId)
+        {
+            return new PinnedDefinition(DefinitionId, DefinitionVersion, Definition);
+        }
+
+        return Pinned.TryGetValue(@case.DefinitionId, out var pinned)
+            ? pinned
+            : Callable.Values.FirstOrDefault(candidate => candidate.Id == @case.DefinitionId)
+                ?? throw new InvalidOperationException($"The definition of case {@case.Id} was not loaded.");
+    }
+
     /// <summary>The client system the command came from; null for a person at the API.</summary>
     public string? Client { get; init; }
 }
+
+/// <summary>A stored definition version, read and indexed.</summary>
+public sealed record PinnedDefinition(Guid Id, int Version, CompiledDefinition Compiled);
 
 public sealed record StartRequest(string? BusinessKey, string Scope, OrderedMap<DataValue> Variables, Actor? Starter)
 {
@@ -85,6 +114,9 @@ public enum FactKind
 /// <summary>Something that happened to the case and that other systems are told about.</summary>
 public sealed record EngineFact(FactKind Kind, long Seq, DateTime At)
 {
+    /// <summary>The place of the fact among the facts of the whole tree in this command: events leave in this order.</summary>
+    public int Order { get; init; }
+
     public WorkTask? Task { get; init; }
 
     public WorkJob? Job { get; init; }
@@ -129,6 +161,38 @@ public sealed class CaseWork(
     private readonly List<WorkJob> _newJobs = [];
     private readonly List<HistoryEntry> _history = [];
     private readonly List<EngineFact> _facts = [];
+    private readonly List<CaseWork> _children = [];
+
+    /// <summary>The case that opened this one, when it is loaded with it.</summary>
+    public CaseWork? Parent { get; private set; }
+
+    /// <summary>The children of the case in this unit of work: the open ones that were loaded and the ones it opened.</summary>
+    public IReadOnlyList<CaseWork> Children => _children;
+
+    /// <summary>The case was opened by this command and is not stored yet.</summary>
+    public bool IsNew { get; init; }
+
+    public CaseWork Root => Parent?.Root ?? this;
+
+    /// <summary>The case and everything under it, parents first.</summary>
+    public IEnumerable<CaseWork> Tree()
+    {
+        yield return this;
+        foreach (var child in _children)
+        {
+            foreach (var member in child.Tree())
+            {
+                yield return member;
+            }
+        }
+    }
+
+    public void Attach(CaseWork child)
+    {
+        ArgumentNullException.ThrowIfNull(child);
+        child.Parent = this;
+        _children.Add(child);
+    }
 
     public WorkflowCase Case { get; } = @case;
 
@@ -202,7 +266,11 @@ public sealed class CaseWork(
 
     internal void Add(HistoryEntry line) => _history.Add(line);
 
-    internal void Add(EngineFact fact) => _facts.Add(fact);
+    internal void Add(EngineFact fact) => _facts.Add(fact with { Order = Root.NextOrder() });
+
+    private int _told;
+
+    private int NextOrder() => ++_told;
 }
 
 /// <summary>The checks of one value against its declaration.</summary>
@@ -284,11 +352,6 @@ public static class EngineSupport
         {
             var step = document.Steps[i];
             var path = DefinitionPath.Root.Property("steps").Index(i);
-            if (step.Kind is StepKind.Fork or StepKind.Call)
-            {
-                NotYet(path, "A step of this kind");
-            }
-
             if (step.Task is { Multi: not null })
             {
                 NotYet(path.Property("task").Property("multi"), "A multi-person step");
@@ -319,7 +382,7 @@ public static class EngineSupport
         {
             var transition = document.Transitions[i];
             var transitionPath = DefinitionPath.Root.Property("transitions").Index(i);
-            if (transition.Trigger is TransitionTrigger.Joined or TransitionTrigger.Deadlock)
+            if (transition.Trigger is TransitionTrigger.Deadlock)
             {
                 NotYet(transitionPath.Property("trigger"), "A transition with this trigger");
             }

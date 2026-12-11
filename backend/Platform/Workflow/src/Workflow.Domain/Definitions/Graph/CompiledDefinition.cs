@@ -51,7 +51,14 @@ public sealed class CompiledDefinition
         Start = document.Steps.FirstOrDefault(step => step.Kind == StepKind.Start)
             ?? throw new ArgumentException("The document has no start step.", nameof(document));
         UsesStarter = ReadsStarter(document);
+        CallTargets = [.. document.Steps
+            .Where(step => step.Call is not null)
+            .Select(step => (step.Call!.Definition, step.Call.EffectiveVersion.Number))
+            .Distinct()];
     }
+
+    /// <summary>The definitions the call steps open: the key, and the version when a numbered one is asked for.</summary>
+    public IReadOnlyList<(string Key, int? Version)> CallTargets { get; }
 
     public DefinitionDocument Document { get; }
 

@@ -97,7 +97,14 @@ public sealed record CaseDto(
     DateTime? ClosedAtUtc,
     IReadOnlyList<TaskDto> Tasks,
     IReadOnlyList<ActionDto> Actions,
-    IReadOnlyList<TimerDto> Timers);
+    IReadOnlyList<TimerDto> Timers,
+    Guid RootCaseId,
+    Guid? ParentCaseId,
+    string? BranchCode,
+    IReadOnlyList<ChildCaseDto> Children);
+
+/// <summary>A case opened by a fork or a call step of this case, as far as this unit of work knows it.</summary>
+public sealed record ChildCaseDto(Guid Id, string DefinitionKey, string? BranchCode, string Step, string Status);
 
 /// <summary>A pending timer of a case: a timer transition of its step, or the due time of a task.</summary>
 public sealed record TimerDto(Guid Id, string Kind, string Ref, DateTime DueAtUtc);

@@ -22,6 +22,12 @@ public sealed class RuleScope
 
     /// <summary>`message.*`: the payload of the message being applied.</summary>
     public DataValue? Message { get; init; }
+
+    /// <summary>`branches.*`: what the branches of the forks of the case reported.</summary>
+    public DataValue? Branches { get; init; }
+
+    /// <summary>`calls.*`: what the called cases reported.</summary>
+    public DataValue? Calls { get; init; }
 }
 
 /// <summary>Conditions, values and decision tables over case data. Pure.</summary>
@@ -41,6 +47,8 @@ public static class RuleEvaluator
             FieldRoot.Actor => scope.Actor?.Find(path.Segments),
             FieldRoot.Job => scope.Job?.Find(path.Segments),
             FieldRoot.Message => scope.Message?.Find(path.Segments),
+            FieldRoot.Branches => scope.Branches?.Find(path.Segments),
+            FieldRoot.Calls => scope.Calls?.Find(path.Segments),
             FieldRoot.Now => DataValue.Of(Stamp(scope.Now)),
             _ => null,
         };

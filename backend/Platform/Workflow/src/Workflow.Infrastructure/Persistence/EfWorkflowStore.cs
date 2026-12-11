@@ -45,12 +45,39 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
 
     public async Task<CaseWork?> LoadCaseAsync(Guid caseId, CancellationToken cancellationToken)
     {
-        var @case = await db.Cases.FirstOrDefaultAsync(candidate => candidate.Id == caseId, cancellationToken);
-        if (@case is null)
+        var target = await db.Cases.FirstOrDefaultAsync(candidate => candidate.Id == caseId, cancellationToken);
+        if (target is null)
         {
             return null;
         }
 
+        // The open cases of its tree come with it: a command on one of them may move its parent or stop its children.
+        var others = await db.Cases
+            .Where(candidate => candidate.RootCaseId == target.RootCaseId && candidate.Id != caseId && candidate.Status == CaseStatus.Running)
+            .ToListAsync(cancellationToken);
+        var members = others.Append(target)
+            .OrderBy(member => member.Depth).ThenBy(member => member.StartedAt).ThenBy(member => member.BranchCode, StringComparer.Ordinal)
+            .ToList();
+        var works = new Dictionary<Guid, CaseWork>();
+        foreach (var member in members)
+        {
+            works[member.Id] = await WorkOfAsync(member, cancellationToken);
+        }
+
+        foreach (var member in members)
+        {
+            if (member.ParentCaseId is { } parentId && works.TryGetValue(parentId, out var parent))
+            {
+                parent.Attach(works[member.Id]);
+            }
+        }
+
+        return works[caseId];
+    }
+
+    private async Task<CaseWork> WorkOfAsync(WorkflowCase @case, CancellationToken cancellationToken)
+    {
+        var caseId = @case.Id;
         var tasks = await db.Tasks
             .Where(task => task.CaseId == caseId && (task.Status == WorkTaskStatus.Ready || task.Status == WorkTaskStatus.Reserved))
             .OrderBy(task => task.CreatedAt)
@@ -72,19 +99,23 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
 
     public void Track(CaseWork work, bool isNew)
     {
-        if (isNew)
+        ArgumentNullException.ThrowIfNull(work);
+        foreach (var member in work.Root.Tree())
         {
-            db.Cases.Add(work.Case);
+            if (member.IsNew || (isNew && ReferenceEquals(member, work)))
+            {
+                db.Cases.Add(member.Case);
+            }
+
+            db.Tasks.AddRange(member.NewTasks);
+            db.Jobs.AddRange(member.NewJobs);
+            db.History.AddRange(member.History);
+
+            // A timer armed and cancelled by the same command never existed for anyone else.
+            db.Timers.AddRange(member.NewTimers.Where(timer => timer.Status != TimerStatus.Cancelled));
+            db.KeptMessages.AddRange(member.NewMessages);
+            db.KeptMessages.RemoveRange(member.RemovedMessages);
         }
-
-        db.Tasks.AddRange(work.NewTasks);
-        db.Jobs.AddRange(work.NewJobs);
-        db.History.AddRange(work.History);
-
-        // A timer armed and cancelled by the same command never existed for anyone else.
-        db.Timers.AddRange(work.NewTimers.Where(timer => timer.Status != TimerStatus.Cancelled));
-        db.KeptMessages.AddRange(work.NewMessages);
-        db.KeptMessages.RemoveRange(work.RemovedMessages);
     }
 
     public async Task<IReadOnlyList<KeptMessage>> KeptForKeyAsync(string definitionKey, string scope, string businessKey, CancellationToken cancellationToken) =>
@@ -167,7 +198,7 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
 
     public async Task<IReadOnlyList<WorkflowCase>> ListCasesAsync(Guid? startedBy, int take, CancellationToken cancellationToken) =>
         await db.Cases.AsNoTracking()
-            .Where(@case => startedBy == null || @case.StartedBy == startedBy)
+            .Where(@case => @case.ParentCaseId == null && (startedBy == null || @case.StartedBy == startedBy))
             .OrderByDescending(@case => @case.StartedAt)
             .Take(take)
             .ToListAsync(cancellationToken);

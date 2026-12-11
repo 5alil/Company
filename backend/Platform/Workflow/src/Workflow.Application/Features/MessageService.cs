@@ -98,7 +98,7 @@ public sealed class MessageService(IWorkflowStore store, CaseRunner runner, Work
         }
 
         var sender = input.Sender is { } subject ? await runner.ActorAsync(subject, cancellationToken) : null;
-        var engine = await runner.ContextAsync(definition, input.Client, sender is null ? [] : [sender.Id], cancellationToken);
+        var engine = await runner.ContextAsync(definition, scope, input.Client, sender is null ? [] : [sender.Id], [], cancellationToken);
         var problems = CaseEngine.Problems(engine.Definition, message, out var declaration);
         if (problems.Length > 0 || declaration is null)
         {

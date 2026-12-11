@@ -677,6 +677,16 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                         .HasColumnType("RAW(16)")
                         .HasColumnName("ID");
 
+                    b.Property<string>("Arrivals")
+                        .IsRequired()
+                        .HasColumnType("NVARCHAR2(2000)")
+                        .HasColumnName("ARRIVALS");
+
+                    b.Property<string>("BranchCode")
+                        .HasMaxLength(100)
+                        .HasColumnType("NVARCHAR2(100)")
+                        .HasColumnName("BRANCH_CODE");
+
                     b.Property<string>("BusinessKey")
                         .HasMaxLength(128)
                         .HasColumnType("NVARCHAR2(128)")
@@ -705,9 +715,25 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                         .HasColumnType("NUMBER(10)")
                         .HasColumnName("DEF_VERSION");
 
+                    b.Property<int>("Depth")
+                        .HasColumnType("NUMBER(10)")
+                        .HasColumnName("DEPTH");
+
+                    b.Property<bool>("Detached")
+                        .HasColumnType("BOOLEAN")
+                        .HasColumnName("DETACHED");
+
                     b.Property<long>("EventSeq")
                         .HasColumnType("NUMBER(19)")
                         .HasColumnName("EVENT_SEQ");
+
+                    b.Property<int>("JoinArrived")
+                        .HasColumnType("NUMBER(10)")
+                        .HasColumnName("JOIN_ARRIVED");
+
+                    b.Property<int>("JoinExpected")
+                        .HasColumnType("NUMBER(10)")
+                        .HasColumnName("JOIN_EXPECTED");
 
                     b.Property<long>("LastSeq")
                         .HasColumnType("NUMBER(19)")
@@ -729,6 +755,19 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                         .HasColumnType("NVARCHAR2(100)")
                         .HasColumnName("OWNER");
 
+                    b.Property<Guid?>("ParentCaseId")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("PARENT_CASE_ID");
+
+                    b.Property<string>("ParentStep")
+                        .HasMaxLength(100)
+                        .HasColumnType("NVARCHAR2(100)")
+                        .HasColumnName("PARENT_STEP");
+
+                    b.Property<int>("ParentStepVisit")
+                        .HasColumnType("NUMBER(10)")
+                        .HasColumnName("PARENT_STEP_VISIT");
+
                     b.Property<string>("PreviousStep")
                         .HasMaxLength(100)
                         .HasColumnType("NVARCHAR2(100)")
@@ -737,6 +776,10 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                     b.Property<int>("Priority")
                         .HasColumnType("NUMBER(10)")
                         .HasColumnName("PRIORITY");
+
+                    b.Property<Guid>("RootCaseId")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("ROOT_CASE_ID");
 
                     b.Property<string>("Scope")
                         .IsRequired()
@@ -782,6 +825,11 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                         .HasColumnType("NUMBER(10)")
                         .HasColumnName("STEP_VISIT");
 
+                    b.Property<string>("TreeKey")
+                        .HasMaxLength(450)
+                        .HasColumnType("NVARCHAR2(450)")
+                        .HasColumnName("TREE_KEY");
+
                     b.Property<long>("Version")
                         .IsConcurrencyToken()
                         .HasColumnType("NUMBER(19)")
@@ -796,6 +844,9 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                         .IsUnique()
                         .HasDatabaseName("UX_CASES_OPEN_SLOT")
                         .HasFilter("\"OPEN_SLOT\" IS NOT NULL");
+
+                    b.HasIndex("RootCaseId")
+                        .HasDatabaseName("IX_CASES_ROOT");
 
                     b.HasIndex("StartedBy", "Status")
                         .HasDatabaseName("IX_CASES_STARTED_BY");
