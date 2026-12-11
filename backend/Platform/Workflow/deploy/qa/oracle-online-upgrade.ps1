@@ -48,6 +48,24 @@ grant create materialized view, create trigger, create table to workflow;
 insert into definitions (id,def_key,version,scope,owner,status,name_en,name_ar,uses_starter,document,document_hash,created_at,row_version)
 select sys_guid(),'demo.online.'||level,1,'*','demo','Draft','Online','Online',false,'initial-'||level,'test',systimestamp,1
 from dual connect by level <= 1000;
+declare
+    case_key raw(16) := sys_guid();
+    definition_key raw(16);
+begin
+    select id into definition_key from definitions where def_key='demo.online.1';
+    insert into cases(id,definition_id,def_key,def_version,owner,scope,status,step,step_visit,step_entered_at,
+        priority,data,step_actors,started_at,last_seq,event_seq,row_version,root_case_id)
+      values(case_key,definition_key,'demo.online.1',1,'demo','*','Running','CHECK',1,systimestamp,
+        1,'{}','{}',systimestamp,1,1,1,case_key);
+    insert into tasks(id,case_id,def_key,step,step_visit,title_en,title_ar,status,holder_only,priority,created_at,row_version)
+      values(sys_guid(),case_key,'demo.online.1','CHECK',1,'Check','Check','Ready',false,1,systimestamp,1);
+    insert into jobs(id,case_id,step,step_visit,job_type,input,status,attempt,deadline_at,created_at,row_version)
+      values(sys_guid(),case_key,'WORK',1,'demo.work','{}','Ready',1,systimestamp,systimestamp,1);
+    insert into history(id,case_id,seq,kind,at) values(sys_guid(),case_key,1,'CaseStarted',systimestamp);
+    insert into kept_messages(id,message_id,name,definition_key,scope,case_id,payload,received_at,expires_at)
+      values(sys_guid(),sys_guid(),'keep','demo.online.1','*',case_key,'{}',systimestamp,systimestamp+interval '1' day);
+end;
+/
 create table wf_upgrade_writes (n number primary key, at_time timestamp default systimestamp);
 create table wf_upgrade_window (started_at timestamp, ended_at timestamp);
 '@
@@ -59,6 +77,11 @@ declare finished number;
 begin
     for n in 1..100000 loop
         update definitions set document='committed-'||n,row_version=n where def_key='demo.online.1';
+        update cases set data='case-'||n,step_actors='actors-'||n,participants='people-'||n,arrivals='arrivals-'||n;
+        update tasks set inputs='task-'||n;
+        update jobs set input='input-'||n,result='result-'||n;
+        update history set inputs='history-'||n,details='details-'||n;
+        update kept_messages set payload='message-'||n;
         insert into wf_upgrade_writes(n) values(n);
         commit;
         if mod(n,10)=0 then
