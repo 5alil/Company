@@ -1,0 +1,54 @@
+# Workflow service: status
+
+What the Workflow service does today and what is still open. One row per point; change the mark in the same commit
+that changes the point. The design is in [WORKFLOW-PLAN.md](WORKFLOW-PLAN.md).
+
+Marks: ✅ built and tested · ⚠️ built, not proven · ❌ not built.
+"Tested" means the automated tests of `backend/Workflow.slnf`, which run on SQLite, unless the row says otherwise.
+
+Last update: 2026-12-11, branch `feature/workflow`.
+
+| # | Point | Mark | Note |
+|---|---|---|---|
+| 1 | Separate microservice with its own database schema | ✅ | |
+| 2 | HTTP API: definitions, cases, tasks, jobs, messages, directory | ✅ | |
+| 3 | Kafka commands in (consumer) | ✅ | |
+| 4 | Kafka events out (outbox, same transaction) | ✅ | |
+| 5 | Safe on several pods (row version, timer lease, job lease) | ✅ | |
+| 6 | Definitions: import, validate, publish, versions | ✅ | |
+| 7 | Cases: start, cancel, variables, history, business key | ✅ | |
+| 8 | Steps: start, end, task, job, wait, route | ✅ | |
+| 9 | Transitions: manual, automatic, timer, message, joined | ✅ | |
+| 10 | Conditions and set-variable effects | ✅ | |
+| 11 | Tasks: groups, claim, release, complete, due date | ✅ | |
+| 12 | Jobs: create, complete, fail | ✅ | |
+| 13 | Timers and the background worker | ✅ | |
+| 14 | Messages: apply, keep, refuse, start a case, no duplicates | ✅ | |
+| 15 | Parallel branches: join all, end early | ✅ | |
+| 16 | Parallel branches: join any, count, none | ⚠️ | Coded, no test |
+| 17 | Sub-cases (call another definition) | ✅ | |
+| 18 | Events for child cases, in order | ✅ | |
+| 19 | Directory: people, groups, managers | ✅ | |
+| 20 | Database migrations (5) | ⚠️ | Written, never applied to Oracle |
+| 21 | Dockerfile and Helm values | ⚠️ | Exist, never deployed |
+| 22 | Run on real Oracle, Kafka, identity server | ❌ | In progress: deploy to the Kubernetes test machine |
+| 23 | Tests over real HTTP and real Kafka | ❌ | |
+| 24 | Voting (several people on one step) | ✅ | |
+| 25 | Escalation (notify, reassign, move) | ✅ | Calendar time only, see 28 |
+| 26 | Delegate and reassign | ✅ | |
+| 27 | Automatic distribution, retain, queue endpoints | ❌ | |
+| 28 | Business calendars (working hours) | ❌ | |
+| 29 | Durations from settings, settings endpoints | ❌ | |
+| 30 | Notify effect on actions | ❌ | |
+| 31 | Incidents: raise, list, resolve | ✅ | A data error at case start leaves no incident |
+| 32 | Suspend, resume, move a case | ✅ | API only, no Kafka command |
+| 33 | Job retries, leases, timeouts | ✅ | |
+| 34 | Deadlock transition | ✅ | |
+| 35 | Move running cases to a new version | ❌ | |
+| 36 | Read rules per case | ❌ | |
+| 37 | Audit of definition changes | ❌ | |
+| 38 | Retention cleanup | ❌ | |
+| 39 | Client library for other systems | ❌ | Only a start |
+| 40 | OpenAPI and AsyncAPI files | ❌ | |
+| 41 | Background work behind one port, ready for an outside scheduler | ✅ | See the README of the service |
+| 42 | The outside scheduler (Hangfire) starting the rounds | ❌ | Waits for the Scheduler service |
