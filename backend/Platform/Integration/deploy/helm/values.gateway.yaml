@@ -1,0 +1,27 @@
+# Integration.Gateway on the shared chart (docs/INTEGRATION-PLAN.md §4, §14, §17): the only Integration host partners
+# reach (webhooks and inbound queries, phases I5-I6), on its own host name, never through Web.Bff. No gRPC, no
+# migrations.
+#   helm upgrade --install integration-gateway deploy/helm/platform-service \
+#     -f Platform/Integration/deploy/helm/values.gateway.yaml --set image.tag=<version> -n company
+service: integration-gateway
+image:
+  repository: registry.example.com/company/integration-gateway
+kafka:
+  user: integration-gateway
+migrations:
+  enabled: false
+# Same keys as integration-api-settings (connection string, Redis, master keys).
+envFromSecrets: [integration-gateway-settings]
+env:
+  Database__MaxPoolSize: "10"
+ingress:
+  enabled: true
+  annotations:
+    # Partner payloads are small (§14: 256 KB cap, checked again in the app).
+    nginx.ingress.kubernetes.io/proxy-body-size: "256k"
+  hosts:
+    - host: partners.example.com
+      paths: [/partners]
+  tls:
+    - hosts: [partners.example.com]
+      secretName: partners-example-com-tls

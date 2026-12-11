@@ -1,0 +1,15 @@
+# Integration.Worker on the shared chart (docs/INTEGRATION-PLAN.md §4, §17): async requests, retries, the inbound pump
+# and the outbox (phases I4-I6). No ingress, no gRPC, no migrations (integration-api's release migrates).
+#   helm upgrade --install integration-worker deploy/helm/platform-service \
+#     -f Platform/Integration/deploy/helm/values.worker.yaml --set image.tag=<version> -n company
+service: integration-worker
+image:
+  repository: registry.example.com/company/integration-worker
+kafka:
+  user: integration-worker
+migrations:
+  enabled: false
+# Same keys as integration-api-settings (connection string, Redis, master keys).
+envFromSecrets: [integration-worker-settings]
+env:
+  Database__MaxPoolSize: "20"

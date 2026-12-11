@@ -9,12 +9,13 @@ Backend solution organised by Domain-Driven Design: one isolated service per bou
 | `Platform/` | Platform services (Identity, Authorization, Audit, ...) + the `Platform.*.Client` packages used by services. |
 | `BFF/` | `Web.Bff`: Backend for Frontend built on YARP. |
 | `Tests/` | `Solution.ArchitectureTests`: enforces isolation between services; building-block tests; `Grpc.LoadBalancing.Probe` (a test gRPC caller). |
+| `Tools/` | Development and CI tools that play outside parties: `MockPartner` (a fake third party for the Integration service). |
 
 Per service: `Domain` → `BB.Domain` only; `Contracts` → nothing; `Application` → `Domain` + `Contracts` + `BB.Application`;
 `Infrastructure` → `Application` + `BB.Infrastructure` + `BB.Messaging`; `Api` (host) → `Application` + `Infrastructure` + `BB.Web/Security/Observability`.
 Cross-service references are allowed **only** to another service's `*.Contracts` or a `Platform.*.Client` package.
 
-Solution filters: `Sales.slnf`, `Inventory.slnf`, `Payments.slnf`, `Identity.slnf`, `Authorization.slnf`, `Audit.slnf`, `Notification.slnf`.
+Solution filters: `Sales.slnf`, `Inventory.slnf`, `Payments.slnf`, `Identity.slnf`, `Authorization.slnf`, `Audit.slnf`, `Notification.slnf`, `Integration.slnf`.
 
 ```
 dotnet build Company.sln
@@ -128,6 +129,36 @@ dotnet run --project Platform/Audit/src/Audit.Api            # migrations, then 
   (`delete from AUDITLOG.USERS where ID = <old id>`). `AUTHZ.USERS` can hold the same stale row (see docs/AUDIT-PLAN.md).
 - The filter values (`GET /facets`) are cached in memory for 5 minutes: a new service or action appears in the filter
   lists within that time.
+
+### Platform service: Integration (third parties)
+
+`Platform/Integration`, built as [docs/INTEGRATION-PLAN.md](../docs/INTEGRATION-PLAN.md) (phase I2 so far: skeleton,
+storage, connector SDK and management API). `Integration.Domain` (connections with settings and per-operation policies,
+encrypted secrets, capability bindings, partners, the calls log, async requests, inbound messages),
+`Integration.Application` (`Features/Connectors`, `Connections`, `Bindings`, `Secrets`), `Integration.Infrastructure`
+(Oracle `INTEGRATION` schema, AES-256-GCM secret protector, connector registry, config cache, seeding),
+`Integration.Connectors.Abstractions` (the connector SDK: a connector references only it and `Integration.Contracts`),
+`Integration.Connectors.MockPartner`, and three hosts: `Integration.Api` (management REST :5081, capability gRPC :5084),
+`Integration.Worker` (:5082) and `Integration.Gateway` (:5083, partners only; both health/readiness only in I2).
+`Tools/MockPartner` (:5099) is the fake vendor the mockpartner connector talks to.
+
+```
+docker exec company-oracle createAppUser INTEGRATION IntegrationDev123 FREEPDB1   # once
+dotnet run --project Tools/MockPartner --launch-profile http                       # :5099, Development only
+dotnet run --project Platform/Integration/src/Integration.Api --launch-profile http # :5081/:5084, migrates and seeds
+```
+
+- Permissions: `Integration.Connections.View`, `Integration.Connections.Manage`, `Integration.Secrets.Manage`,
+  `Integration.Payloads.View`, `Integration.Messages.Replay`.
+- Master keys: `Integration:Secrets:Keys` (id, base64 of 32 bytes, exactly one `Active`). Development has a throwaway
+  key; real environments get theirs from a Secret. Rotate: add a new active key, deploy,
+  `POST /integration/secrets/re-encrypt`, then remove the old key. The app refuses to start while a stored secret uses
+  a key id that is not configured.
+- Development seed (`Integration:Seed`): the `mockpartner` connection (base URL http://localhost:5099, API key
+  `mock-partner-dev-key`) and the bindings `party-verification` and `crm`. Only missing items are created.
+- No API returns a secret value: connections list secret names and dates only.
+- Live tests (two API instances on Oracle and Redis, the mock partner in memory):
+  `$env:COMPANY_INTEGRATION_LIVE_TESTS=1; dotnet test Platform/Integration/tests/Integration.IntegrationTests`.
 
 ### Enforcing permissions in a service (`Platform.Authorization.Client`)
 

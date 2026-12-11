@@ -1,0 +1,120 @@
+using BB.Caching;
+using BB.Infrastructure.Idempotency;
+using BB.Infrastructure.Persistence;
+using BB.Messaging;
+using BB.Messaging.Outbox;
+using Integration.Application.Abstractions;
+using Integration.Application.Features.Bindings.Queries;
+using Integration.Application.Features.Configuration;
+using Integration.Application.Features.Connections.Queries;
+using Integration.Connectors.Abstractions.Registration;
+using Integration.Domain.Bindings;
+using Integration.Domain.Calls;
+using Integration.Domain.Connections;
+using Integration.Domain.Partners;
+using Integration.Domain.Secrets;
+using Integration.Infrastructure.Caching;
+using Integration.Infrastructure.Connectors;
+using Integration.Infrastructure.Persistence;
+using Integration.Infrastructure.Persistence.ReadModels;
+using Integration.Infrastructure.Persistence.Repositories;
+using Integration.Infrastructure.Secrets;
+using Integration.Infrastructure.Seeding;
+using Integration.Infrastructure.Startup;
+using Integration.Infrastructure.Time;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
+using Platform.Audit.Client;
+using Platform.Audit.Client.Capture;
+
+namespace Integration.Infrastructure;
+
+/// <summary>
+/// The Integration infrastructure every host uses (Api, Worker, Gateway): Oracle (schema INTEGRATION) with the audit and
+/// outbox interceptors, the secret protector, the connector registry and the connectors' HTTP clients, the config and
+/// secret caches (BB.Caching), Kafka for the outbox, and the start-up check. Register the connectors
+/// (<c>services.AddConnector&lt;T&gt;()</c>) before calling it.
+/// </summary>
+public static class DependencyInjection
+{
+    public const string ConnectionStringName = "IntegrationDb";
+
+    public static IServiceCollection AddIntegrationInfrastructure(this IServiceCollection services, IConfiguration configuration)
+    {
+        var connectionString = configuration.GetPlatformConnectionString(ConnectionStringName);
+        var database = configuration.GetDatabaseOptions();
+
+        // Readiness fails while this pod cannot reach Oracle.
+        services.AddPlatformDatabaseReadiness<IntegrationDbContext>(configuration);
+        services.AddDbContext<IntegrationDbContext>((sp, options) => options
+            .UseOracle(connectionString, oracle =>
+            {
+                oracle.MigrationsHistoryTable("__EFMigrationsHistory", IntegrationDbContext.Schema);
+                oracle.CommandTimeout(database.CommandTimeoutSeconds());
+                oracle.UseOracleSQLCompatibility(OracleSQLCompatibility.DatabaseVersion23);
+            })
+            // Audit entries of changed connections, secrets (without values), bindings and partners go into the outbox
+            // of the same save; the outbox interceptor then wakes the Kafka publisher.
+            .AddInterceptors(sp.GetRequiredService<AuditSaveChangesInterceptor>(), sp.GetRequiredService<OutboxSaveChangesInterceptor>()));
+
+        services.AddIdempotencyStore<IntegrationDbContext>(configuration);
+        services.AddScoped<IUnitOfWork, UnitOfWork>();
+        services.AddScoped<IConnectionRepository, ConnectionRepository>();
+        services.AddScoped<ISecretRepository, SecretRepository>();
+        services.AddScoped<IBindingRepository, BindingRepository>();
+        services.AddScoped<IPartnerKeyRepository, PartnerKeyRepository>();
+        services.AddScoped<ICallRepository, CallRepository>();
+        services.AddScoped<IConnectionReadStore, ConnectionReadStore>();
+        services.AddScoped<IBindingReadStore, BindingReadStore>();
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton<IClock, SystemClock>();
+
+        AddSecrets(services, configuration);
+        AddConnectors(services);
+
+        // Runtime configuration: L1 per pod + Redis, invalidated through the backplane (docs/INTEGRATION-PLAN.md §10).
+        services.AddPlatformCaching(configuration, serviceName: "integration");
+        services.AddSingleton<IConnectionConfigStore, CachedConnectionConfigStore>();
+        services.AddSingleton<ISecretStore, CachedSecretStore>();
+
+        // Audit entries (and, from I4/I5, async results and inbound events) leave through Integration's own outbox.
+        services.AddKafkaMessaging(configuration);
+        services.AddKafkaOutbox<IntegrationDbContext>();
+        services.AddPlatformAudit(configuration, serviceName: "Integration");
+
+        services.AddHostedService<IntegrationStartupCheck>();
+        return services;
+    }
+
+    /// <summary>Integration.Api only: applies <c>Integration:Seed</c> at start (after the start-up check).</summary>
+    public static IServiceCollection AddIntegrationSeeding(this IServiceCollection services, IConfiguration configuration)
+    {
+        services.Configure<SeedOptions>(configuration.GetSection(SeedOptions.SectionName));
+        services.AddHostedService<IntegrationSeeder>();
+        return services;
+    }
+
+    private static void AddSecrets(IServiceCollection services, IConfiguration configuration)
+    {
+        services.AddOptions<SecretKeyOptions>().Bind(configuration.GetSection(SecretKeyOptions.SectionName)).ValidateOnStart();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<SecretKeyOptions>, SecretKeyOptionsValidator>());
+        services.AddSingleton<ISecretProtector, AesGcmSecretProtector>();
+    }
+
+    private static void AddConnectors(IServiceCollection services)
+    {
+        services.AddSingleton<ConnectorRegistry>();
+        services.AddSingleton<IConnectorCatalog>(sp => sp.GetRequiredService<ConnectorRegistry>());
+        services.AddScoped<IConnectionTestRunner, ConnectionTestRunner>();
+
+        // One named HTTP client per connector registered so far (AddConnector<T>() comes first).
+        var registered = services
+            .Where(d => d.ServiceType == typeof(RegisteredConnector) && d.ImplementationInstance is RegisteredConnector)
+            .Select(d => (RegisteredConnector)d.ImplementationInstance!)
+            .ToList();
+        services.AddConnectorHttpClients(new ConnectorRegistry(registered));
+    }
+}

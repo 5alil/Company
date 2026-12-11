@@ -1,0 +1,27 @@
+namespace MockPartner;
+
+/// <summary>
+/// Test controls (no API key: Development and CI only). <c>/admin/send-webhook</c> and <c>/admin/query-customer</c>
+/// (docs/INTEGRATION-PLAN.md §16) come with phases I5 and I6, when the Gateway has something to call.
+/// </summary>
+internal static class AdminEndpoints
+{
+    public static void MapAdminEndpoints(this WebApplication app)
+    {
+        var admin = app.MapGroup("/admin");
+        admin.MapGet("/mode", (MockPartnerState state) => Results.Ok(new ModeBody(state.Mode)));
+        admin.MapPut("/mode", (ModeBody body, MockPartnerState state) =>
+        {
+            state.Mode = body.Mode;
+            return Results.Ok(new ModeBody(state.Mode));
+        });
+        admin.MapGet("/stats", (MockPartnerState state) => Results.Ok(new { mode = state.Mode, requests = state.Counters, crmCustomers = state.Customers.Count }));
+        admin.MapPost("/reset", (MockPartnerState state) =>
+        {
+            state.Reset();
+            return Results.NoContent();
+        });
+    }
+}
+
+internal sealed record ModeBody(PartnerMode Mode);

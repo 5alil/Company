@@ -1,0 +1,22 @@
+using System.Text.Json.Serialization;
+using MockPartner;
+
+// The mock partner: a fake third party for the Integration service's reference flows (docs/INTEGRATION-PLAN.md §16).
+var builder = WebApplication.CreateBuilder(args);
+if (!builder.Environment.IsDevelopment() && !builder.Environment.IsEnvironment("CI"))
+{
+    throw new InvalidOperationException("MockPartner is a development and CI tool; it refuses to run in " + builder.Environment.EnvironmentName + ".");
+}
+
+builder.Services.AddOptions<MockPartnerOptions>().Bind(builder.Configuration.GetSection(MockPartnerOptions.SectionName))
+    .Validate(o => !string.IsNullOrWhiteSpace(o.ApiKey), "MockPartner:ApiKey is required.")
+    .ValidateOnStart();
+builder.Services.AddSingleton<MockPartnerState>();
+builder.Services.AddProblemDetails();
+builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.Converters.Add(new JsonStringEnumConverter(System.Text.Json.JsonNamingPolicy.CamelCase)));
+
+var app = builder.Build();
+app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "mockpartner" }));
+app.MapVendorEndpoints();
+app.MapAdminEndpoints();
+app.Run();

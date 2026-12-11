@@ -183,6 +183,53 @@ services:
       # Plain HTTP on localhost here; production serves HTTPS and keeps the default (true).
       BffAuth__SecureCookies: "false"
 
+  # Integration service (docs/INTEGRATION-PLAN.md phase I2): the management API twice (a change on one replica reaches the
+  # other through the Redis invalidation), the Worker and the Gateway once. The INTEGRATION schema is migrated by the
+  # development run of Integration.Api (or `dotnet Integration.Api.dll --migrate`); nothing here migrates or seeds.
+  # The master key is the development throwaway of appsettings.Development.json, so the rows the development run
+  # encrypted stay readable; a real environment gets its keys from a Secret. Outside Development the connection's base
+  # URL must be an allowed host of its connector: set the mockpartner connection to http://mockpartner:8080 to test it here.
+  integration-api:
+    <<: *dotnet-service
+    build:
+      context: .
+      dockerfile: Platform/Integration/deploy/Dockerfile
+    deploy:
+      replicas: 2
+    environment: &integration-env
+      <<: *dotnet-env
+      ConnectionStrings__IntegrationDb: User Id=INTEGRATION;Password=IntegrationDev123;Data Source=host.docker.internal:1521/FREEPDB1
+      Integration__Secrets__Keys__0__Id: dev-1
+      Integration__Secrets__Keys__0__Key: ZGV2LW9ubHktaW50ZWdyYXRpb24ta2V5LTMyYnl0ZXM=
+      Integration__Secrets__Keys__0__Active: "true"
+
+  integration-worker:
+    <<: *dotnet-service
+    build:
+      context: .
+      dockerfile: Platform/Integration/deploy/Dockerfile.worker
+    environment:
+      <<: *integration-env
+
+  integration-gateway:
+    <<: *dotnet-service
+    build:
+      context: .
+      dockerfile: Platform/Integration/deploy/Dockerfile.gateway
+    environment:
+      <<: *integration-env
+
+  # The fake third party (backend/Tools/MockPartner): Development only, never deployed. http://mockpartner:8080 inside
+  # the network; /admin/* for the test controls.
+  mockpartner:
+    build:
+      context: .
+      dockerfile: Tools/MockPartner/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+    networks: [multipod]
+    restart: unless-stopped
+
   # Phase I1 load-balancing check (multipod/grpc-lb-check.sh): a caller of Sales' gRPC Ping through BB.Grpc, as any
   # service would call it. Only with `--profile grpc-probe`; Probe__Mode, Probe__Calls, ... set per run.
   grpc-probe:

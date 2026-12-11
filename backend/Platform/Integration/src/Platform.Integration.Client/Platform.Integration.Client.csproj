@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+
+  <!-- What a business service references to use Integration (docs/INTEGRATION-PLAN.md §7-§9), with Integration.Contracts
+       and nothing else of Integration. Empty in phase I2; I3 adds the typed sync facade over the generated gRPC clients
+       (through BB.Grpc), I4 EnqueueAsync and the result handlers. -->
+  <ItemGroup>
+    <ProjectReference Include="..\Integration.Contracts\Integration.Contracts.csproj" />
+  </ItemGroup>
+
+</Project>

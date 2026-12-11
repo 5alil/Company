@@ -33,6 +33,9 @@ on top of that.
 | `Sales.Worker` | Sales background jobs (Hangfire): message purge, job history purge | 5088 | Oracle `SALES` (+ `HF_*` tables), Kafka, Redis |
 | `Inventory.Api` | Warehouses | 5071 | Oracle `INVENTORY`, Kafka, Redis |
 | `Inventory.Worker` | Inventory background jobs (Hangfire): message purge, job history purge | 5072 | Oracle `INVENTORY` (+ `HF_*` tables), Kafka, Redis |
+| `Integration.Api` | Third-party connections (management API); capability gRPC on its own port | 5081, gRPC 5084 | Oracle `INTEGRATION`, Kafka, Redis |
+| `Integration.Worker` / `Integration.Gateway` | Async calls and partner traffic (health only in phase I2) | 5082 / 5083 | Oracle `INTEGRATION`, Kafka, Redis |
+| `MockPartner` | Fake third party for Integration (Development and CI only) | 5099 | — |
 | Oracle Free 23 | One schema (user) per service | 1521 | — |
 | Kafka (KRaft) + Kafka UI | Events between services | 9092 / UI 8080 | — |
 | Valkey (Redis) + RedisInsight | Cache and coordination (two roles) | 6379 / UI 5540 | — |
@@ -52,7 +55,7 @@ Every service except Identity also checks the access token against Identity (`Au
   Elasticsearch/Kibana).
 - **.NET SDK 10.0.404** or a later 10.0.x (`backend/global.json`).
 - **Node.js 22 LTS** or newer, with npm.
-- Free ports: 1521, 5016, 5061, 5063, 5065, 5071, 5087, 5088, 5097, 5173, 5540, 6379, 8080, 9092 (and 5601, 9200 for logs;
+- Free ports: 1521, 5016, 5061, 5063, 5065, 5071, 5072, 5081-5084, 5086, 5087, 5088, 5097, 5099, 5173, 5540, 6379, 8080, 9092 (and 5601, 9200 for logs;
   3000, 9090 for metrics).
 
 ### 2.2 One-time setup
@@ -72,6 +75,7 @@ docker exec company-oracle createAppUser INVENTORY InventoryDev123 FREEPDB1
 docker exec company-oracle createAppUser IDENTITY IdentityDev123 FREEPDB1
 docker exec company-oracle createAppUser AUTHZ AuthzDev123 FREEPDB1
 docker exec company-oracle createAppUser AUDITLOG AuditDev123 FREEPDB1
+docker exec company-oracle createAppUser INTEGRATION IntegrationDev123 FREEPDB1
 ```
 
 **Kafka, Redis (and optionally the logs stack)**, from `backend/`:
@@ -114,6 +118,8 @@ cd ../frontend && npm install
    dotnet run --project Services/Sales/src/Sales.Api --launch-profile http                # :5087
    dotnet run --project Services/Sales/src/Sales.Worker --launch-profile http             # :5088  Sales jobs
    dotnet run --project Platform/Audit/src/Audit.Api                                      # :5097
+   dotnet run --project Platform/Integration/src/Integration.Api --launch-profile http    # :5081  third parties
+   dotnet run --project Tools/MockPartner --launch-profile http                           # :5099  fake vendor
    dotnet run --project Platform/Notification/src/Notification.Api --launch-profile http  # :5065  realtime
    dotnet run --project BFF/Web.Bff --launch-profile http                                 # :5016  gateway
    ```
@@ -265,6 +271,9 @@ docker build -f Services/Inventory/deploy/Dockerfile.worker -t <registry>/invent
 docker build -f Platform/Identity/deploy/Dockerfile       -t <registry>/identity-api:<version> .
 docker build -f Platform/Authorization/deploy/Dockerfile  -t <registry>/authz-api:<version> .
 docker build -f Platform/Audit/deploy/Dockerfile          -t <registry>/audit-api:<version> .
+docker build -f Platform/Integration/deploy/Dockerfile          -t <registry>/integration-api:<version> .
+docker build -f Platform/Integration/deploy/Dockerfile.worker   -t <registry>/integration-worker:<version> .
+docker build -f Platform/Integration/deploy/Dockerfile.gateway  -t <registry>/integration-gateway:<version> .
 docker build -f Platform/Notification/deploy/Dockerfile   -t <registry>/notification-api:<version> .
 docker build -f BFF/deploy/Dockerfile                     -t <registry>/web-bff:<version> .
 
@@ -289,7 +298,7 @@ dotnet ef migrations bundle --project Services/Sales/src/Sales.Infrastructure \
 ./efbundle-sales --connection "<SALES connection string>"
 ```
 
-Do the same for Inventory, Identity, Authorization and Audit. Notification has no database.
+Do the same for Inventory, Identity, Authorization, Audit and Integration (`Integration.Api` migrates the `INTEGRATION` schema). Notification has no database.
 
 **Sales.Worker** and **Inventory.Worker** (background jobs) share their service's migrations with its API and add the
 Hangfire tables (`HF_*`). The image's `--migrate` applies both, in that order, and the worker's chart release
@@ -317,6 +326,7 @@ before the first deploy:
 | `authz.effective-permissions.v1` | 12 | `cleanup.policy=compact` |
 | `notification.realtime.v1` | 6 | `retention.ms=3600000` |
 | `notification.realtime-topics.v1` | 3 | `cleanup.policy=compact` |
+| `integration.requests.v1` | 12 | — |
 | every `<topic>.dlq` | 1 | — |
 
 The partition count limits how many pods of one consumer group do work, and raising it later breaks per-key ordering:
@@ -332,13 +342,14 @@ secrets store, never from the image.**
 
 | Setting | Services | Value |
 |---|---|---|
-| `ConnectionStrings:<Name>Db` | Sales (`SalesDb`), Inventory (`InventoryDb`), Identity (`IdentityDb`), AuthZ (`AuthZDb`), Audit (`AuditDb`) | Oracle connection string for the service's own user |
+| `ConnectionStrings:<Name>Db` | Sales (`SalesDb`), Inventory (`InventoryDb`), Identity (`IdentityDb`), AuthZ (`AuthZDb`), Audit (`AuditDb`), Integration (`IntegrationDb`) | Oracle connection string for the service's own user |
 | `Kafka:BootstrapServers` | all | broker list |
 | `Authentication:Authority` | all except Identity | Identity's public issuer URL (HTTPS) |
-| `Redis:Environment` | Sales, Inventory, Audit, Identity, Web.Bff, Notification | key prefix, e.g. `stg` (never the same as another environment on the same Redis) |
+| `Redis:Environment` | Sales, Inventory, Audit, Identity, Web.Bff, Notification, Integration | key prefix, e.g. `stg` (never the same as another environment on the same Redis) |
 | `Redis:Cache:ConnectionString`, `Redis:Coordination:ConnectionString` | same | `host:6379,password=...,ssl=true` (password is required outside Development) |
 | `DataProtection:CertificatePath`, `DataProtection:CertificatePassword` | Web.Bff, Identity | a PFX (RSA) mounted from a secret; encrypts the cookie key ring at rest |
 | `Identity:Keys:SigningCertificatePath` / `...Password`, `Identity:Keys:EncryptionCertificatePath` / `...Password` | Identity | PFX files for token signing and encryption |
+| `Integration:Secrets:Keys:<n>:Id` / `Key` / `Active` | Integration (Api, Worker, Gateway) | master keys for connection secrets: base64 of 32 random bytes, exactly one active; keep a retired key until `POST /integration/secrets/re-encrypt` has run (the app refuses to start while a stored secret names an unknown key) |
 
 **Needed for sign-in to work:**
 

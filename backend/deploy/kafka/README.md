@@ -22,6 +22,9 @@ code cannot break a release. A service's inbox group (`Kafka:ConsumerGroupId`, e
 | audit-api | authz.permission-manifests.v1, audit.entries.v1.dlq, identity.users.v1.dlq, identity.security-events.v1.dlq | audit.entries.v1, identity.users.v1, identity.security-events.v1, authz.effective-permissions.v1 |
 | notification-api | (none) | notification.realtime.v1, notification.realtime-topics.v1, authz.effective-permissions.v1 |
 | web-bff | (none) | authz.effective-permissions.v1 |
+| integration-api | audit.entries.v1, authz.permission-manifests.v1 | authz.effective-permissions.v1 |
+| integration-worker | audit.entries.v1, integration.requests.v1.dlq | integration.requests.v1 |
+| integration-gateway | audit.entries.v1 | (none) |
 
 The YAML file is the source of truth; the table is a summary.
 
@@ -47,6 +50,7 @@ breaks per-key order for records in flight. `docker-compose.kafka.yml` uses the 
 | Topic | Partitions | Key |
 |---|---|---|
 | identity.users.v1, identity.security-events.v1, audit.entries.v1, authz.effective-permissions.v1 | 12 | user id, or record |
+| integration.requests.v1 | 12 | the caller's ordering key |
 | inventory.warehouses.v1, notification.realtime.v1 | 6 | entity id |
 | authz.permission-manifests.v1, notification.realtime-topics.v1 | 3 | service name |
 | every `.dlq` | 1 | (no order to keep) |
