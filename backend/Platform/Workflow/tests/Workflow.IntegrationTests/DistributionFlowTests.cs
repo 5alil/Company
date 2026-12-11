@@ -22,7 +22,7 @@ namespace Workflow.IntegrationTests;
 public sealed class DistributionFlowTests : IAsyncLifetime
 {
     /// <summary>An intake check from a queue that keeps the loads even, two tasks a person at most; the same person files it afterwards.</summary>
-    private const string Intake = """
+    internal const string Intake = """
         {
           "schemaVersion": 1,
           "key": "buying.intake",

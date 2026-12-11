@@ -26,6 +26,15 @@ public sealed class TaskService(IWorkflowStore store, CaseRunner runner, Definit
         return result.IsSuccess && result.Value.Work.Tasks.Any(task => task.Id == taskId && task.Assignee is not null);
     }
 
+    public Task<bool> ReturnAbsentAsync(Guid taskId, Guid caseId, Guid expectedHolder, CancellationToken cancellationToken) =>
+        store.WithPersonLockAsync(expectedHolder, async () =>
+        {
+            var changed = false;
+            var result = await runner.RunAsync(caseId, null, null, (context, work) =>
+                CaseEngine.ReturnAbsent(context, work, taskId, expectedHolder, out changed), cancellationToken);
+            return result.IsSuccess && changed;
+        }, cancellationToken);
+
     /// <summary>For who administers tasks: the open tasks, of every definition, of one, or of one of its queues.</summary>
     public async Task<IReadOnlyList<TaskDto>> OpenAsync(string? definitionKey, string? queueCode, int take, CancellationToken cancellationToken) =>
         [.. (await store.ListOpenTasksAsync(definitionKey, queueCode, Math.Clamp(take, 1, 200), cancellationToken)).Select(task => TaskDto.Of(task))];
@@ -33,13 +42,13 @@ public sealed class TaskService(IWorkflowStore store, CaseRunner runner, Definit
     /// <summary>The queues of the published definitions, with what waits in each and what is held.</summary>
     public async Task<IReadOnlyList<QueueDto>> QueuesAsync(CancellationToken cancellationToken)
     {
-        var counts = (await store.QueueCountsAsync(cancellationToken)).ToDictionary(row => (row.DefinitionKey, row.QueueCode), row => (row.Ready, row.Held));
+        var counts = (await store.QueueCountsAsync(cancellationToken)).ToDictionary(row => (row.DefinitionKey, row.Scope, row.QueueCode), row => (row.Ready, row.Held));
         return [.. (await store.ListDefinitionsAsync(cancellationToken))
             .Where(definition => definition.Status == DefinitionStatus.Published)
             .OrderBy(definition => definition.Key, StringComparer.Ordinal).ThenBy(definition => definition.Scope, StringComparer.Ordinal)
             .SelectMany(definition => definitions.Compile(definition).Document.Queues.OrEmpty().Select(queue =>
             {
-                var (ready, held) = counts.GetValueOrDefault((definition.Key, queue.Code));
+                var (ready, held) = counts.GetValueOrDefault((definition.Key, definition.Scope, queue.Code));
                 return new QueueDto(
                     definition.Key, definition.Scope, queue.Code, queue.Name.En, queue.Name.Ar,
                     queue.EffectiveDistribution.ToString(), queue.CapacityPerPerson, ready, held);
@@ -152,7 +161,8 @@ public sealed class JobService(IWorkflowStore store, CaseRunner runner, Workflow
             return Result.Failure(WorkflowErrors.Job.ResultInvalid);
         }
 
-        return await RunAsync(jobId, client, (context, work) => CaseEngine.CompleteJob(context, work, jobId, result, leaseToken), cancellationToken);
+        return await RunAsync(jobId, client, (context, work) => CaseEngine.CompleteJob(context, work, jobId, result, leaseToken), cancellationToken,
+            new ParkedFact(ParkedFact.CompletedJob, jobId, result.ToJson()));
     }
 
     public Task<Result> FailAsync(Guid jobId, string errorCode, string? message, string? client, CancellationToken cancellationToken) =>
@@ -166,7 +176,7 @@ public sealed class JobService(IWorkflowStore store, CaseRunner runner, Workflow
             jobId,
             client,
             (context, work) => CaseEngine.FailJob(context, work, jobId, failure.ErrorCode, failure.Message, failure.Retry, failure.Attempt, failure.LeaseToken),
-            cancellationToken);
+            cancellationToken, new ParkedFact(ParkedFact.FailedJob, jobId, failure.Message, failure.ErrorCode, failure.Retry));
     }
 
     /// <summary>
@@ -208,9 +218,9 @@ public sealed class JobService(IWorkflowStore store, CaseRunner runner, Workflow
         return await store.ExtendJobAsync(jobId, leaseToken, runner.Now, until, cancellationToken) ? Result.Success() : Result.Failure(WorkflowErrors.Job.LeaseLost);
     }
 
-    private async Task<Result> RunAsync(Guid jobId, string? client, Func<EngineContext, CaseWork, Result> command, CancellationToken cancellationToken) =>
+    private async Task<Result> RunAsync(Guid jobId, string? client, Func<EngineContext, CaseWork, Result> command, CancellationToken cancellationToken, ParkedFact fact) =>
         await store.CaseIdOfJobAsync(jobId, cancellationToken) is { } caseId
-            ? await runner.RunAsync(caseId, client, null, command, cancellationToken, useJobDefinition: true)
+            ? await runner.RunAsync(caseId, client, null, command, cancellationToken, useJobDefinition: true, fact: fact)
             : Result.Failure(WorkflowErrors.Job.NotFound);
 }
 
@@ -238,7 +248,11 @@ public sealed class DirectoryService(IWorkflowStore store, CaseRunner runner)
             return Result.Failure(WorkflowErrors.Person.NotFound);
         }
 
-        person.Active = active ?? person.Active;
+        if (active.HasValue && person.Active != active.Value)
+        {
+            person.InactiveSince = active.Value ? null : runner.Now;
+            person.Active = active.Value;
+        }
         person.AwayFrom = from?.UtcDateTime;
         person.AwayUntil = until?.UtcDateTime;
         person.Deputy = deputy;

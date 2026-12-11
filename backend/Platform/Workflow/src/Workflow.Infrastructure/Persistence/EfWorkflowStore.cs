@@ -60,7 +60,7 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
 
         // The open cases of its tree come with it: a command on one of them may move its parent or stop its children.
         var others = await db.Cases
-            .Where(candidate => candidate.RootCaseId == target.RootCaseId && candidate.Id != caseId && (candidate.Status == CaseStatus.Running || candidate.Status == CaseStatus.Suspended))
+            .Where(candidate => candidate.RootCaseId == target.RootCaseId && candidate.Id != caseId && (candidate.Status == CaseStatus.Running || candidate.Status == CaseStatus.Suspended || candidate.Status == CaseStatus.Faulted))
             .ToListAsync(cancellationToken);
         // A closed target may have closed ancestors. Include its path so authorization
         // and the tree revision always use the original root.
@@ -173,6 +173,7 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
     {
         var open = await db.Jobs.AsNoTracking()
             .Where(job => job.JobType == jobType && job.Parked == null
+                && db.Cases.Any(c => c.Id == job.CaseId && c.Status == CaseStatus.Running)
                 && (job.Status == WorkJobStatus.Ready || (job.Status == WorkJobStatus.Leased && job.LeaseUntil <= now)))
             .OrderBy(job => job.CreatedAt)
             .Take(max)
@@ -185,6 +186,7 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
             var token = Guid.NewGuid();
             var rows = await db.Jobs
                 .Where(row => row.Id == id && row.Parked == null
+                    && db.Cases.Any(c => c.Id == row.CaseId && c.Status == CaseStatus.Running)
                     && (row.Status == WorkJobStatus.Ready || (row.Status == WorkJobStatus.Leased && row.LeaseUntil <= now)))
                 .ExecuteUpdateAsync(
                     set => set
@@ -408,10 +410,11 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
             .Take(take)
             .ToListAsync(cancellationToken);
 
-    public async Task<IReadOnlyDictionary<Guid, QueueLoad>> QueueLoadsAsync(string definitionKey, string queueCode, CancellationToken cancellationToken)
+    public async Task<IReadOnlyDictionary<Guid, QueueLoad>> QueueLoadsAsync(string definitionKey, string scope, string queueCode, CancellationToken cancellationToken)
     {
         var rows = await db.Tasks.AsNoTracking()
-            .Where(task => task.DefinitionKey == definitionKey && task.QueueCode == queueCode && task.Assignee != null)
+            .Where(task => task.DefinitionKey == definitionKey && task.QueueCode == queueCode && task.Assignee != null
+                && db.Cases.Any(c => c.Id == task.CaseId && db.Definitions.Any(d => d.Id == c.DefinitionId && d.Scope == scope)))
             .GroupBy(task => task.Assignee)
             .Select(group => new
             {
@@ -450,18 +453,21 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
             .Take(take)
             .ToListAsync(cancellationToken);
 
-    public async Task<IReadOnlyList<(string DefinitionKey, string QueueCode, int Ready, int Held)>> QueueCountsAsync(CancellationToken cancellationToken) =>
+    public async Task<IReadOnlyList<(string DefinitionKey, string Scope, string QueueCode, int Ready, int Held)>> QueueCountsAsync(CancellationToken cancellationToken) =>
         [.. (await db.Tasks.AsNoTracking()
             .Where(task => task.QueueCode != null && (task.Status == WorkTaskStatus.Ready || task.Status == WorkTaskStatus.Reserved))
-            .GroupBy(task => new { task.DefinitionKey, task.QueueCode })
+            .Join(db.Cases, task => task.CaseId, c => c.Id, (task, c) => new { task, c.DefinitionId })
+            .Join(db.Definitions, row => row.DefinitionId, d => d.Id, (row, d) => new { row.task, d.Scope })
+            .GroupBy(row => new { row.task.DefinitionKey, row.Scope, row.task.QueueCode }, row => row.task)
             .Select(group => new
             {
                 group.Key.DefinitionKey,
                 group.Key.QueueCode,
+                group.Key.Scope,
                 Ready = group.Count(task => task.Status == WorkTaskStatus.Ready),
                 Held = group.Count(task => task.Status == WorkTaskStatus.Reserved),
             })
-            .ToListAsync(cancellationToken)).Select(row => (row.DefinitionKey, row.QueueCode!, row.Ready, row.Held))];
+            .ToListAsync(cancellationToken)).Select(row => (row.DefinitionKey, row.Scope, row.QueueCode!, row.Ready, row.Held))];
 
     public async Task<IReadOnlySet<string>> GroupsOfAsync(Guid subject, CancellationToken cancellationToken) =>
         (await db.Memberships.AsNoTracking().Where(membership => membership.Subject == subject).ToListAsync(cancellationToken))
@@ -480,6 +486,41 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
             .Where(relation => ids.Contains(relation.Subject))
             .Select(relation => new ManagerLink(relation.Subject, relation.Source, relation.Relation, relation.Manager))
             .ToListAsync(cancellationToken);
+    }
+
+    private IQueryable<Person> Absent(DateTime now) => db.People.Where(person => !person.Active ||
+        (person.AwayFrom != null && person.AwayFrom <= now && (person.AwayUntil == null || now < person.AwayUntil)));
+
+    public async Task<IReadOnlyDictionary<Guid, DateTime>> AbsentPeopleAsync(DateTime now, CancellationToken cancellationToken) =>
+        await Absent(now).AsNoTracking().Select(person => new { person.Subject, Since = person.Active
+            ? person.AwayFrom!.Value : (person.InactiveSince ?? person.UpdatedAt) })
+            .ToDictionaryAsync(person => person.Subject, person => person.Since, cancellationToken);
+
+    public async Task<IReadOnlyList<(Guid Task, Guid Case, Guid Holder)>> AbsentTasksAsync(
+        DateTime now, int offset, int take, CancellationToken cancellationToken) =>
+        [.. (await db.Tasks.AsNoTracking().Where(task => task.QueueCode != null && task.Status == WorkTaskStatus.Reserved
+                && Absent(now).Any(person => task.Assignee == person.Subject))
+            .OrderBy(task => task.CreatedAt).ThenBy(task => task.Id).Skip(offset).Take(take)
+            .Select(task => new { task.Id, task.CaseId, Holder = task.Assignee!.Value }).ToListAsync(cancellationToken))
+            .Select(task => (task.Id, task.CaseId, task.Holder))];
+
+    public async Task<bool> WithPersonLockAsync(Guid subject, Func<Task<bool>> operation, CancellationToken cancellationToken)
+    {
+        await using var transaction = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        if (db.Database.IsOracle())
+        {
+            // The holder can return from absence during a scan. Serialize this decision with directory updates.
+            await db.People.FromSqlInterpolated($"SELECT * FROM WORKFLOW.PEOPLE WHERE SUBJECT = {subject} FOR UPDATE")
+                .AsNoTracking().ToListAsync(cancellationToken);
+        }
+
+        var changed = await operation();
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+
+        return changed;
     }
 
     public Task<Person?> FindPersonAsync(Guid subject, CancellationToken cancellationToken) =>
@@ -606,7 +647,18 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
         return new RetentionSwept(cases, technical, incidents);
     }
 
-    public Task SaveAsync(CancellationToken cancellationToken) => db.SaveChangesAsync(cancellationToken);
+    public async Task SaveAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException error) when (error.GetBaseException() is Oracle.ManagedDataAccess.Client.OracleException oracle
+            && oracle.Errors.Cast<Oracle.ManagedDataAccess.Client.OracleError>().Any(item => item.Number == 20041))
+        {
+            throw new QueueCapacityException(error);
+        }
+    }
 
     public void Discard() => db.ChangeTracker.Clear();
 }

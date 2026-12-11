@@ -93,6 +93,8 @@ public sealed class EngineContext
     /// What each person has of the queues that distribute or limit their tasks, by <see cref="Distribution.QueueKey"/>,
     /// as the store knew it when the command began.
     /// </summary>
+    public IReadOnlyDictionary<Guid, DateTime> AbsentSince { get; init; } = new Dictionary<Guid, DateTime>();
+
     public IReadOnlyDictionary<string, IReadOnlyDictionary<Guid, QueueLoad>> Workload { get; init; } =
         new Dictionary<string, IReadOnlyDictionary<Guid, QueueLoad>>();
 
@@ -418,19 +420,6 @@ public static class EngineSupport
     public static IReadOnlyList<ValidationFinding> Check(DefinitionDocument document)
     {
         ArgumentNullException.ThrowIfNull(document);
-        var findings = new List<ValidationFinding>();
-        var queues = document.Queues.OrEmpty();
-        for (var i = 0; i < queues.Count; i++)
-        {
-            if (queues[i].ReturnAfterAbsence is not null)
-            {
-                findings.Add(ValidationFinding.Warning(
-                    ValidationCodes.WF001,
-                    DefinitionPath.Root.Property("queues").Index(i).Property("returnAfterAbsence"),
-                    "This version of the engine does not take a task back from a person who is away: 'returnAfterAbsence' is read and not acted on."));
-            }
-        }
-
-        return findings;
+        return [];
     }
 }

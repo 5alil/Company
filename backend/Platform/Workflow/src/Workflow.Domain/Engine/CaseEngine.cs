@@ -153,6 +153,33 @@ public static class CaseEngine
             return Result.Success();
         });
 
+    public static Result ReturnAbsent(EngineContext context, CaseWork work, Guid taskId, Guid expectedHolder, out bool changed)
+    {
+        changed = false;
+        var task = work.Tasks.FirstOrDefault(candidate => candidate.Id == taskId);
+        if (work.Case.Status != CaseStatus.Running || task?.Status != WorkTaskStatus.Reserved || task.Assignee != expectedHolder ||
+            !context.AbsentSince.TryGetValue(expectedHolder, out var since) ||
+            context.Of(work.Case).Compiled.FindQueue(task.QueueCode)?.ReturnAfterAbsence is not { } grace)
+        {
+            return Result.Success();
+        }
+
+        var returned = false;
+        var result = new Run(context, work, null).Working(run =>
+        {
+            if (context.Now - since < run.Duration(grace))
+            {
+                return Result.Success();
+            }
+
+            run.Release(task, expectedHolder, "Absence");
+            returned = true;
+            return Result.Success();
+        });
+        changed = result.IsSuccess && returned;
+        return result;
+    }
+
     /// <summary>The holder gives a task back to its candidates.</summary>
     public static Result Release(EngineContext context, CaseWork work, Guid taskId, Actor actor) =>
         new Run(context, work, actor).Working(run =>
@@ -173,17 +200,7 @@ public static class CaseEngine
                 return WorkflowErrors.Task.NotHolder;
             }
 
-            task.Status = WorkTaskStatus.Ready;
-            task.Assignee = null;
-            task.AssignedAt = null;
-            task.Version++;
-            task.AwaitsAllocation = task.QueueCode is { } queue && context.Of(work.Case).Compiled.FindQueue(queue) is { IsPush: true };
-            run.Line(HistoryKind.TaskReleased, line =>
-            {
-                line.TaskId = task.Id;
-                line.Subject = actor.Id;
-            });
-            run.Tell(FactKind.TaskReleased, fact => fact with { Task = task, Subject = actor.Id, Cause = "Released" });
+            run.Release(task, actor.Id, "Released");
             return Result.Success();
         });
 
@@ -212,6 +229,7 @@ public static class CaseEngine
                 return WorkflowErrors.Task.NotCandidate;
             }
 
+            if (!run.Admits(task, to)) return WorkflowErrors.Task.CapacityReached;
             task.DelegatedBy = actor.Id;
             run.Hand(task, to, HistoryKind.TaskDelegated, "Delegated", comment);
             return Result.Success();
@@ -249,6 +267,7 @@ public static class CaseEngine
 
                 if (task.Assignee != person)
                 {
+                    if (!run.Admits(task, person)) return WorkflowErrors.Task.CapacityReached;
                     task.DelegatedBy = null;
                     run.Hand(task, person, HistoryKind.TaskReassigned, "Reassigned", reason);
                 }
@@ -401,6 +420,7 @@ public static class CaseEngine
 
             foreach (var member in waiting)
             {
+                if (member.Case.Status != CaseStatus.Running) continue;
                 var target = run.For(member);
                 target.OfferKept();
                 target.Advance();
@@ -648,12 +668,18 @@ public static class CaseEngine
     /// Writes down a data error that refused a trigger. Nothing of the trigger was kept, so the incident is recorded
     /// on the case as it was read again.
     /// </summary>
-    public static Result RecordFault(EngineContext context, CaseWork work, string cause, string details) =>
+    public static Result RecordFault(EngineContext context, CaseWork work, string cause, string details, ParkedFact? fact = null) =>
         new Run(context, work, null).Guarded(run =>
         {
             if (work.Case.IsOpen)
             {
-                run.Raise(IncidentKind.MoveFailed, cause, null, details);
+                var incident = run.Raise(IncidentKind.MoveFailed, cause, fact?.Id, details);
+                incident.TriggerKind = fact?.Kind ?? "Command";
+                if (fact is not null)
+                {
+                    incident.ParkedFactJson = System.Text.Json.JsonSerializer.Serialize(fact);
+                    run.Hold(cause, fault: true);
+                }
             }
 
             return Result.Success();
@@ -672,12 +698,71 @@ public static class CaseEngine
         });
 
     /// <summary>An operator says the cause of an incident is gone: the engine tries again what the incident stopped.</summary>
-    public static Result ResolveIncident(EngineContext context, CaseWork work, Guid incidentId, Actor? actor) =>
-        new Run(context, work, actor).Working(run =>
+    public static Result ResolveIncident(EngineContext context, CaseWork work, Guid incidentId, Actor? actor)
+    {
+        var incident = work.Incidents.FirstOrDefault(candidate => candidate.Id == incidentId && candidate.IsOpen);
+        if (incident is null) return Result.Failure(WorkflowErrors.Incident.NotFound);
+        if (incident.ParkedFactJson is null)
         {
-            var incident = work.Incidents.FirstOrDefault(candidate => candidate.Id == incidentId && candidate.IsOpen);
-            return incident is null ? Result.Failure(WorkflowErrors.Incident.NotFound) : run.Repair(incident);
+            return new Run(context, work, actor).Working(run => run.Repair(incident));
+        }
+
+        var fact = System.Text.Json.JsonSerializer.Deserialize<ParkedFact>(incident.ParkedFactJson);
+        if (fact is null || work.Case.Status != CaseStatus.Faulted || work.Case.StepVisit != incident.StepVisit || fact.Id != incident.RefId)
+        {
+            return Result.Failure(WorkflowErrors.Incident.StillFailing);
+        }
+
+        // A refused replay discards the release and preserves the original fact in the same unit of work.
+        var released = new Run(context, work, actor).Guarded(run =>
+        {
+            run.Unhold("Fault repaired", fault: true);
+            return Result.Success();
         });
+        if (released.IsFailure) return released;
+
+        Result replay;
+        if (fact.Kind == ParkedFact.Delivery)
+        {
+            replay = Deliver(context, work, new IncomingMessage(fact.Id, fact.Name!, DataValue.Parse(fact.Data!)));
+        }
+        else if (fact.Kind == ParkedFact.DueTimer && work.Timers.Any(timer => timer.Id == fact.Id && timer.IsPending))
+        {
+            replay = FireTimer(context, work, fact.Id);
+        }
+        else if (work.Jobs.FirstOrDefault(job => job.Id == fact.Id && job.IsOpen && job.StepVisit == incident.StepVisit) is { } job &&
+                 fact.Kind is ParkedFact.CompletedJob or ParkedFact.FailedJob)
+        {
+            replay = new Run(context, work, actor).Guarded(run =>
+            {
+                if (fact.Kind == ParkedFact.CompletedJob)
+                {
+                    run.Finish(job, DataValue.Parse(fact.Data!));
+                }
+                else
+                {
+                    run.Fail(job, fact.Name!, fact.Data, fact.Retry);
+                }
+                return Result.Success();
+            });
+        }
+        else
+        {
+            replay = Result.Failure(WorkflowErrors.Incident.StillFailing);
+        }
+
+        if (replay.IsFailure)
+        {
+            return Result.Failure(WorkflowErrors.Incident.StillFailing with { Message = replay.Errors.First().Message });
+        }
+
+        return new Run(context, work, actor).Guarded(run =>
+        {
+            if (incident.IsOpen) run.Settle(incident, "Resolved");
+            incident.ParkedFactJson = null;
+            return Result.Success();
+        });
+    }
 
     /// <summary>
     /// A client system reports the result of a job, from whichever attempt: work done is work done. The case leaves
@@ -1688,11 +1773,11 @@ public static class CaseEngine
                 TaskAssignment.Retain when Retained(block) is { } last && Admits(task, last) => last,
                 _ => null,
             };
-            if (holder is { } single)
+            if (holder is { } single && !_context.AbsentSince.ContainsKey(single) && Admits(task, single) && !Barred(single))
             {
                 Assign(task, single, HistoryKind.TaskAllocated, assignment == TaskAssignment.Retain ? "Retained" : "Allocated");
             }
-            else if (queue is { IsPush: true } && assignment is TaskAssignment.Distribute or TaskAssignment.Retain)
+            else if (queue is { IsPush: true } && assignment != TaskAssignment.Offer)
             {
                 // Nobody free leaves the task Ready: the distribution round gives it out when someone is.
                 task.AwaitsAllocation = true;
@@ -1705,6 +1790,20 @@ public static class CaseEngine
         }
 
         /// <summary>Gives a waiting task to the person its queue's strategy picks; false when nobody is free.</summary>
+        public TimeSpan Duration(DurationSpec spec) => Period(spec) ?? throw new EngineDataException("Missing absence grace.", "DeadlineUnresolved");
+
+        public void Release(WorkTask task, Guid previous, string cause)
+        {
+            task.Status = WorkTaskStatus.Ready;
+            task.Assignee = null;
+            task.AssignedAt = null;
+            task.DelegatedBy = null;
+            task.Version++;
+            task.AwaitsAllocation = _definition.FindQueue(task.QueueCode) is { IsPush: true };
+            Line(HistoryKind.TaskReleased, line => { line.TaskId = task.Id; line.Subject = previous; line.ReasonCode = cause; });
+            Tell(FactKind.TaskReleased, fact => fact with { Task = task, Subject = previous, Cause = cause });
+        }
+
         public bool Distribute(WorkTask task)
         {
             if (_definition.FindStep(task.Step)?.Task is not { } block || _definition.FindQueue(task.QueueCode) is not { IsPush: true } queue)
@@ -1713,11 +1812,13 @@ public static class CaseEngine
             }
 
             var people = People(block.Actors ?? queue.Audience, task, members: true);
+            people.RemoveAll(person => _context.AbsentSince.ContainsKey(person) || Barred(person));
             if (people.Count == 0 && block.Fallback is { } fallback)
             {
                 people = People(fallback, task, members: true);
             }
 
+            people.RemoveAll(person => _context.AbsentSince.ContainsKey(person) || Barred(person));
             if (Distribution.Choose(queue.EffectiveDistribution, people, Loads(queue.Code), queue.CapacityPerPerson) is not { } chosen)
             {
                 return false;
@@ -1738,7 +1839,7 @@ public static class CaseEngine
         /// </summary>
         private Dictionary<Guid, QueueLoad> Loads(string queueCode)
         {
-            var loads = _context.Workload.GetValueOrDefault(Distribution.QueueKey(Case.DefinitionKey, queueCode)) is { } stored
+            var loads = _context.Workload.GetValueOrDefault(Distribution.QueueKey(Case.DefinitionId, queueCode)) is { } stored
                 ? new Dictionary<Guid, QueueLoad>(stored)
                 : [];
             foreach (var given in _work.Root.Tree()
@@ -2210,7 +2311,7 @@ public static class CaseEngine
                     task.DelegatedBy = null;
                     task.Version++;
                     Escalated();
-                    if (candidates is [(CandidateKind.User, var only)])
+                    if (candidates is [(CandidateKind.User, var only)] && Admits(task, Guid.Parse(only)))
                     {
                         Hand(task, Guid.Parse(only), HistoryKind.TaskReassigned, "Reassigned", null);
                     }
@@ -2436,11 +2537,14 @@ public static class CaseEngine
 
         /// <summary>A command of a person or an operator that needs a running tree.</summary>
         public Result Working(Func<Run, Answer> command) =>
-            Suspended ? Result.Failure(WorkflowErrors.Case.Suspended) : Guarded(command);
+            Suspended ? Result.Failure(WorkflowErrors.Case.Suspended)
+            : Case.Status == CaseStatus.Faulted || _work.Root.Case.Status == CaseStatus.Faulted
+                ? Result.Failure(WorkflowErrors.Case.Faulted)
+                : Guarded(command);
 
-        public void Hold(string reason)
+        public void Hold(string reason, bool fault = false)
         {
-            Case.Status = CaseStatus.Suspended;
+            Case.Status = fault ? CaseStatus.Faulted : CaseStatus.Suspended;
             foreach (var task in _work.Tasks.Where(task => task.Status is WorkTaskStatus.Ready or WorkTaskStatus.Reserved))
             {
                 task.ResumeStatus = task.Status;
@@ -2457,11 +2561,12 @@ public static class CaseEngine
                 timer.Version++;
             }
 
+            if (fault) return;
             Line(HistoryKind.CaseSuspended, line => line.CommentText = reason);
             Tell(FactKind.CaseSuspended, fact => fact with { Reason = reason });
         }
 
-        public void Unhold(string? reason)
+        public void Unhold(string? reason, bool fault = false)
         {
             Case.Status = CaseStatus.Running;
             foreach (var task in _work.Tasks.Where(task => task.Status == WorkTaskStatus.Suspended))
@@ -2489,6 +2594,7 @@ public static class CaseEngine
                 }
             }
 
+            if (fault) return;
             Line(HistoryKind.CaseResumed, line => line.CommentText = reason);
             Tell(FactKind.CaseResumed, fact => fact);
         }
@@ -2705,6 +2811,8 @@ public static class CaseEngine
                     timer.Version++;
                     break;
 
+                case IncidentKind.MoveFailed when incident.TriggerKind == "Command":
+                    break;
                 default:
                     // Legacy MoveFailed incidents have no persisted fact to replay.
                     // A successful retry of the originating command settles them when the visit ends.

@@ -9,6 +9,8 @@ public sealed class Person(Guid subject, string? displayName, DateTime updatedAt
 
     public bool Active { get; set; } = true;
 
+    public DateTime? InactiveSince { get; set; }
+
     public DateTime? AwayFrom { get; set; }
 
     public DateTime? AwayUntil { get; set; }

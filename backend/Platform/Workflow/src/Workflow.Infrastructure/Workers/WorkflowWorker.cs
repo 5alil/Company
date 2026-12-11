@@ -19,6 +19,7 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
     public const string Messages = "messages";
     public const string Retention = WorkflowJobs.Retention;
     public const string Distribution = "distribution";
+    public const string Absence = "absence";
     public const string Migrations = WorkflowJobs.Migrations;
 
     /// <summary>How many closed trees one pass deletes; the next pass takes the next ones.</summary>
@@ -31,6 +32,7 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
         new(Timers, options.Workers.TimerPollSeconds, "Fires the timers that are due: timer transitions, task deadlines, escalation entries, job timeouts and job retries."),
         new(Messages, options.Messages.PendingPassSeconds, "Drops the kept messages that expired, and gives the ones kept for a business key to the case that opened for it."),
         new(Distribution, options.Distribution.PassSeconds, "Gives the waiting tasks of push queues to the people who are free, the most urgent first."),
+        new(Absence, options.Distribution.AbsenceSeconds, "Returns queued work after its holder's absence grace period."),
         new(Migrations, options.Workers.MigrationPassSeconds, "Moves the cases of the running migration plans to their new version, a batch a pass. One pod at a time."),
         new(Retention, 3600, "Deletes what the Retention settings no longer keep: closed cases with all their rows, technical rows, resolved incidents. One pod at a time."),
     ];
@@ -65,6 +67,7 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
             Messages => await OfferKeptMessagesAsync(cancellationToken, budget),
             Retention => await SweepAsync(cancellationToken, budget),
             Distribution => await DistributeAsync(cancellationToken, budget),
+            Absence => await ReturnAbsentAsync(cancellationToken, budget),
             Migrations => await MigrateAsync(cancellationToken, budget),
             _ => null,
         };
@@ -176,6 +179,37 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
     /// work: of two pods that try the same task, the row version of its case lets one through. Answers how many
     /// tasks found their person.
     /// </summary>
+    public async Task<int> ReturnAbsentAsync(CancellationToken cancellationToken, RoundBudget? budget = null)
+    {
+        var count = 0;
+        var offset = 0;
+        var size = options.Distribution.BatchPerQueue;
+        while (budget?.Expired() != true)
+        {
+            var page = await InScopeAsync(store => store.AbsentTasksAsync(time.GetUtcNow().UtcDateTime, offset, size, cancellationToken));
+            foreach (var row in page)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await using var unit = scopes.CreateAsyncScope();
+                try
+                {
+                    if (await unit.ServiceProvider.GetRequiredService<TaskService>().ReturnAbsentAsync(row.Task, row.Case, row.Holder, cancellationToken))
+                    {
+                        count++;
+                        continue;
+                    }
+                }
+                catch (DbUpdateConcurrencyException)
+                {
+                    logger.LogDebug("Holder of task {TaskId} changed during absence review", row.Task);
+                }
+                offset++;
+            }
+            if (page.Count < size) break;
+        }
+        return count;
+    }
+
     public async Task<int> DistributeAsync(CancellationToken cancellationToken, RoundBudget? budget = null)
     {
         var waiting = await InScopeAsync(store => store.TasksAwaitingAllocationAsync(options.Distribution.BatchPerQueue, cancellationToken));

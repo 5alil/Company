@@ -476,6 +476,10 @@ public sealed class Incident
 
     public string? Details { get; internal set; }
 
+    public string? TriggerKind { get; internal set; }
+
+    public string? ParkedFactJson { get; internal set; }
+
     /// <summary>How many times the same thing happened while the incident was open.</summary>
     public int Occurrences { get; internal set; }
 

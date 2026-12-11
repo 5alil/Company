@@ -78,7 +78,7 @@ public sealed class MessageService(IWorkflowStore store, CaseRunner runner, Work
                     outcome = delivered.Value;
                     return Result.Success();
                 },
-                cancellationToken);
+                cancellationToken, fact: new ParkedFact(ParkedFact.Delivery, message.MessageId, message.Payload.ToJson(), message.Name));
             if (run.IsFailure)
             {
                 // A refusal writes nothing, so a refused message can be sent again with the same id.
@@ -147,7 +147,7 @@ public sealed class TimerService(IWorkflowStore store, CaseRunner runner)
         var run = await runner.RunAsync(caseId, null, null, (context, work) =>
             claim is null || work.Timers.Any(timer => timer.Id == timerId && timer.LeaseOwner == claim && timer.LeaseUntil > context.Now)
                 ? CaseEngine.FireTimer(context, work, timerId)
-                : Result.Failure(WorkflowErrors.Job.LeaseLost), cancellationToken);
+                : Result.Failure(WorkflowErrors.Job.LeaseLost), cancellationToken, fact: new ParkedFact(ParkedFact.DueTimer, timerId));
         return run.IsSuccess ? Result.Success() : Result.Failure([.. run.Errors]);
     }
 

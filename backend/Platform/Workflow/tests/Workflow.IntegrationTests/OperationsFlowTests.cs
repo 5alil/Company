@@ -192,7 +192,7 @@ public sealed class OperationsFlowTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_data_error_refuses_the_command_and_leaves_one_incident_that_counts_the_repeats()
+    public async Task An_accepted_job_result_is_parked_once_and_a_failed_replay_preserves_the_original()
     {
         var id = await ToPay("ST-5");
         var jobId = await JobId(id);
@@ -200,19 +200,23 @@ public sealed class OperationsFlowTests : IAsyncLifetime
         // The result is not the receipt the definition declares.
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            var refused = await In(services => services.GetRequiredService<JobService>().CompleteAsync(jobId, "5", null, default));
-            Assert.Equal(WorkflowErrors.Action.DataError.Code, Assert.Single(refused.Errors).Code);
+            var accepted = await In(services => services.GetRequiredService<JobService>().CompleteAsync(jobId, "5", null, default));
+            Assert.True(accepted.IsSuccess);
         }
 
         var stuck = await Case(id);
-        Assert.Equal(("Running", "PAY"), (stuck.Status, stuck.Step));
+        Assert.Equal(("Faulted", "PAY"), (stuck.Status, stuck.Step));
         var incident = Assert.Single(stuck.Incidents);
-        Assert.Equal(("MoveFailed", "ValueInvalid", 2), (incident.Kind, incident.Cause, incident.Occurrences));
+        Assert.Equal(("MoveFailed", "ValueInvalid", 1), (incident.Kind, incident.Cause, incident.Occurrences));
 
-        // The right result goes through, and leaving the step closes the incident.
-        Assert.True((await In(services => services.GetRequiredService<JobService>().CompleteAsync(jobId, Receipt, null, default))).IsSuccess);
-        Assert.Equal("PAID", (await Case(id)).Outcome);
-        Assert.Equal("StepLeft", Assert.Single(await Incidents(all: true)).Resolution);
+        var different = await In(services => services.GetRequiredService<JobService>().CompleteAsync(jobId, Receipt, null, default));
+        Assert.Equal(WorkflowErrors.Case.Faulted, Assert.Single(different.Errors));
+        var repair = await In(services => services.GetRequiredService<OperationsService>().ResolveIncidentAsync(incident.Id, Requester, default));
+        Assert.Equal(WorkflowErrors.Incident.StillFailing.Code, Assert.Single(repair.Errors).Code);
+        var stored = await In(services => services.GetRequiredService<WorkflowDbContext>().Incidents.SingleAsync(row => row.Id == incident.Id));
+        var fact = System.Text.Json.JsonSerializer.Deserialize<ParkedFact>(stored.ParkedFactJson!);
+        Assert.Equal(new ParkedFact(ParkedFact.CompletedJob, jobId, "5"), fact);
+        Assert.Equal("Faulted", (await Case(id)).Status);
     }
 
     [Fact]

@@ -8,6 +8,7 @@ public enum CaseStatus
 
     /// <summary>Stopped for a while by an operator: nothing moves until it is resumed.</summary>
     Suspended,
+    Faulted,
 }
 
 /// <summary>One run of a definition version. Only the engine changes it.</summary>
@@ -85,7 +86,7 @@ public sealed class WorkflowCase : BB.Domain.IVersioned
     public long Version { get; internal set; }
 
     /// <summary>Not closed: running, or suspended for a while.</summary>
-    public bool IsOpen => Status is CaseStatus.Running or CaseStatus.Suspended;
+    public bool IsOpen => Status is CaseStatus.Running or CaseStatus.Suspended or CaseStatus.Faulted;
 
     /// <summary>The Kafka key of everything about this case: one partition, so one order.</summary>
     /// <summary>The first case of the tree; a root names itself.</summary>

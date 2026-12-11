@@ -87,11 +87,13 @@ public sealed class CaseRunner(
         ArgumentNullException.ThrowIfNull(otherDefinitions);
         var main = definitions.Compile(definition);
         var readsSettings = ReadsSettings(definition);
+        var scopes = new Dictionary<Guid, string> { [definition.Id] = definition.Scope };
         var pinned = new Dictionary<Guid, PinnedDefinition>();
         foreach (var id in otherDefinitions.Where(id => id != definition.Id).Distinct())
         {
             var other = await store.FindDefinitionAsync(id, cancellationToken)
                 ?? throw new InvalidOperationException($"A case of the tree is pinned to definition {id}, which does not exist.");
+            scopes[id] = other.Scope;
             pinned[id] = new PinnedDefinition(other.Id, other.Version, definitions.Compile(other));
             readsSettings |= ReadsSettings(other);
         }
@@ -118,6 +120,7 @@ public sealed class CaseRunner(
                 }
 
                 var entry = new PinnedDefinition(target.Id, target.Version, definitions.Compile(target));
+                scopes[target.Id] = target.Scope;
                 callable[name] = entry;
                 pending.Enqueue(entry.Compiled);
                 readsSettings |= ReadsSettings(target);
@@ -158,14 +161,14 @@ public sealed class CaseRunner(
             [.. tree.Values.SelectMany(compiled => compiled.RecipientGroups).Distinct(StringComparer.Ordinal)], cancellationToken);
 
         var workload = new Dictionary<string, IReadOnlyDictionary<Guid, QueueLoad>>(StringComparer.Ordinal);
-        foreach (var compiled in tree.Values)
+        foreach (var (id, compiled) in tree)
         {
             foreach (var queue in compiled.LoadedQueues)
             {
-                var key = Distribution.QueueKey(compiled.Key, queue);
+                var key = Distribution.QueueKey(id, queue);
                 if (!workload.ContainsKey(key))
                 {
-                    workload[key] = await store.QueueLoadsAsync(compiled.Key, queue, cancellationToken);
+                    workload[key] = await store.QueueLoadsAsync(compiled.Key, scopes[id], queue, cancellationToken);
                 }
             }
         }
@@ -192,6 +195,7 @@ public sealed class CaseRunner(
             Calendars = calendars,
             Members = members,
             Workload = workload,
+            AbsentSince = await store.AbsentPeopleAsync(Now, cancellationToken),
         };
     }
 
@@ -278,7 +282,7 @@ public sealed class CaseRunner(
         Actor? actor,
         Func<EngineContext, CaseWork, Result> command,
         CancellationToken cancellationToken,
-        bool useJobDefinition = false, ExpectedWorkflowVersion? expected = null, Guid? taskId = null)
+        bool useJobDefinition = false, ExpectedWorkflowVersion? expected = null, Guid? taskId = null, ParkedFact? fact = null)
     {
         ArgumentNullException.ThrowIfNull(command);
         var loaded = await LoadAsync(caseId, client, actor, cancellationToken);
@@ -319,11 +323,25 @@ public sealed class CaseRunner(
             }
         }
 
+        var version = found.Work.Root.Case.Version;
+        if (fact is not null && found.Work.Case.Status == CaseStatus.Faulted)
+        {
+            if (found.Work.Incidents.Any(incident => incident.IsOpen && incident.RefId == fact.Id && incident.ParkedFactJson ==
+                System.Text.Json.JsonSerializer.Serialize(fact))) return found;
+            return WorkflowErrors.Case.Faulted;
+        }
         var result = command(found.Context, found.Work);
         if (result.IsFailure)
         {
             store.Discard();
-            await RecordFaultAsync(caseId, client, result, cancellationToken);
+            if (versionCheck is not { IsFailure: true } && result.Errors.Any(error => error.Code == WorkflowErrors.Action.DataError.Code))
+            {
+                var parked = await RecordFaultAsync(caseId, client, version, fact, result, cancellationToken);
+                if (fact is not null)
+                {
+                    return parked is { } saved ? saved : WorkflowErrors.Action.StepMoved;
+                }
+            }
             return Result.Failure<(CaseWork, EngineContext)>([.. result.Errors]);
         }
 
@@ -333,7 +351,15 @@ public sealed class CaseRunner(
             return Result.Failure<(CaseWork, EngineContext)>([.. versionCheck.Errors]);
         }
 
-        await CommitAsync(found.Work, isNew: false, cancellationToken);
+        try
+        {
+            await CommitAsync(found.Work, isNew: false, cancellationToken);
+        }
+        catch (QueueCapacityException)
+        {
+            store.Discard();
+            return WorkflowErrors.Task.CapacityReached;
+        }
         return found;
     }
 
@@ -341,20 +367,26 @@ public sealed class CaseRunner(
     /// A data error refused the command. Nothing of the command was kept; an incident on the case, as it is read
     /// again, says what happened, and counts the repeats while it stays open.
     /// </summary>
-    private async Task RecordFaultAsync(Guid caseId, string? client, Result refused, CancellationToken cancellationToken)
+    private async Task<(CaseWork, EngineContext)?> RecordFaultAsync(Guid caseId, string? client, long version, ParkedFact? input, Result refused, CancellationToken cancellationToken)
     {
         var fault = refused.Errors.FirstOrDefault(error => error.Code == WorkflowErrors.Action.DataError.Code);
-        if (fault is null || await LoadAsync(caseId, client, null, cancellationToken) is not { } fresh)
+        if (fault is null || await LoadAsync(caseId, client, null, cancellationToken) is not { } fresh || fresh.Work.Root.Case.Version != version)
         {
-            return;
+            return null;
         }
 
         var cut = fault.Message.IndexOf(": ", StringComparison.Ordinal);
         var cause = cut > 0 ? fault.Message[..cut] : "ValueInvalid";
-        if (CaseEngine.RecordFault(fresh.Context, fresh.Work, cause, fault.Message).IsSuccess)
+        if (CaseEngine.RecordFault(fresh.Context, fresh.Work, cause, fault.Message, input).IsSuccess)
         {
+            if (input is { Kind: ParkedFact.Delivery })
+            {
+                store.Add(new AppliedRequest("msg:" + input.Id.ToString("D"), Now));
+            }
             await CommitAsync(fresh.Work, isNew: false, cancellationToken);
+            return fresh;
         }
+        return null;
     }
 
     public async Task CommitAsync(CaseWork work, bool isNew, CancellationToken cancellationToken)

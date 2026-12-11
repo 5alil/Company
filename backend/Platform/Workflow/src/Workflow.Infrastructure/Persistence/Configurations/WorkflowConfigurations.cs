@@ -314,6 +314,8 @@ internal sealed class IncidentConfiguration : IEntityTypeConfiguration<Incident>
         builder.HasKey(i => i.Id).HasName("PK_INCIDENTS");
         builder.Property(i => i.Id).ValueGeneratedNever();
         builder.Property(i => i.Cause).HasMaxLength(Columns.Code);
+        builder.Property(i => i.TriggerKind).HasMaxLength(Columns.Code);
+        builder.Property(i => i.ParkedFactJson).HasColumnType(Columns.LongText);
         builder.Property(i => i.Step).HasMaxLength(Columns.Code).IsRequired();
         builder.Property(i => i.Details).HasMaxLength(Columns.Text);
         builder.Property(i => i.Resolution).HasMaxLength(Columns.Code);

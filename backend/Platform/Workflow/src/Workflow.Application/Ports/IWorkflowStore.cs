@@ -140,7 +140,7 @@ public interface IWorkflowStore
     Task<IReadOnlyList<Guid>> TreesToMoveAsync(Guid fromDefinitionId, Guid? planId, int take, CancellationToken cancellationToken);
 
     /// <summary>What each person has of one queue: the tasks they hold, and when one of its tasks was last given to them.</summary>
-    Task<IReadOnlyDictionary<Guid, QueueLoad>> QueueLoadsAsync(string definitionKey, string queueCode, CancellationToken cancellationToken);
+    Task<IReadOnlyDictionary<Guid, QueueLoad>> QueueLoadsAsync(string definitionKey, string scope, string queueCode, CancellationToken cancellationToken);
 
     /// <summary>The tasks of push queues that have nobody yet, in running cases: the most urgent first.</summary>
     Task<IReadOnlyList<(Guid TaskId, Guid CaseId)>> TasksAwaitingAllocationAsync(int take, CancellationToken cancellationToken);
@@ -149,7 +149,7 @@ public interface IWorkflowStore
     Task<IReadOnlyList<WorkTask>> ListOpenTasksAsync(string? definitionKey, string? queueCode, int take, CancellationToken cancellationToken);
 
     /// <summary>How many tasks wait in each queue and how many are held, by definition key and queue code.</summary>
-    Task<IReadOnlyList<(string DefinitionKey, string QueueCode, int Ready, int Held)>> QueueCountsAsync(CancellationToken cancellationToken);
+    Task<IReadOnlyList<(string DefinitionKey, string Scope, string QueueCode, int Ready, int Held)>> QueueCountsAsync(CancellationToken cancellationToken);
 
     /// <summary>The groups (`source:CODE`) of a person.</summary>
     Task<IReadOnlySet<string>> GroupsOfAsync(Guid subject, CancellationToken cancellationToken);
@@ -157,6 +157,12 @@ public interface IWorkflowStore
     Task<IReadOnlyList<ManagerLink>> ManagersOfAsync(IReadOnlyCollection<Guid> subjects, CancellationToken cancellationToken);
 
     /// <summary>Replaces what one client system says about a person.</summary>
+    Task<IReadOnlyDictionary<Guid, DateTime>> AbsentPeopleAsync(DateTime now, CancellationToken cancellationToken);
+
+    Task<IReadOnlyList<(Guid Task, Guid Case, Guid Holder)>> AbsentTasksAsync(DateTime now, int offset, int take, CancellationToken cancellationToken);
+
+    Task<bool> WithPersonLockAsync(Guid subject, Func<Task<bool>> operation, CancellationToken cancellationToken);
+
     Task<Person?> FindPersonAsync(Guid subject, CancellationToken cancellationToken);
 
     Task ReplacePersonAsync(PersonRecord person, DateTime now, CancellationToken cancellationToken);

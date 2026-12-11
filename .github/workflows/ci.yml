@@ -66,16 +66,28 @@ jobs:
     env:
       COMPANY_ORACLE_TEST_CONNECTION: User Id=SALES;Password=CiSales_2026;Data Source=localhost:1521/FREEPDB1
       COMPANY_ORACLE_TEST_CONNECTION_2: User Id=INVENTORY;Password=CiInventory_2026;Data Source=localhost:1521/FREEPDB1
+      WORKFLOW_ORACLE_TEST_CONNECTION: User Id=WORKFLOW;Password=CiWorkflow_2026;Data Source=localhost:1521/FREEPDB1
       ORACLE_TEST_PROJECTS: >-
         Tests/BB.Jobs.OracleStorage.Tests
         Tests/BB.Jobs.Tests
         Tests/BB.Messaging.Tests
         Services/Sales/tests/Sales.IntegrationTests
+        Platform/Workflow/tests/Workflow.IntegrationTests
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: backend/global.json
+      - name: Prepare the disposable Workflow schema for online migrations
+        run: |
+          docker exec ${{ job.services.oracle.id }} createAppUser WORKFLOW CiWorkflow_2026 FREEPDB1
+          docker exec -i ${{ job.services.oracle.id }} sqlplus -s '/ as sysdba' <<'SQL'
+          whenever sqlerror exit failure
+          alter session set container=FREEPDB1;
+          grant execute on sys.dbms_redefinition to WORKFLOW;
+          grant create materialized view, create trigger, create table to WORKFLOW;
+          exit
+          SQL
       - name: Create the second schema user (INVENTORY)
         run: docker exec ${{ job.services.oracle.id }} createAppUser INVENTORY CiInventory_2026 FREEPDB1
       - run: dotnet restore Company.sln

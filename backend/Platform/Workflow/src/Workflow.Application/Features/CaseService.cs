@@ -36,7 +36,10 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner, ICaller
     public const string ReadAllPermission = "Workflow.Cases.ReadAll";
 
     /// <summary>Starts a case. A business key that already has an open case answers that case instead of a second one.</summary>
-    public async Task<Result<StartedCaseDto>> StartAsync(StartCaseInput input, CancellationToken cancellationToken)
+    public Task<Result<StartedCaseDto>> StartAsync(StartCaseInput input, CancellationToken cancellationToken) =>
+        StartAsync(input, retryAdmission: true, cancellationToken);
+
+    private async Task<Result<StartedCaseDto>> StartAsync(StartCaseInput input, bool retryAdmission, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(input);
         var scope = input.Scope ?? Definition.DefaultScope;
@@ -90,7 +93,19 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner, ICaller
             return Result.Failure<StartedCaseDto>([.. started.Errors]);
         }
 
-        await runner.CommitAsync(started.Value, isNew: true, cancellationToken);
+        try
+        {
+            await runner.CommitAsync(started.Value, isNew: true, cancellationToken);
+        }
+        catch (QueueCapacityException)
+        {
+            store.Discard();
+            if (retryAdmission)
+            {
+                return await StartAsync(input, retryAdmission: false, cancellationToken);
+            }
+            return WorkflowErrors.Task.CapacityReached;
+        }
         return new StartedCaseDto(Describe(context, started.Value, starter), Created: true);
     }
 
