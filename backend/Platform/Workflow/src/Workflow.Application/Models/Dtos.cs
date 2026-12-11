@@ -17,11 +17,13 @@ public sealed record DefinitionDto(
     DateTime CreatedAtUtc,
     DateTime? PublishedAtUtc)
 {
+    public long RowVersion { get; init; }
+
     public static DefinitionDto Of(Definition definition)
     {
         ArgumentNullException.ThrowIfNull(definition);
         return new(definition.Id, definition.Key, definition.Version, definition.Scope, definition.Owner, definition.Status.ToString(),
-            definition.NameEn, definition.NameAr, definition.CreatedAt, definition.PublishedAt);
+            definition.NameEn, definition.NameAr, definition.CreatedAt, definition.PublishedAt) { RowVersion = definition.RowVersion };
     }
 }
 
@@ -148,6 +150,8 @@ public sealed record PersonAvailabilityDto(Guid Subject, string? DisplayName, bo
 
 public sealed record StartedCaseDto(CaseDto Case, bool Created);
 
+public sealed record DefinitionFieldChange(string Field, JsonElement? Before, JsonElement? After);
+
 public sealed record HistoryDto(
     long Seq,
     string Kind,
@@ -187,7 +191,7 @@ public sealed record QueueDto(
 public sealed record RoundDto(string Name, int EverySeconds, string Summary);
 
 /// <summary>What one run of a background round handled.</summary>
-public sealed record RoundRunDto(string Name, int Handled);
+public sealed record RoundRunDto(string Name, int Handled, string Outcome);
 
 /// <summary>Something that stopped a case, a task, a job or a timer, and that a person has to look at.</summary>
 public sealed record IncidentDto(

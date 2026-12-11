@@ -98,7 +98,7 @@ public sealed class MessageService(IWorkflowStore store, CaseRunner runner, Work
         }
 
         var sender = input.Sender is { } subject ? await runner.ActorAsync(subject, cancellationToken) : null;
-        var engine = await runner.ContextAsync(definition, scope, input.Client, sender is null ? [] : [sender.Id], [], cancellationToken);
+        var engine = await runner.ContextAsync(definition, scope, input.Client, sender is null ? [] : [sender.Id], [], cancellationToken, payload.Values);
         if (input.Client is { } client && !engine.Definition.AllowsClient(client))
         {
             return WorkflowErrors.Client.NotOwner;

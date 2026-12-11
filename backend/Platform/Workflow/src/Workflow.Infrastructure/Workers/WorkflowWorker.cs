@@ -35,18 +35,44 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
         new(Retention, 3600, "Deletes what the Retention settings no longer keep: closed cases with all their rows, technical rows, resolved incidents. One pod at a time."),
     ];
 
-    public async Task<int?> RunAsync(string name, CancellationToken cancellationToken) => name switch
+    public async Task<int?> RunAsync(string name, CancellationToken cancellationToken) =>
+        (await RunDetailedAsync(name, cancellationToken))?.Handled;
+
+    internal sealed class RoundBudget(TimeProvider clock, int seconds)
     {
-        Timers => await FireDueTimersAsync(cancellationToken),
-        Messages => await OfferKeptMessagesAsync(cancellationToken),
-        Retention => await SweepAsync(cancellationToken),
-        Distribution => await DistributeAsync(cancellationToken),
-        Migrations => await MigrateAsync(cancellationToken),
-        _ => null,
-    };
+        private readonly long _start = clock.GetTimestamp();
+
+        public string Outcome { get; set; } = "Completed";
+
+        public bool Expired()
+        {
+            if (clock.GetElapsedTime(_start) < TimeSpan.FromSeconds(seconds))
+            {
+                return false;
+            }
+
+            Outcome = "Partial";
+            return true;
+        }
+    }
+
+    public async Task<RoundResult?> RunDetailedAsync(string name, CancellationToken cancellationToken)
+    {
+        var budget = new RoundBudget(time, options.Workers.RoundBudgetSeconds);
+        int? handled = name switch
+        {
+            Timers => await FireDueTimersAsync(cancellationToken, budget),
+            Messages => await OfferKeptMessagesAsync(cancellationToken, budget),
+            Retention => await SweepAsync(cancellationToken, budget),
+            Distribution => await DistributeAsync(cancellationToken, budget),
+            Migrations => await MigrateAsync(cancellationToken, budget),
+            _ => null,
+        };
+        return handled.HasValue ? new RoundResult(handled.Value, budget.Outcome) : null;
+    }
 
     /// <summary>Fires the timers that are due, each in its own unit of work. Answers how many it fired.</summary>
-    public async Task<int> FireDueTimersAsync(CancellationToken cancellationToken)
+    public async Task<int> FireDueTimersAsync(CancellationToken cancellationToken, RoundBudget? budget = null)
     {
         var workers = options.Workers;
         var now = time.GetUtcNow().UtcDateTime;
@@ -56,6 +82,10 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
         foreach (var (timerId, caseId) in claimed)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (budget?.Expired() == true)
+            {
+                break;
+            }
             string? failure = null;
             try
             {
@@ -108,7 +138,7 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
     /// Drops the kept messages that expired, and gives the messages kept for a business key to the case that has
     /// opened for it since. Answers how many keys found their case.
     /// </summary>
-    public async Task<int> OfferKeptMessagesAsync(CancellationToken cancellationToken)
+    public async Task<int> OfferKeptMessagesAsync(CancellationToken cancellationToken, RoundBudget? budget = null)
     {
         var now = time.GetUtcNow().UtcDateTime;
         var keys = await InScopeAsync(async store =>
@@ -120,6 +150,10 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
         foreach (var (definitionKey, scope, businessKey) in keys)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (budget?.Expired() == true)
+            {
+                break;
+            }
             try
             {
                 await using var unit = scopes.CreateAsyncScope();
@@ -142,13 +176,17 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
     /// work: of two pods that try the same task, the row version of its case lets one through. Answers how many
     /// tasks found their person.
     /// </summary>
-    public async Task<int> DistributeAsync(CancellationToken cancellationToken)
+    public async Task<int> DistributeAsync(CancellationToken cancellationToken, RoundBudget? budget = null)
     {
         var waiting = await InScopeAsync(store => store.TasksAwaitingAllocationAsync(options.Distribution.BatchPerQueue, cancellationToken));
         var given = 0;
         foreach (var (taskId, caseId) in waiting)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (budget?.Expired() == true)
+            {
+                break;
+            }
             try
             {
                 await using var unit = scopes.CreateAsyncScope();
@@ -170,25 +208,35 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
     /// Moves a batch of case trees for every running migration plan, each tree in its own unit of work. One pod
     /// does it at a time; a tree that changed meanwhile waits for the next pass. Answers how many trees moved.
     /// </summary>
-    public async Task<int> MigrateAsync(CancellationToken cancellationToken)
+    public async Task<int> MigrateAsync(CancellationToken cancellationToken, RoundBudget? budget = null)
     {
         var total = 0;
         await using var scope = scopes.CreateAsyncScope();
-        await scope.ServiceProvider.GetRequiredService<IJobLock>().RunAsync(
+        var outcome = await scope.ServiceProvider.GetRequiredService<IJobLock>().RunAsync(
             WorkflowJobs.Migrations,
             TimeSpan.Zero,
             async token =>
             {
                 foreach (var planId in await InScopeAsync(store => store.RunningMigrationsAsync(token)))
                 {
-                    total += await MovePlanAsync(planId, token);
+                    if (budget?.Expired() == true)
+                    {
+                        break;
+                    }
+
+                    total += await MovePlanAsync(planId, token, budget);
                 }
             },
             cancellationToken);
+        if (outcome != JobLockOutcome.Ran && budget is not null)
+        {
+            budget.Outcome = "Deferred";
+        }
+
         return total;
     }
 
-    private async Task<int> MovePlanAsync(Guid planId, CancellationToken cancellationToken)
+    private async Task<int> MovePlanAsync(Guid planId, CancellationToken cancellationToken, RoundBudget? budget)
     {
         var from = await InScopeAsync(async store => (await store.FindMigrationAsync(planId, cancellationToken))?.FromDefinitionId);
         if (from is not { } source)
@@ -201,6 +249,10 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
         foreach (var root in trees)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (budget?.Expired() == true)
+            {
+                break;
+            }
             try
             {
                 await using var unit = scopes.CreateAsyncScope();
@@ -229,7 +281,7 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
     /// bounded part, so a large backlog goes over several passes. Answers how many rows of cases, technical rows and
     /// incidents went.
     /// </summary>
-    public async Task<int> SweepAsync(CancellationToken cancellationToken)
+    public async Task<int> SweepAsync(CancellationToken cancellationToken, RoundBudget? budget = null)
     {
         var keep = options.Retention;
         var now = time.GetUtcNow().UtcDateTime;
@@ -250,6 +302,11 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
                 }
             },
             cancellationToken);
+        if (outcome != JobLockOutcome.Ran && budget is not null)
+        {
+            budget.Outcome = "Deferred";
+        }
+
         logger.LogDebug("Retention round: {Outcome}", outcome);
         return swept;
     }

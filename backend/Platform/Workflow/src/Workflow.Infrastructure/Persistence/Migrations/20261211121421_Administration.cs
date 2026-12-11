@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
@@ -11,6 +11,13 @@ namespace Workflow.Infrastructure.Persistence.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
+            WidenTextOnline(migrationBuilder, "TASKS", "INPUTS");
+            WidenTextOnline(migrationBuilder, "KEPT_MESSAGES", "PAYLOAD");
+            WidenTextOnline(migrationBuilder, "JOBS", "RESULT", "INPUT");
+            WidenTextOnline(migrationBuilder, "HISTORY", "INPUTS", "DETAILS");
+            WidenTextOnline(migrationBuilder, "DEFINITIONS", "DOCUMENT");
+            WidenTextOnline(migrationBuilder, "CASES", "STEP_ACTORS", "PARTICIPANTS", "DATA", "ARRIVALS");
+
             migrationBuilder.AddColumn<bool>(
                 name: "BUSINESS_TIME",
                 schema: "WORKFLOW",
@@ -18,28 +25,6 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                 type: "BOOLEAN",
                 nullable: false,
                 defaultValue: false);
-
-            ToLongText(migrationBuilder, "TASKS", "INPUTS", required: false);
-
-            ToLongText(migrationBuilder, "KEPT_MESSAGES", "PAYLOAD", required: true);
-
-            ToLongText(migrationBuilder, "JOBS", "RESULT", required: false);
-
-            ToLongText(migrationBuilder, "JOBS", "INPUT", required: true);
-
-            ToLongText(migrationBuilder, "HISTORY", "INPUTS", required: false);
-
-            ToLongText(migrationBuilder, "HISTORY", "DETAILS", required: false);
-
-            ToLongText(migrationBuilder, "DEFINITIONS", "DOCUMENT", required: true);
-
-            ToLongText(migrationBuilder, "CASES", "STEP_ACTORS", required: true);
-
-            ToLongText(migrationBuilder, "CASES", "PARTICIPANTS", required: true);
-
-            ToLongText(migrationBuilder, "CASES", "DATA", required: true);
-
-            ToLongText(migrationBuilder, "CASES", "ARRIVALS", required: true);
 
             migrationBuilder.CreateTable(
                 name: "CALENDARS",
@@ -80,74 +65,80 @@ namespace Workflow.Infrastructure.Persistence.Migrations
         }
 
         /// <inheritdoc />
-        protected override void Down(MigrationBuilder migrationBuilder)
+        protected override void Down(MigrationBuilder migrationBuilder) =>
+            throw new NotSupportedException("Rollback the application against the expanded WORKFLOW schema. Shrinking live text columns would lose committed data.");
+
+        // Oracle synchronizes committed DML while building the interim table. FINISH swaps the
+        // definitions under a short DDL lock, preserving the column names seen by running pods.
+        private static void WidenTextOnline(MigrationBuilder migrationBuilder, string table, params string[] columns)
         {
-            migrationBuilder.DropTable(
-                name: "CALENDARS",
-                schema: "WORKFLOW");
-
-            migrationBuilder.DropTable(
-                name: "SETTINGS",
-                schema: "WORKFLOW");
-
-            migrationBuilder.DropColumn(
-                name: "BUSINESS_TIME",
-                schema: "WORKFLOW",
-                table: "TIMERS");
-
-            ToShortText(migrationBuilder, "TASKS", "INPUTS", required: false);
-
-            ToShortText(migrationBuilder, "KEPT_MESSAGES", "PAYLOAD", required: true);
-
-            ToShortText(migrationBuilder, "JOBS", "RESULT", required: false);
-
-            ToShortText(migrationBuilder, "JOBS", "INPUT", required: true);
-
-            ToShortText(migrationBuilder, "HISTORY", "INPUTS", required: false);
-
-            ToShortText(migrationBuilder, "HISTORY", "DETAILS", required: false);
-
-            ToShortText(migrationBuilder, "DEFINITIONS", "DOCUMENT", required: true);
-
-            ToShortText(migrationBuilder, "CASES", "STEP_ACTORS", required: true);
-
-            ToShortText(migrationBuilder, "CASES", "PARTICIPANTS", required: true);
-
-            ToShortText(migrationBuilder, "CASES", "DATA", required: true);
-
-            ToShortText(migrationBuilder, "CASES", "ARRIVALS", required: true);
+            var selected = string.Join(", ", Array.ConvertAll(columns, column => $"'{column}'"));
+            migrationBuilder.Sql($$"""
+                DECLARE
+                    owner_name CONSTANT VARCHAR2(30) := 'WORKFLOW';
+                    source_name CONSTANT VARCHAR2(30) := '{{table}}';
+                    interim_name VARCHAR2(30) := 'WF_R_' || SUBSTR(RAWTOHEX(SYS_GUID()), 1, 24);
+                    projection VARCHAR2(32767);
+                    col_name VARCHAR2(261);
+                    expression VARCHAR2(512);
+                    changes PLS_INTEGER;
+                    errors PLS_INTEGER;
+                    started BOOLEAN := FALSE;
+                    created_table BOOLEAN := FALSE;
+                BEGIN
+                    SELECT COUNT(*) INTO changes FROM USER_TAB_COLUMNS
+                        WHERE TABLE_NAME = source_name AND COLUMN_NAME IN ({{selected}}) AND DATA_TYPE <> 'NCLOB';
+                    IF changes > 0 THEN
+                        DBMS_REDEFINITION.CAN_REDEF_TABLE(owner_name, source_name, DBMS_REDEFINITION.CONS_USE_PK);
+                        FOR col IN (SELECT COLUMN_NAME, DATA_TYPE FROM USER_TAB_COLUMNS
+                                    WHERE TABLE_NAME = source_name ORDER BY COLUMN_ID) LOOP
+                            col_name := DBMS_ASSERT.ENQUOTE_NAME(col.COLUMN_NAME, FALSE);
+                            expression := col_name;
+                            IF col.COLUMN_NAME IN ({{selected}}) AND col.DATA_TYPE <> 'NCLOB' THEN
+                                expression := 'TO_NCLOB(' || col_name || ')';
+                            END IF;
+                            IF projection IS NOT NULL THEN projection := projection || ', '; END IF;
+                            projection := projection || expression || ' ' || col_name;
+                        END LOOP;
+                        EXECUTE IMMEDIATE 'CREATE TABLE ' || interim_name || ' AS SELECT ' || projection
+                            || ' FROM ' || source_name || ' WHERE 1=0';
+                        created_table := TRUE;
+                        -- CTAS carries column nullability for unmodified columns. COPY_TABLE_DEPENDENTS
+                        -- reproduces the source constraints, including NOT NULL with their original names.
+                        FOR col IN (SELECT COLUMN_NAME FROM USER_TAB_COLUMNS
+                                    WHERE TABLE_NAME = interim_name AND NULLABLE = 'N') LOOP
+                            EXECUTE IMMEDIATE 'ALTER TABLE ' || interim_name || ' MODIFY ('
+                                || DBMS_ASSERT.ENQUOTE_NAME(col.COLUMN_NAME, FALSE) || ' NULL)';
+                        END LOOP;
+                        FOR col IN (SELECT COLUMN_NAME, DATA_DEFAULT FROM USER_TAB_COLUMNS
+                                    WHERE TABLE_NAME = source_name AND DEFAULT_LENGTH > 0) LOOP
+                            EXECUTE IMMEDIATE 'ALTER TABLE ' || interim_name || ' MODIFY ('
+                                || DBMS_ASSERT.ENQUOTE_NAME(col.COLUMN_NAME, FALSE) || ' DEFAULT ' || col.DATA_DEFAULT || ')';
+                        END LOOP;
+                        DBMS_REDEFINITION.START_REDEF_TABLE(owner_name, source_name, interim_name, projection,
+                            DBMS_REDEFINITION.CONS_USE_PK);
+                        started := TRUE;
+                        DBMS_REDEFINITION.COPY_TABLE_DEPENDENTS(owner_name, source_name, interim_name,
+                            DBMS_REDEFINITION.CONS_ORIG_PARAMS, TRUE, TRUE, TRUE, FALSE, errors);
+                        IF errors <> 0 THEN RAISE_APPLICATION_ERROR(-20001, 'Dependent object copy failed for {{table}}'); END IF;
+                        DBMS_REDEFINITION.SYNC_INTERIM_TABLE(owner_name, source_name, interim_name);
+                        DBMS_REDEFINITION.FINISH_REDEF_TABLE(owner_name, source_name, interim_name, dml_lock_timeout => 30);
+                        started := FALSE;
+                        -- FINISH leaves disabled copies of referencing foreign keys on the old segment.
+                        SELECT COUNT(*) INTO errors FROM USER_CONSTRAINTS fk JOIN USER_CONSTRAINTS pk
+                            ON pk.CONSTRAINT_NAME = fk.R_CONSTRAINT_NAME AND fk.R_OWNER = owner_name
+                            WHERE pk.TABLE_NAME = interim_name AND fk.STATUS = 'ENABLED';
+                        IF errors > 0 THEN RAISE_APPLICATION_ERROR(-20003, 'Active reference to old segment'); END IF;
+                        EXECUTE IMMEDIATE 'DROP TABLE ' || interim_name || ' CASCADE CONSTRAINTS PURGE';
+                        created_table := FALSE;
+                    END IF;
+                EXCEPTION WHEN OTHERS THEN
+                    IF started THEN DBMS_REDEFINITION.ABORT_REDEF_TABLE(owner_name, source_name, interim_name); END IF;
+                    IF created_table THEN EXECUTE IMMEDIATE 'DROP TABLE ' || interim_name || ' PURGE'; END IF;
+                    RAISE;
+                END;
+                """, suppressTransaction: true);
         }
 
-        /// <summary>
-        /// Oracle does not change a column from NVARCHAR2 to NCLOB in place: a new column takes the values and then
-        /// the name. Texts with no length of their own (a document, the variables of a case, a payload) were cut at
-        /// 2000 characters before this.
-        /// </summary>
-        private static void ToLongText(MigrationBuilder migrationBuilder, string table, string column, bool required)
-        {
-            var name = $"\"WORKFLOW\".\"{table}\"";
-            migrationBuilder.Sql($"ALTER TABLE {name} ADD (\"{column}_L\" NCLOB)");
-            migrationBuilder.Sql($"UPDATE {name} SET \"{column}_L\" = \"{column}\"");
-            migrationBuilder.Sql($"ALTER TABLE {name} DROP COLUMN \"{column}\"");
-            migrationBuilder.Sql($"ALTER TABLE {name} RENAME COLUMN \"{column}_L\" TO \"{column}\"");
-            if (required)
-            {
-                migrationBuilder.Sql($"ALTER TABLE {name} MODIFY (\"{column}\" NOT NULL)");
-            }
-        }
-
-        /// <summary>The way back; what is longer than 2000 characters is cut.</summary>
-        private static void ToShortText(MigrationBuilder migrationBuilder, string table, string column, bool required)
-        {
-            var name = $"\"WORKFLOW\".\"{table}\"";
-            migrationBuilder.Sql($"ALTER TABLE {name} ADD (\"{column}_S\" NVARCHAR2(2000))");
-            migrationBuilder.Sql($"UPDATE {name} SET \"{column}_S\" = TO_NCHAR(DBMS_LOB.SUBSTR(\"{column}\", 2000, 1))");
-            migrationBuilder.Sql($"ALTER TABLE {name} DROP COLUMN \"{column}\"");
-            migrationBuilder.Sql($"ALTER TABLE {name} RENAME COLUMN \"{column}_S\" TO \"{column}\"");
-            if (required)
-            {
-                migrationBuilder.Sql($"ALTER TABLE {name} MODIFY (\"{column}\" NOT NULL)");
-            }
-        }
     }
 }

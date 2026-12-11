@@ -87,6 +87,34 @@ public sealed class ReadRulesFlowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_legacy_candidate_uses_the_pinned_rule_and_the_original_case_scope()
+    {
+        var document = Checked.Replace("buying.checked", "buying.scoped", StringComparison.Ordinal)
+            .Replace("\"groups\": [\"CLERKS\"]", "\"groups\": [\"CLERKS\"], \"scoped\": true", StringComparison.Ordinal);
+        var draft = await In(s => s.GetRequiredService<DefinitionService>().ImportAsync(document, null, Requester, default));
+        Assert.True((await In(s => s.GetRequiredService<DefinitionService>().PublishAsync(draft.Value.Definition.Id, Requester, default))).IsSuccess);
+        var started = await In(s => s.GetRequiredService<CaseService>().StartAsync(
+            new StartCaseInput("buying.scoped", "legacy", "north", null, null, Requester, null), default));
+        var id = started.Value.Case.Id;
+        var taskId = Assert.Single(started.Value.Case.Tasks).Id;
+        await In(async s =>
+        {
+            var db = s.GetRequiredService<WorkflowDbContext>();
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM TASK_CANDIDATES WHERE TASK_ID = {taskId}");
+            return await db.Database.ExecuteSqlInterpolatedAsync(
+                $"INSERT INTO TASK_CANDIDATES (TASK_ID,KIND,VALUE,SCOPE_RESOLVED) VALUES ({taskId},'Group','buying:CLERKS',0)");
+        });
+        foreach (var (scope, allowed) in new[] { ("south", false), ("north", true), ("*", true) })
+        {
+            var person = new PersonRecord("buying", Clerk, null, [("CLERKS", scope)], []);
+            Assert.True((await In(s => s.GetRequiredService<DirectoryService>().UpsertAsync(person, default))).IsSuccess);
+            Assert.Equal(allowed, await Reads(id, Clerk));
+            var tasks = await In(s => s.GetRequiredService<TaskService>().ListAsync(TaskView.Available, Clerk, 10, default));
+            Assert.Equal(allowed, tasks.Any(task => task.Id == taskId));
+        }
+    }
+
+    [Fact]
     public async Task Duplicate_start_hides_an_unreadable_case_and_replays_it_for_the_starter()
     {
         var id = await Start("buying.checked", "read-replay");

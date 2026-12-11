@@ -31,6 +31,8 @@ public interface IWorkflowStore
 {
     void Add(Definition definition);
 
+    void Remove(Definition definition);
+
     Task<Definition?> FindDefinitionAsync(Guid id, CancellationToken cancellationToken);
 
     /// <summary>The published version of a key at a scope.</summary>
@@ -81,6 +83,8 @@ public interface IWorkflowStore
 
     void Add(AppliedRequest request);
 
+    Task<AppliedRequest?> FindReceiptAsync(string key, CancellationToken cancellationToken);
+
     /// <summary>Whether a request of this key was applied before: a second delivery changes nothing.</summary>
     Task<bool> WasAppliedAsync(string requestKey, CancellationToken cancellationToken);
 
@@ -108,7 +112,7 @@ public interface IWorkflowStore
     /// </summary>
     Task<bool> CompletedWorkInTreeAsync(Guid root, Guid subject, CancellationToken cancellationToken);
 
-    Task<IReadOnlyList<HistoryEntry>> HistoryAsync(Guid caseId, CancellationToken cancellationToken);
+    Task<IReadOnlyList<HistoryEntry>> HistoryAsync(Guid caseId, long after, int take, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<WorkTask>> TasksOfCaseAsync(Guid caseId, CancellationToken cancellationToken);
 

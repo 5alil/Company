@@ -37,6 +37,33 @@ public sealed class WorkCalendar
 
     public TimeZoneInfo Zone { get; }
 
+    /// <summary>Count working dates at the same local time before counting the time component in working intervals.</summary>
+    public DateTime? AddPeriod(DateTime fromUtc, Workflow.Domain.Rules.IsoPeriod period)
+    {
+        if (period.Days == 0)
+        {
+            return Add(fromUtc, period.Total);
+        }
+
+        var local = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(fromUtc, DateTimeKind.Utc), Zone);
+        var remaining = period.Days;
+        for (var scanned = 0; scanned < MaxDays && remaining > 0; scanned++)
+        {
+            local = local.AddDays(period.IsNegative ? -1 : 1);
+            if (IntervalsOf(DateOnly.FromDateTime(local)).Count > 0)
+            {
+                remaining--;
+            }
+        }
+
+        if (remaining != 0 || Forward(local, TimeSpan.Zero) is not { } opening)
+        {
+            return null;
+        }
+
+        return period.Time == TimeSpan.Zero ? opening : Add(opening, period.IsNegative ? -period.Time : period.Time);
+    }
+
     /// <summary>The working intervals of a date, the earliest first; none on a day off.</summary>
     public IReadOnlyList<WorkInterval> IntervalsOf(DateOnly date) =>
         _days.TryGetValue(date, out var special) ? special : _week.TryGetValue(date.DayOfWeek, out var usual) ? usual : [];

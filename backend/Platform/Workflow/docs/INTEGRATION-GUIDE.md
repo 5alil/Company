@@ -77,6 +77,14 @@ client (`ClientPackageTests` holds that).
 - Persist a worker's business effect and its unique JobId receipt in the same local transaction. Redelivery or another attempt of that JobId reuses the recorded result. Keep the outcome available until the reply has been published from the outbox.
 - Keep each consumer checkpoint per case ID and topic. Commit it together with the consuming business operation. Reusing a business key starts a different case with independent sequence numbers.
 
+During a rolling upgrade an older writer can still advance the shared sequence. The next upgraded writer starts all three streams above that high-water mark. Consumers should retain their existing checkpoint, accept forward jumps during this window and refetch any state affected by a gap. Once all old writers drain, each stream advances independently.
+
+For example, a billing handler can reserve a primary key on `BILLING_WORKFLOW_RECEIPTS(JOB_ID)` before writing its ledger. In a single transaction:
+
+1. Insert the job ID. If that insert loses a unique-key race, roll back the attempt, reload the committed receipt and use its saved result.
+2. Apply the billing change, serialize the outcome and update the receipt with the outcome. Enqueue the Workflow reply in billing's transactional outbox. Use a stable completion command ID for that job.
+3. Commit and acknowledge the incoming delivery. A crash before commit leaves the receipt, ledger and reply pending together for retry. A crash after commit leaves the reply available to the outbox publisher. A later attempt reads the recorded outcome. A financial operation that spans multiple distinct jobs also needs its own business uniqueness constraint.
+
 - Delivery is at least once in both directions. Commands are idempotent by `CommandId`; events are dropped by
   `message-id` (the platform inbox) or by `CaseSeq`.
 - The Kafka key of every command of one case is `WorkflowKeys.Case(definitionKey, businessKey)`: the commands of

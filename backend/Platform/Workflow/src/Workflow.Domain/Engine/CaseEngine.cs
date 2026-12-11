@@ -177,6 +177,7 @@ public static class CaseEngine
             task.Assignee = null;
             task.AssignedAt = null;
             task.Version++;
+            task.AwaitsAllocation = task.QueueCode is { } queue && context.Of(work.Case).Compiled.FindQueue(queue) is { IsPush: true };
             run.Line(HistoryKind.TaskReleased, line =>
             {
                 line.TaskId = task.Id;
@@ -1007,7 +1008,7 @@ public static class CaseEngine
         foreach (var member in work.Root.Tree())
         {
             if (member.Case.StartedBy == actor.Id
-                || member.Tasks.Any(task => task.Assignee == actor.Id || task.CompletedBy == actor.Id || Run.IsCandidate(task, actor))
+                || member.Tasks.Any(task => task.Assignee == actor.Id || task.CompletedBy == actor.Id || (task.IsOpen && task.Assignee is null && Run.IsCandidate(task, actor)))
                 || (DataValue.Parse(member.Case.StepActors).AsMap() is { } ledger && ledger.Values.Any(people => people.AsList().OrEmpty().Contains(id))))
             {
                 return true;
@@ -1254,7 +1255,7 @@ public static class CaseEngine
             // A timer transition without a wait of its own is the one an escalation entry moves the case by.
             foreach (var exit in _definition.ExitsOf(step.Code).Where(exit => exit.Trigger == TransitionTrigger.Timer && exit.Wait is not null))
             {
-                var wait = Period(exit.Wait) ?? throw new EngineDataException($"Timer transition '{exit.Code}' has no wait.");
+                var wait = ReadPeriod(exit.Wait) ?? throw new EngineDataException($"Timer transition '{exit.Code}' has no wait.");
                 AddTimer(TimerKind.Transition, exit.Code, null, After(_context.Now, wait, exit.EffectiveBusinessTime), exit.EffectiveBusinessTime);
             }
 
@@ -1511,6 +1512,10 @@ public static class CaseEngine
         private WorkCalendar Calendar => _context.Calendars.GetValueOrDefault(Case.DefinitionId) ?? WorkCalendar.Always;
 
         /// <summary>A moment this far from another: on the clock, or in working hours on the case's calendar.</summary>
+        private DateTime After(DateTime from, IsoPeriod period, bool business) =>
+            !business ? from + period.Total : Calendar.AddPeriod(from, period)
+                ?? throw new EngineDataException("No working date is available for the deadline.", "DeadlineUnresolved");
+
         private DateTime After(DateTime from, TimeSpan period, bool business) =>
             !business
                 ? from + period
@@ -1809,11 +1814,11 @@ public static class CaseEngine
         }
 
         /// <summary>An escalation entry's distance from the due time: zero, or negative for a reminder before the task is due.</summary>
-        private TimeSpan Offset(DurationSpec spec) => spec switch
+        private IsoPeriod Offset(DurationSpec spec) => spec switch
         {
-            LiteralDuration literal => literal.Period.Total,
-            ReferenceDuration reference when RuleEvaluator.Read(reference.Path, Scope()) is DataText text && IsoPeriod.TryParse(text.Value, out var period) => period.Total,
-            SettingDuration setting when Setting(setting.Key) is DataText written && IsoPeriod.TryParse(written.Value, out var set) => set.Total,
+            LiteralDuration literal => literal.Period,
+            ReferenceDuration reference when RuleEvaluator.Read(reference.Path, Scope()) is DataText text && IsoPeriod.TryParse(text.Value, out var period) => period,
+            SettingDuration setting when Setting(setting.Key) is DataText written && IsoPeriod.TryParse(written.Value, out var set) => set,
             _ => throw new EngineDataException("The 'after' of an escalation entry is not a duration.", "DeadlineUnresolved"),
         };
 
@@ -1865,7 +1870,7 @@ public static class CaseEngine
         }
 
         private DateTime? Due(TaskBlock block) =>
-            Period(block.Sla) is { } period
+            ReadPeriod(block.Sla) is { } period
                 ? After(block.EffectiveSlaFrom == SlaFrom.CaseStart ? Case.StartedAt : _context.Now, period, block.EffectiveBusinessTime)
                 : null;
 
@@ -1874,23 +1879,25 @@ public static class CaseEngine
             _context.Settings.GetValueOrDefault(Case.DefinitionId)?.GetValueOrDefault(key);
 
         /// <summary>A duration as written, as a field holds it, or as a setting gives it; none when nothing is written.</summary>
-        private TimeSpan? Period(DurationSpec? spec)
+        private TimeSpan? Period(DurationSpec? spec) => ReadPeriod(spec)?.Total;
+
+        private IsoPeriod? ReadPeriod(DurationSpec? spec)
         {
             switch (spec)
             {
                 case SettingDuration setting:
                     if (Setting(setting.Key) is DataText written && IsoPeriod.TryParse(written.Value, out var set) && !set.IsNegative && !set.IsZero)
                     {
-                        return set.Total;
+                        return set;
                     }
 
                     throw new EngineDataException($"Setting '{setting.Key}' is not a duration.", "DeadlineUnresolved");
                 case LiteralDuration literal:
-                    return literal.Period.Total;
+                    return literal.Period;
                 case ReferenceDuration reference:
                     if (RuleEvaluator.Read(reference.Path, Scope()) is DataText text && IsoPeriod.TryParse(text.Value, out var period) && !period.IsNegative && !period.IsZero)
                     {
-                        return period.Total;
+                        return period;
                     }
 
                     throw new EngineDataException($"'{reference.Path}' is not a duration.", "DeadlineUnresolved");
@@ -1985,6 +1992,11 @@ public static class CaseEngine
                             : throw new EngineDataException("A priority is a number.");
                         break;
                     case RaiseSignalEffect signal:
+                        if (signal.Payload.Any(entry => entry.Value is ReferenceValue reference && IsSensitive(reference.Path)))
+                        {
+                            throw new EngineDataException("A signal cannot contain a sensitive variable.", "SensitiveProjection");
+                        }
+
                         var payload = signal.Payload
                             .Select(entry => KeyValuePair.Create(entry.Key, RuleEvaluator.Resolve(entry.Value, scope)))
                             .ToOrderedMap();
@@ -2252,6 +2264,7 @@ public static class CaseEngine
         /// <summary>Gives the task to a person, who holds it and is one of its candidates from then on.</summary>
         public void Hand(WorkTask task, Guid person, HistoryKind kind, string cause, string? note)
         {
+            var previousHolder = task.Assignee;
             var value = person.ToString("D");
             if (!task.Candidates.Any(candidate => candidate.Kind == CandidateKind.User && candidate.Value == value))
             {
@@ -2268,7 +2281,7 @@ public static class CaseEngine
                 line.Subject = person;
                 line.CommentText = note;
             });
-            Tell(FactKind.TaskAssigned, fact => fact with { Task = task, Subject = person, Cause = cause });
+            Tell(FactKind.TaskAssigned, fact => fact with { Task = task, Subject = person, PreviousHolder = previousHolder, Cause = cause });
             foreach (var incident in _work.Incidents.Where(known => known.IsOpen && known.Kind == IncidentKind.NobodyResolved && known.RefId == task.Id).ToList())
             {
                 Settle(incident, "Repaired");
@@ -2691,6 +2704,11 @@ public static class CaseEngine
                     timer.DueAt = _context.Now;
                     timer.Version++;
                     break;
+
+                default:
+                    // Legacy MoveFailed incidents have no persisted fact to replay.
+                    // A successful retry of the originating command settles them when the visit ends.
+                    return Result.Failure(WorkflowErrors.Incident.StillFailing);
             }
 
             Settle(incident, "Resolved");
@@ -2703,7 +2721,7 @@ public static class CaseEngine
             return task.Candidates.Any(candidate => candidate.Kind switch
             {
                 CandidateKind.User => candidate.Value == id,
-                CandidateKind.Group => actor.Groups.Contains(candidate.Value),
+                CandidateKind.Group => candidate.GroupKeys().Any(actor.Groups.Contains),
                 CandidateKind.Permission => actor.Permissions.Contains(candidate.Value),
                 _ => false,
             });
@@ -2934,12 +2952,22 @@ public static class CaseEngine
 
         public void Tell(FactKind kind, Func<EngineFact, EngineFact> fill)
         {
+            // Older pods increment EventSeq for every topic. After such a write, every
+            // stream starts above the highest sequence a consumer could already have seen.
+            if (Case.StreamCheckpoint != Case.EventSeq)
+            {
+                Case.CaseEventSeq = Case.EventSeq;
+                Case.TaskEventSeq = Case.EventSeq;
+                Case.JobEventSeq = Case.EventSeq;
+            }
+
+            Case.StreamCheckpoint = ++Case.EventSeq;
             var sequence = kind switch
             {
                 FactKind.TaskCreated or FactKind.TaskAssigned or FactKind.TaskReleased or FactKind.TaskCompleted
                     or FactKind.TaskCancelled or FactKind.TaskOverdue or FactKind.TaskEscalated or FactKind.NotificationRequested => ++Case.TaskEventSeq,
                 FactKind.JobCreated or FactKind.JobCancelled => ++Case.JobEventSeq,
-                _ => ++Case.EventSeq,
+                _ => ++Case.CaseEventSeq,
             };
             _work.Add(fill(new EngineFact(kind, sequence, _context.Now)));
         }

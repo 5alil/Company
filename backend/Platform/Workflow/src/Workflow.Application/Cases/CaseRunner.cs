@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using BB.Application.Messaging;
+using BB.Application.Realtime;
+using Workflow.Application.Realtime;
 using BB.Domain;
 using Workflow.Application.Administration;
 using Workflow.Application.Configuration;
@@ -7,6 +9,7 @@ using Workflow.Application.Ports;
 using Workflow.Contracts;
 using Workflow.Contracts.Events;
 using Workflow.Domain;
+using Workflow.Domain.Cases;
 using Workflow.Domain.Administration;
 using Workflow.Domain.Data;
 using Workflow.Domain.Definitions;
@@ -48,6 +51,7 @@ public sealed class CaseRunner(
     IWorkflowStore store,
     DefinitionCache definitions,
     IOutbox outbox,
+    IRealtimeNotifier notifier,
     ICallerPermissions permissions,
     TimeProvider time,
     WorkflowOptions options)
@@ -73,7 +77,8 @@ public sealed class CaseRunner(
         string? client,
         IReadOnlyCollection<Guid> people,
         IReadOnlyCollection<Guid> otherDefinitions,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IEnumerable<DataValue>? variableData = null)
     {
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(otherDefinitions);
@@ -176,7 +181,7 @@ public sealed class CaseRunner(
             JobBackoff = options.Jobs.GetDefaultBackoff(),
             JobMaxBackoff = options.Jobs.GetMaxBackoff(),
             KeepMessagesFor = options.Messages.GetKeepFor(),
-            Managers = await store.ManagersOfAsync(people, cancellationToken),
+            Managers = await store.ManagersOfAsync([.. people.Concat(SubjectIds(variableData ?? [])).Distinct()], cancellationToken),
             Client = client,
             Pinned = pinned,
             Callable = callable,
@@ -185,6 +190,33 @@ public sealed class CaseRunner(
             Members = members,
             Workload = workload,
         };
+    }
+
+    // Directory links are keyed by subject. Include UUIDs already in the case data so a managerOf
+    // rule can resolve its reference even when that person never held a task or started the case.
+    private static IEnumerable<Guid> SubjectIds(IEnumerable<DataValue> values)
+    {
+        foreach (var value in values)
+        {
+            if (Guid.TryParse(value.AsText(), out var subject))
+            {
+                yield return subject;
+            }
+            else if (value.AsMap() is { } map)
+            {
+                foreach (var item in SubjectIds(map.Values))
+                {
+                    yield return item;
+                }
+            }
+            else if (value.AsList() is { } list)
+            {
+                foreach (var item in SubjectIds(list))
+                {
+                    yield return item;
+                }
+            }
+        }
     }
 
     /// <summary>A document that reads no setting never has the word in it; one that has it costs one small query.</summary>
@@ -233,7 +265,8 @@ public sealed class CaseRunner(
         // The holders of the open tasks too: an escalation entry may ask for the manager of the holder.
         Guid?[] people = [work.Case.StartedBy, actor?.Id, .. work.Root.Tree().SelectMany(member => member.Tasks).Select(task => task.Assignee)];
         Guid[] others = [.. work.Root.Tree().Select(member => member.Case.DefinitionId).Distinct()];
-        return (work, await ContextAsync(definition, work.Case.Scope, client, [.. people.OfType<Guid>().Distinct()], others, cancellationToken));
+        return (work, await ContextAsync(definition, work.Case.Scope, client, [.. people.OfType<Guid>().Distinct()], others, cancellationToken,
+            work.Root.Tree().Select(member => DataValue.Parse(member.Case.Data))));
     }
 
     public async Task<Result<(CaseWork Work, EngineContext Context)>> RunAsync(
@@ -251,6 +284,9 @@ public sealed class CaseRunner(
             return WorkflowErrors.Case.NotFound;
         }
 
+        using var continuation = System.Diagnostics.Activity.Current is null && found.Work.Root.Case.TraceParent is { } parent
+            ? new System.Diagnostics.Activity("Workflow.Command").SetParentId(parent).Start()
+            : null;
         if (client is not null)
         {
             var target = useJobDefinition ? found.Work.Case : found.Work.Root.Case;
@@ -267,6 +303,11 @@ public sealed class CaseRunner(
             if (entity is not null)
             {
                 versionCheck = Concurrency.Check(entity, expected.Version);
+            }
+
+            if (expected.RequireVisit && expected.StepVisit is null)
+            {
+                return Error.Validation(Concurrency.VersionRequiredCode, "Send the step visit of the action.", "stepVisit");
             }
 
             if (expected.RequireVisit && expected.StepVisit != found.Work.Case.StepVisit)
@@ -317,7 +358,60 @@ public sealed class CaseRunner(
     {
         store.Track(work, isNew);
         FactPublisher.Publish(outbox, work);
+        await NotifyTasksAsync(work, cancellationToken);
         await SaveAsync(cancellationToken);
+    }
+
+    private async Task NotifyTasksAsync(CaseWork work, CancellationToken cancellationToken)
+    {
+        var changes = work.Root.Tree().SelectMany(member => member.Facts)
+            .Where(fact => fact.Task is not null && fact.Kind is FactKind.TaskCreated or FactKind.TaskAssigned or FactKind.TaskReleased
+                or FactKind.TaskCompleted or FactKind.TaskCancelled or FactKind.TaskOverdue or FactKind.TaskEscalated)
+            .GroupBy(fact => fact.Task!.Id).ToList();
+        if (changes.Count == 0)
+        {
+            return;
+        }
+
+        var groups = changes.SelectMany(change => change.Last().Task!.Candidates)
+            .Where(candidate => candidate.Kind == CandidateKind.Group)
+            .Select(candidate => candidate.Value.Split('@')[0]).Distinct(StringComparer.Ordinal).ToArray();
+        var memberships = await store.MembersOfAsync(groups, cancellationToken);
+        foreach (var change in changes)
+        {
+            var task = change.Last().Task!;
+            if (task.Candidates.Any(candidate => candidate.Kind == CandidateKind.Permission))
+            {
+                continue;
+            }
+
+            var users = change.SelectMany(fact => new[] { fact.Subject, fact.PreviousHolder }).Append(task.Assignee).OfType<Guid>().ToHashSet();
+            foreach (var candidate in task.Candidates)
+            {
+                if (candidate.Kind == CandidateKind.Group)
+                {
+                    foreach (var key in candidate.GroupKeys())
+                    {
+                        if (memberships.TryGetValue(key, out var members))
+                        {
+                            users.UnionWith(members);
+                        }
+                    }
+                }
+                else if (candidate.Kind == CandidateKind.User && Guid.TryParse(candidate.Value, out var user))
+                {
+                    users.Add(user);
+                }
+            }
+
+            if (users.Count <= options.Realtime.MaxRecipients)
+            {
+                foreach (var user in users)
+                {
+                    notifier.Changed(WorkflowRealtime.Tasks, "Task", task.Id.ToString("D"), RealtimeKind.Changed, user);
+                }
+            }
+        }
     }
 
     public Task SaveAsync(CancellationToken cancellationToken) => DeferSave ? Task.CompletedTask : store.SaveAsync(cancellationToken);

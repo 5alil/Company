@@ -86,6 +86,29 @@ public sealed class WorkTask : BB.Domain.IVersioned
 /// <summary>Who may claim a task: a person, a group (`source:CODE`) or a permission code.</summary>
 public sealed class TaskCandidate
 {
+    private string? _originalCaseScope;
+
+    public bool ScopeResolved { get; private set; } = true;
+
+    // A pre-scope candidate contains just source:group. Resolve its original rule before matching or notifying.
+    public void ApplyLegacyScope(string scope) => _originalCaseScope = scope;
+
+    public IEnumerable<string> GroupKeys()
+    {
+        if (_originalCaseScope is null)
+        {
+            yield return Value;
+        }
+        else
+        {
+            yield return Value + "@*";
+            if (_originalCaseScope != "*")
+            {
+                yield return Value + "@" + _originalCaseScope;
+            }
+        }
+    }
+
     internal TaskCandidate()
     {
     }
@@ -205,6 +228,8 @@ public enum HistoryKind
 /// <summary>One line of the case's record. Append-only; ordered by <see cref="Seq"/>, never by time.</summary>
 public sealed class HistoryEntry
 {
+    public string? TraceParent { get; private set; }
+
     internal HistoryEntry()
     {
     }
@@ -399,6 +424,8 @@ public sealed class KeptMessage
 public sealed class AppliedRequest(string requestKey, DateTime appliedAt)
 {
     public string RequestKey { get; private set; } = requestKey;
+
+    public string? Fingerprint { get; init; }
 
     public DateTime AppliedAt { get; private set; } = appliedAt;
 }

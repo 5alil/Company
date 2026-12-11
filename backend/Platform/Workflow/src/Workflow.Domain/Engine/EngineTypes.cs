@@ -154,6 +154,8 @@ public sealed record EngineFact(FactKind Kind, long Seq, DateTime At)
     /// <summary>The place of the fact among the facts of the whole tree in this command: events leave in this order.</summary>
     public int Order { get; init; }
 
+    public Guid? PreviousHolder { get; init; }
+
     /// <summary>The index of the escalation entry that fired.</summary>
     public int? Entry { get; init; }
 

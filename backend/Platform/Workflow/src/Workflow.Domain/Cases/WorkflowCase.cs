@@ -19,6 +19,8 @@ public sealed class WorkflowCase : BB.Domain.IVersioned
 
     public Guid Id { get; internal set; }
 
+    public string? TraceParent { get; private set; }
+
     /// <summary>The definition version the case is pinned to for its whole life.</summary>
     public Guid DefinitionId { get; internal set; }
 
@@ -69,6 +71,11 @@ public sealed class WorkflowCase : BB.Domain.IVersioned
 
     /// <summary>The sequence of the last published event.</summary>
     public long EventSeq { get; internal set; }
+
+    // The last global sequence observed by a writer that supports independent streams.
+    public long StreamCheckpoint { get; internal set; }
+
+    public long CaseEventSeq { get; internal set; }
 
     public long TaskEventSeq { get; internal set; }
 

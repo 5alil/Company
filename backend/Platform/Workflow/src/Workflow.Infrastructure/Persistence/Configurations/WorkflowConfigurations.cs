@@ -157,6 +157,7 @@ internal sealed class WorkflowCaseConfiguration : IEntityTypeConfiguration<Workf
     public void Configure(EntityTypeBuilder<WorkflowCase> builder)
     {
         builder.ToTable("CASES");
+        builder.Property(c => c.TraceParent).HasMaxLength(128);
         builder.HasKey(c => c.Id).HasName("PK_CASES");
         builder.Property(c => c.Id).ValueGeneratedNever();
         builder.Property(c => c.DefinitionKey).HasMaxLength(Columns.Key).IsRequired();
@@ -215,6 +216,7 @@ internal sealed class WorkTaskConfiguration : IEntityTypeConfiguration<WorkTask>
             candidate.WithOwner().HasForeignKey("TaskId").HasConstraintName("FK_TASK_CANDIDATES_TASK");
             candidate.Property<Guid>("TaskId").HasColumnName("TASK_ID");
             candidate.Property(c => c.Kind).HasColumnName("KIND").HasConversion<string>().HasMaxLength(20);
+            candidate.Property(c => c.ScopeResolved).HasColumnName("SCOPE_RESOLVED");
             candidate.Property(c => c.Value).HasColumnName("VALUE").HasMaxLength(Columns.Key);
             candidate.HasKey("TaskId", nameof(TaskCandidate.Kind), nameof(TaskCandidate.Value)).HasName("PK_TASK_CANDIDATES");
             candidate.HasIndex(nameof(TaskCandidate.Kind), nameof(TaskCandidate.Value), "TaskId").HasDatabaseName("IX_TASK_CANDIDATES_VALUE");
@@ -249,6 +251,7 @@ internal sealed class HistoryEntryConfiguration : IEntityTypeConfiguration<Histo
     public void Configure(EntityTypeBuilder<HistoryEntry> builder)
     {
         builder.ToTable("HISTORY");
+        builder.Property(h => h.TraceParent).HasMaxLength(128);
         builder.HasKey(h => h.Id).HasName("PK_HISTORY");
         builder.Property(h => h.Id).ValueGeneratedNever();
         builder.Property(h => h.Transition).HasMaxLength(Columns.Code);
@@ -367,6 +370,7 @@ internal sealed class AppliedRequestConfiguration : IEntityTypeConfiguration<App
         builder.ToTable("APPLIED_REQUESTS");
         builder.HasKey(r => r.RequestKey).HasName("PK_APPLIED_REQUESTS");
         builder.Property(r => r.RequestKey).HasMaxLength(Columns.Key);
+        builder.Property(r => r.Fingerprint).HasMaxLength(64);
         Columns.Conventions(builder);
     }
 }

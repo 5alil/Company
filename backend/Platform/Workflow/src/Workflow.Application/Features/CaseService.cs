@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Text.Json;
+using BB.Application.Paging;
 using BB.Domain;
 using Workflow.Application.Cases;
 using Workflow.Application.Models;
@@ -58,7 +60,7 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner, ICaller
         }
 
         var starter = input.Starter is { } subject ? await runner.ActorAsync(subject, cancellationToken) : null;
-        var context = await runner.ContextAsync(definition, scope, input.Client, starter is null ? [] : [starter.Id], [], cancellationToken);
+        var context = await runner.ContextAsync(definition, scope, input.Client, starter is null ? [] : [starter.Id], [], cancellationToken, variables.Values);
         var request = new StartRequest(input.BusinessKey, scope, variables, starter);
         if (input.BusinessKey is not null
             && await store.FindOpenCaseIdAsync($"{definition.Key}|{scope}|{input.BusinessKey}", cancellationToken) is { } open
@@ -164,7 +166,28 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner, ICaller
         return result;
     }
 
-    public async Task<Result<IReadOnlyList<HistoryDto>>> HistoryAsync(Guid id, Guid? reader, CancellationToken cancellationToken)
+    public async Task<Result<CursorPage<HistoryDto>>> HistoryPageAsync(Guid id, Guid? reader, long cursor, int pageSize, CancellationToken cancellationToken)
+    {
+        if (cursor < 0 || pageSize is < 1 or > 200)
+        {
+            return Error.Validation("Workflow.History.Page", "Use a non-negative cursor and a page size between 1 and 200.");
+        }
+
+        var result = await HistoryAsync(id, reader, cancellationToken, cursor, pageSize + 1);
+        if (result.IsFailure)
+        {
+            return Result.Failure<CursorPage<HistoryDto>>([.. result.Errors]);
+        }
+
+        var rows = result.Value;
+        var next = rows.Count > pageSize ? rows[pageSize - 1].Seq.ToString(CultureInfo.InvariantCulture) : null;
+        return new CursorPage<HistoryDto>([.. rows.Take(pageSize)], next, null);
+    }
+
+    public Task<Result<IReadOnlyList<HistoryDto>>> HistoryAsync(Guid id, Guid? reader, CancellationToken cancellationToken) =>
+        HistoryAsync(id, reader, cancellationToken, 0, 200);
+
+    private async Task<Result<IReadOnlyList<HistoryDto>>> HistoryAsync(Guid id, Guid? reader, CancellationToken cancellationToken, long after, int take)
     {
         var actor = reader is { } subject ? await runner.ActorAsync(subject, cancellationToken) : null;
         if (await runner.LoadAsync(id, null, actor, cancellationToken) is not { } found || !await MayReadAsync(found.Context, found.Work, actor, cancellationToken))
@@ -172,10 +195,8 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner, ICaller
             return WorkflowErrors.Case.NotFound;
         }
 
-        var lines = await store.HistoryAsync(id, cancellationToken);
-        return lines.Count == 0
-            ? WorkflowErrors.Case.NotFound
-            : Result.Success<IReadOnlyList<HistoryDto>>([.. lines.Select(HistoryDto.Of)]);
+        var lines = await store.HistoryAsync(id, after, take, cancellationToken);
+        return Result.Success<IReadOnlyList<HistoryDto>>([.. lines.Select(HistoryDto.Of)]);
     }
 
     /// <summary>A case action: a manual transition the step offers on the case itself.</summary>
@@ -289,7 +310,7 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner, ICaller
         return task.Candidates.Any(candidate => candidate.Kind switch
         {
             CandidateKind.User => candidate.Value == id,
-            CandidateKind.Group => actor.Groups.Contains(candidate.Value),
+            CandidateKind.Group => candidate.GroupKeys().Any(actor.Groups.Contains),
             CandidateKind.Permission => actor.Permissions.Contains(candidate.Value),
             _ => false,
         });

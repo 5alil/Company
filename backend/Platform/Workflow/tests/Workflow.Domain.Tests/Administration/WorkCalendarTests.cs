@@ -8,6 +8,16 @@ public sealed class WorkCalendarTests
     private static readonly TimeZoneInfo Riyadh = TimeZoneInfo.FindSystemTimeZoneById("Asia/Riyadh");
 
     [Fact]
+    public void Business_dates_keep_local_time_across_a_weekend_and_a_holiday()
+    {
+        var calendar = Office((new DateOnly(2026, 12, 20), []));
+        var thursday = At(2026, 12, 17, 10);
+        var monday = At(2026, 12, 21, 10);
+        Assert.Equal(monday, calendar.AddPeriod(thursday, Rules.IsoPeriod.Parse("P1D")));
+        Assert.Equal(thursday, calendar.AddPeriod(monday, Rules.IsoPeriod.Parse("-P1D")));
+    }
+
+    [Fact]
     public void Time_inside_working_hours_is_plain_time()
     {
         Assert.Equal(At(2026, 12, 13, 11), Office().Add(At(2026, 12, 13, 9), TimeSpan.FromHours(2)));

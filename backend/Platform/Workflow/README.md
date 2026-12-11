@@ -135,3 +135,14 @@ Third run, the same day: the gateway (`web-bff`, image `v4` built from this bran
 service; all 56 checks passed, four of them through the gateway (a read, a case, a write with its idempotency key, a
 call without a token refused with 401). The cluster needs one setting for it, the address of the service for the
 gateway: `ReverseProxy__Clusters__workflow__Destinations__primary__Address`.
+## Upgrading an existing Oracle Workflow schema
+
+Run the Workflow migration job before deploying the new API and worker replicas. The Administration migration widens eleven columns across six tables through Oracle online redefinition. It keeps the original table and column names available to existing writers. The final swap needs a short DDL lock. Budget space for the interim table, its indexes, change logs and incoming writes. Rehearse the upgrade against production-sized data and long-running transactions to size the migration job deadline.
+
+The migration connection owns the WORKFLOW tables. Its database administrator must provision the table, trigger and materialized view creation privileges and access to `SYS.DBMS_REDEFINITION` in the application PDB. The regression harness includes the grants used against Oracle Free 23. The API migration command uses a ten-minute minimum SQL command timeout. For the EF CLI set `Database__CommandTimeout=00:10:00` in the migration process. Configure the Helm operation timeout to allow the hook to finish.
+
+Run `backend/Platform/Workflow/deploy/qa/oracle-online-upgrade.ps1` from PowerShell with Docker and the .NET SDK. The script creates its own loopback-only Oracle database, applies the pre-Administration schema, seeds documents and commits changes through an independent session. It upgrades twice, checks the final document against the independent commit ledger, verifies types and constraints and checks a 4,000-character write. It removes the test database when done.
+
+For application rollback, redeploy the previous application against the expanded schema. Keep feature traffic within the old application's document-size and contract limits while rollback to that version is required. A schema downgrade across Administration is disabled because the old types cannot hold all new values.
+
+If a migration job is killed, inspect Oracle's redefinition status and EF history before restarting it. A DBA should identify the original and interim tables of the interrupted operation. Abort a still-active operation using those exact names. After a completed swap, verify the original table's indexes and enabled foreign keys before removing a leftover interim table and its disabled references. A retry skips tables whose columns already have the target types. Inspect any later DDL already applied without an EF history entry before retrying. [Oracle online table redefinition](https://docs.oracle.com/en/database/oracle/oracle-database/21/admin/managing-tables.html)

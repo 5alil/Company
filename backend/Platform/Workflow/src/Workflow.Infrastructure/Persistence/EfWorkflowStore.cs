@@ -2,6 +2,9 @@ using System.Collections.Frozen;
 using BB.Application.Messaging;
 using Microsoft.EntityFrameworkCore;
 using Workflow.Application.Ports;
+using Workflow.Application.Cases;
+using Workflow.Domain.Rules;
+using Workflow.Domain.Data;
 using Workflow.Domain.Administration;
 using Workflow.Domain.Cases;
 using Workflow.Domain.Definitions;
@@ -12,9 +15,11 @@ using Workflow.Domain.Engine;
 namespace Workflow.Infrastructure.Persistence;
 
 /// <summary>The store over the service's own schema. The scoped context is the unit of work.</summary>
-internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messagePurge) : IWorkflowStore
+internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messagePurge, DefinitionCache definitions) : IWorkflowStore
 {
     public void Add(Definition definition) => db.Definitions.Add(definition);
+
+    public void Remove(Definition definition) => db.Definitions.Remove(definition);
 
     public Task<Definition?> FindDefinitionAsync(Guid id, CancellationToken cancellationToken) =>
         db.Definitions.FirstOrDefaultAsync(definition => definition.Id == id, cancellationToken);
@@ -57,6 +62,21 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
         var others = await db.Cases
             .Where(candidate => candidate.RootCaseId == target.RootCaseId && candidate.Id != caseId && (candidate.Status == CaseStatus.Running || candidate.Status == CaseStatus.Suspended))
             .ToListAsync(cancellationToken);
+        // A closed target may have closed ancestors. Include its path so authorization
+        // and the tree revision always use the original root.
+        var ancestorId = target.ParentCaseId;
+        while (ancestorId is { } id)
+        {
+            var ancestor = others.Find(member => member.Id == id);
+            if (ancestor is null)
+            {
+                ancestor = await db.Cases.SingleAsync(member => member.Id == id, cancellationToken);
+                others.Add(ancestor);
+            }
+
+            ancestorId = ancestor.ParentCaseId;
+        }
+
         var members = others.Append(target)
             .OrderBy(member => member.Depth).ThenBy(member => member.StartedAt).ThenBy(member => member.BranchCode, StringComparer.Ordinal)
             .ToList();
@@ -81,9 +101,11 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
     {
         var caseId = @case.Id;
         var tasks = await db.Tasks
-            .Where(task => task.CaseId == caseId && (task.Status == WorkTaskStatus.Ready || task.Status == WorkTaskStatus.Reserved || task.Status == WorkTaskStatus.Suspended))
+            .Where(task => task.CaseId == caseId && (task.Status == WorkTaskStatus.Ready || task.Status == WorkTaskStatus.Reserved || task.Status == WorkTaskStatus.Suspended
+                || (task.Status == WorkTaskStatus.Completed && task.StepVisit == @case.StepVisit)))
             .OrderBy(task => task.CreatedAt)
             .ToListAsync(cancellationToken);
+        await ResolveLegacyCandidatesAsync(tasks, @case, cancellationToken);
         var jobs = await db.Jobs
             .Where(job => job.CaseId == caseId
                 && (job.Status == WorkJobStatus.Ready || job.Status == WorkJobStatus.Waiting || job.Status == WorkJobStatus.Leased || job.Status == WorkJobStatus.Incident))
@@ -97,6 +119,35 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
         var work = new CaseWork(@case, tasks, jobs, timers, messages);
         work.Adopt(await db.Incidents.Where(incident => incident.CaseId == caseId && incident.Status == IncidentStatus.Open).ToListAsync(cancellationToken));
         return work;
+    }
+
+    private async Task ResolveLegacyCandidatesAsync(IEnumerable<WorkTask> tasks, WorkflowCase member, CancellationToken cancellationToken)
+    {
+        var legacy = tasks.Where(task => task.Candidates.Any(candidate =>
+            candidate.Kind == CandidateKind.Group && !candidate.ScopeResolved && !candidate.Value.Contains('@'))).ToList();
+        if (legacy.Count == 0)
+        {
+            return;
+        }
+
+        var definition = definitions.Compile(await db.Definitions.FindAsync([member.DefinitionId], cancellationToken)
+            ?? throw new InvalidOperationException("Missing pinned workflow definition."));
+        foreach (var task in legacy)
+        {
+            if (definition.FindStep(task.Step)?.Task is not { } block)
+            {
+                continue;
+            }
+
+            ActorRule?[] rules = [block.Actors ?? definition.FindQueue(block.Queue)?.Audience, block.Fallback,
+                .. block.Escalation.OrEmpty().Select(entry => entry.To)];
+            var scoped = rules.OfType<ActorRule>().Where(rule => rule.EffectiveScoped)
+                .SelectMany(rule => rule.Groups.OrEmpty()).Select(group => group.Qualified(definition.Owner)).ToHashSet(StringComparer.Ordinal);
+            foreach (var candidate in task.Candidates.Where(candidate => candidate.Kind == CandidateKind.Group && !candidate.ScopeResolved && scoped.Contains(candidate.Value)))
+            {
+                candidate.ApplyLegacyScope(member.Scope);
+            }
+        }
     }
 
     public Task<Guid?> FindOpenCaseIdAsync(string openSlot, CancellationToken cancellationToken) =>
@@ -172,6 +223,19 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
             db.Tasks.AddRange(member.NewTasks);
             db.Jobs.AddRange(member.NewJobs);
             db.History.AddRange(member.History);
+            var trace = System.Diagnostics.Activity.Current?.Id;
+            if (trace is { Length: <= 128 })
+            {
+                if (member.IsNew || (isNew && ReferenceEquals(member, work)))
+                {
+                    db.Entry(member.Case).Property(row => row.TraceParent).CurrentValue = trace;
+                }
+
+                foreach (var entry in member.History)
+                {
+                    db.Entry(entry).Property(row => row.TraceParent).CurrentValue = trace;
+                }
+            }
             db.Incidents.AddRange(member.NewIncidents);
 
             // A timer armed and cancelled by the same command never existed for anyone else.
@@ -188,6 +252,9 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
             .ToListAsync(cancellationToken);
 
     public void Add(KeptMessage message) => db.KeptMessages.Add(message);
+
+    public Task<AppliedRequest?> FindReceiptAsync(string key, CancellationToken cancellationToken) =>
+        db.AppliedRequests.AsNoTracking().SingleOrDefaultAsync(row => row.RequestKey == key, cancellationToken);
 
     public void Add(AppliedRequest request) => db.AppliedRequests.Add(request);
 
@@ -245,7 +312,9 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
     }
 
     public Task<int> DeleteExpiredMessagesAsync(DateTime now, CancellationToken cancellationToken) =>
-        db.KeptMessages.Where(message => message.ExpiresAt <= now).ExecuteDeleteAsync(cancellationToken);
+        db.KeptMessages.Where(message => db.KeptMessages.Where(due => due.ExpiresAt <= now)
+            .OrderBy(due => due.ExpiresAt).ThenBy(due => due.Id).Take(200).Select(due => due.Id).Contains(message.Id))
+            .ExecuteDeleteAsync(cancellationToken);
 
     public async Task<IReadOnlyList<WorkflowCase>> ListCasesAsync(Guid? startedBy, int take, CancellationToken cancellationToken, int offset = 0) =>
         await db.Cases.AsNoTracking()
@@ -257,8 +326,9 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
     public Task<bool> CompletedWorkInTreeAsync(Guid root, Guid subject, CancellationToken cancellationToken) =>
         db.Tasks.AnyAsync(task => task.CompletedBy == subject && db.Cases.Any(member => member.Id == task.CaseId && member.RootCaseId == root), cancellationToken);
 
-    public async Task<IReadOnlyList<HistoryEntry>> HistoryAsync(Guid caseId, CancellationToken cancellationToken) =>
-        await db.History.AsNoTracking().Where(line => line.CaseId == caseId).OrderBy(line => line.Seq).ToListAsync(cancellationToken);
+    public async Task<IReadOnlyList<HistoryEntry>> HistoryAsync(Guid caseId, long after, int take, CancellationToken cancellationToken) =>
+        await db.History.AsNoTracking().Where(line => line.CaseId == caseId && line.Seq > after)
+            .OrderBy(line => line.Seq).Take(take).ToListAsync(cancellationToken);
 
     public async Task<IReadOnlyList<WorkTask>> TasksOfCaseAsync(Guid caseId, CancellationToken cancellationToken) =>
         await db.Tasks.AsNoTracking().Where(task => task.CaseId == caseId).OrderBy(task => task.CreatedAt).ToListAsync(cancellationToken);
@@ -274,10 +344,37 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
                 (candidate.Kind == CandidateKind.User && candidate.Value == id)
                 || (candidate.Kind == CandidateKind.Group && groups.Contains(candidate.Value))
                 || (candidate.Kind == CandidateKind.Permission && permissions.Contains(candidate.Value))));
-        return await tasks.AsNoTracking()
-            .OrderByDescending(task => task.Priority).ThenBy(task => task.CreatedAt)
-            .Take(take)
-            .ToListAsync(cancellationToken);
+        var ordered = tasks.AsNoTracking().OrderByDescending(task => task.Priority).ThenBy(task => task.CreatedAt).ThenBy(task => task.Id);
+        if (view == TaskView.Mine)
+        {
+            return await ordered.Take(take).ToListAsync(cancellationToken);
+        }
+
+        var found = new List<WorkTask>(take);
+        for (var offset = 0; found.Count < take; offset += take)
+        {
+            var page = await ordered.Skip(offset).Take(take).ToListAsync(cancellationToken);
+            foreach (var group in page.Where(task => task.Candidates.Any(candidate =>
+                candidate.Kind == CandidateKind.Group && !candidate.ScopeResolved && !candidate.Value.Contains('@'))).GroupBy(task => task.CaseId))
+            {
+                var member = await db.Cases.AsNoTracking().SingleAsync(row => row.Id == group.Key, cancellationToken);
+                await ResolveLegacyCandidatesAsync(group, member, cancellationToken);
+            }
+
+            found.AddRange(page.Where(task => task.Candidates.Any(candidate => candidate.Kind switch
+            {
+                CandidateKind.Group => candidate.GroupKeys().Any(actor.Groups.Contains),
+                CandidateKind.User => candidate.Value == id,
+                CandidateKind.Permission => actor.Permissions.Contains(candidate.Value),
+                _ => false,
+            })).Take(take - found.Count));
+            if (page.Count < take)
+            {
+                break;
+            }
+        }
+
+        return found;
     }
 
     public void Add(MigrationPlan plan) => db.MigrationPlans.Add(plan);
@@ -326,14 +423,23 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
         return rows.ToDictionary(row => row.Person!.Value, row => new QueueLoad(row.Held, row.Last));
     }
 
-    public async Task<IReadOnlyList<(Guid TaskId, Guid CaseId)>> TasksAwaitingAllocationAsync(int take, CancellationToken cancellationToken) =>
-        [.. (await db.Tasks.AsNoTracking()
+    public async Task<IReadOnlyList<(Guid TaskId, Guid CaseId)>> TasksAwaitingAllocationAsync(int take, CancellationToken cancellationToken)
+    {
+        var waiting = db.Tasks.AsNoTracking()
             .Where(task => task.AwaitsAllocation && task.Status == WorkTaskStatus.Ready
-                && db.Cases.Any(@case => @case.Id == task.CaseId && @case.Status == CaseStatus.Running))
-            .OrderByDescending(task => task.Priority).ThenBy(task => task.CreatedAt)
-            .Take(take)
-            .Select(task => new { task.Id, task.CaseId })
-            .ToListAsync(cancellationToken)).Select(row => (row.Id, row.CaseId))];
+                && db.Cases.Any(@case => @case.Id == task.CaseId && @case.Status == CaseStatus.Running));
+        var queues = await waiting.Select(task => new { task.DefinitionKey, task.QueueCode }).Distinct().ToListAsync(cancellationToken);
+        var result = new List<(Guid TaskId, Guid CaseId)>();
+        foreach (var queue in queues)
+        {
+            var rows = await waiting.Where(task => task.DefinitionKey == queue.DefinitionKey && task.QueueCode == queue.QueueCode)
+                .OrderByDescending(task => task.Priority).ThenBy(task => task.CreatedAt).ThenBy(task => task.Id)
+                .Take(take).Select(task => new { task.Id, task.CaseId }).ToListAsync(cancellationToken);
+            result.AddRange(rows.Select(row => (row.Id, row.CaseId)));
+        }
+
+        return result;
+    }
 
     public async Task<IReadOnlyList<WorkTask>> ListOpenTasksAsync(string? definitionKey, string? queueCode, int take, CancellationToken cancellationToken) =>
         await db.Tasks.AsNoTracking()

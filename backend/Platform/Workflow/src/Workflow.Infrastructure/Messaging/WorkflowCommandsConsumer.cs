@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using BB.Application.Messaging;
 using BB.Domain;
@@ -66,8 +67,17 @@ internal sealed class WorkflowCommandsConsumer(
         runner.DeferSave = true;
         var store = services.GetRequiredService<IWorkflowStore>();
         var receipt = $"cmd:{command.Client}:{command.CommandId:D}";
-        if (await store.WasAppliedAsync(receipt, cancellationToken))
+        // Serialize the typed command to normalize transport whitespace and property order.
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new { eventType, Body = (object)command }, MessageHeaders.JsonOptions);
+        var hash = Convert.ToHexString(SHA256.HashData(bytes));
+        if (await store.FindReceiptAsync(receipt, cancellationToken) is { } previous)
         {
+            if (previous.Fingerprint is { } first && first != hash)
+            {
+                Answer(services, Result.Failure(Error.Conflict("Workflow.Command.KeyReused", "CommandId was already used for another request.")),
+                    command.CommandId, eventType, command.CommandKey, command.Client);
+            }
+
             return true;
         }
 
@@ -75,7 +85,7 @@ internal sealed class WorkflowCommandsConsumer(
         Answer(services, result, command.CommandId, eventType, command.CommandKey, command.Client);
         if (!result.Errors.Any(error => error.Code == WorkflowErrors.Action.DataError.Code))
         {
-            store.Add(new AppliedRequest(receipt, runner.Now));
+            store.Add(new AppliedRequest(receipt, runner.Now) { Fingerprint = hash });
         }
 
         return true;

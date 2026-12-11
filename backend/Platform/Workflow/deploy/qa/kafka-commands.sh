@@ -5,7 +5,8 @@
 #   kafka-commands.sh start  <business-key> [definition-key]     StartCase
 #   kafka-commands.sh cancel <business-key> [definition-key]     CancelCase of the open case of that business key
 #   kafka-commands.sh down                                       delete the pod and the user
-# The answer is in the service: the case (GET /v1/cases), or a CommandRejected event on workflow.cases.v1.
+# WORKFLOW_API_URL is the gateway Workflow base URL (including /api/workflow); WORKFLOW_TOKEN can read the QA cases.
+# Use a dedicated QA definition and business key. curl and jq verify the case through the service after delivery.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1   # Git Bash on Windows: keep the pod's /paths as they are
 K=${KUBECTL:-kubectl}
@@ -86,9 +87,39 @@ P
   ' sh "$type" "$key" "$bk" "$CLUSTER" "$USER_NAME" "$TOPIC"
 }
 
+cases_for_key() {
+  curl --silent --show-error --fail --max-time 5 -H "Authorization: Bearer $WORKFLOW_TOKEN" \
+    "${WORKFLOW_API_URL%/}/v1/cases?take=200" |
+    jq -c --arg definition "$1" --arg business "$2" '[.[] | select(.definitionKey == $definition and .businessKey == $business)]'
+}
+
+run_checked() {
+  local action=$1 key=$2 bk=$3 before active rows deadline
+  : "${WORKFLOW_API_URL:?set the Workflow base URL}" "${WORKFLOW_TOKEN:?set the QA case reader token}"
+  [[ $key =~ ^[A-Za-z0-9._-]+$ && $bk =~ ^[A-Za-z0-9._-]+$ ]] || { echo "Invalid QA key" >&2; return 1; }
+  before=$(cases_for_key "$key" "$bk")
+  active=$(jq -r '[.[] | select(.closedAtUtc == null) | .id] | first // empty' <<< "$before")
+  if [[ $action == StartCase && -n $active || $action == CancelCase && -z $active ]]; then
+    echo "Case precondition failed for $action on $key|$bk" >&2; return 1
+  fi
+  up
+  send "$action" "$key" "$bk"
+  deadline=$((SECONDS + 60))
+  while ((SECONDS < deadline)); do
+    rows=$(cases_for_key "$key" "$bk")
+    if [[ $action == StartCase ]] && jq -e --argjson before "$before" \
+        'any(.[]; .id as $id | all($before[]; .id != $id))' <<< "$rows" >/dev/null; then return 0; fi
+    if [[ $action == CancelCase ]] && jq -e --arg id "$active" \
+        'any(.[]; .id == $id and .status == "Cancelled")' <<< "$rows" >/dev/null; then return 0; fi
+    sleep 1
+  done
+  echo "No matching case change within 60s for $action on $key|$bk" >&2
+  return 1
+}
+
 case ${1:-} in
-  start)  up; send StartCase "${3:-qa.settlement}" "${2:?business key}" ;;
-  cancel) up; send CancelCase "${3:-qa.settlement}" "${2:?business key}" ;;
+  start)  run_checked StartCase "${3:-qa.settlement}" "${2:?business key}" ;;
+  cancel) run_checked CancelCase "${3:-qa.settlement}" "${2:?business key}" ;;
   down)   "$K" -n "$NS" delete pod "$POD" --ignore-not-found; "$K" -n "$NS" delete kafkauser "$USER_NAME" --ignore-not-found ;;
   *)      sed -n '2,9p' "$0"; exit 1 ;;
 esac

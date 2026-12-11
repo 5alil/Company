@@ -27,7 +27,7 @@ public sealed partial class IdempotencyRulesTests
         Assert.True(creates.Count >= 5, $"Expected the create endpoints of Sales, Inventory, Identity and AuthZ; found {creates.Count}.");
 
         var missing = creates
-            .Where(m => !m.match.Groups["chain"].Value.Contains(".WithIdempotency()", StringComparison.Ordinal))
+            .Where(m => !m.match.Groups["chain"].Value.Contains(".WithIdempotency(", StringComparison.Ordinal))
             .Select(m => $"{Path.GetFileName(m.path)}: {m.match.Groups[1].Value}")
             .ToList();
         Assert.True(missing.Count == 0, "Create endpoints without .WithIdempotency(): " + string.Join(", ", missing));
