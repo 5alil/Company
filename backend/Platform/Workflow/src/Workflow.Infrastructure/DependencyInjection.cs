@@ -79,6 +79,7 @@ public static class DependencyInjection
         services.AddScoped<IWorkflowStore, EfWorkflowStore>();
         services.AddKafkaConsumer<WorkflowCommandsConsumer>();
         services.AddSingleton<WorkerRounds>();
+        services.AddSingleton<IBackgroundRounds>(provider => provider.GetRequiredService<WorkerRounds>());
         services.AddHostedService<WorkflowWorker>();
 
         // Time is TimeProvider everywhere (a fake clock in tests). The registrations above already add

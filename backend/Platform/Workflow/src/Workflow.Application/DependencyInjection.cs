@@ -20,6 +20,7 @@ public static class DependencyInjection
         services.AddScoped<JobService>();
         services.AddScoped<MessageService>();
         services.AddScoped<TimerService>();
+        services.AddScoped<OperationsService>();
         services.AddScoped<DirectoryService>();
         return services;
     }

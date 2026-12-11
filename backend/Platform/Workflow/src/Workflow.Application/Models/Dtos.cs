@@ -160,3 +160,9 @@ public sealed record HistoryDto(
             line.TaskId, line.Subject, line.CommentText, line.ReasonCode, line.At);
     }
 }
+
+/// <summary>A background round of the service and how often it is meant to run.</summary>
+public sealed record RoundDto(string Name, int EverySeconds, string Summary);
+
+/// <summary>What one run of a background round handled.</summary>
+public sealed record RoundRunDto(string Name, int Handled);

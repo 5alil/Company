@@ -12,9 +12,25 @@ namespace Workflow.Infrastructure.Workers;
 /// The rounds every pod runs, with no leader. A due timer is claimed with a lease, so of several pods one fires it;
 /// the row version of its case decides between a timer and a person who act at the same moment.
 /// </summary>
-internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider time, WorkflowOptions options, ILogger<WorkerRounds> logger)
+internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider time, WorkflowOptions options, ILogger<WorkerRounds> logger) : IBackgroundRounds
 {
+    public const string Timers = "timers";
+    public const string Messages = "messages";
+
     private readonly string _owner = $"{Environment.MachineName}:{Guid.NewGuid():N}";
+
+    public IReadOnlyList<BackgroundRound> Rounds { get; } =
+    [
+        new(Timers, options.Workers.TimerPollSeconds, "Fires the timers that are due: timer transitions, task deadlines, escalation entries, job timeouts and job retries."),
+        new(Messages, options.Messages.PendingPassSeconds, "Drops the kept messages that expired, and gives the ones kept for a business key to the case that opened for it."),
+    ];
+
+    public async Task<int?> RunAsync(string name, CancellationToken cancellationToken) => name switch
+    {
+        Timers => await FireDueTimersAsync(cancellationToken),
+        Messages => await OfferKeptMessagesAsync(cancellationToken),
+        _ => null,
+    };
 
     /// <summary>Fires the timers that are due, each in its own unit of work. Answers how many it fired.</summary>
     public async Task<int> FireDueTimersAsync(CancellationToken cancellationToken)
@@ -115,8 +131,12 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
     }
 }
 
-/// <summary>Runs the rounds on this pod until it stops.</summary>
-internal sealed class WorkflowWorker(WorkerRounds rounds, WorkflowOptions options, TimeProvider time, ILogger<WorkflowWorker> logger) : BackgroundService
+/// <summary>
+/// Starts the rounds on this pod, each as often as it asks. It is one way to start them and holds no logic of its
+/// own: with <c>Workflow:Workers:Enabled</c> false the pod starts none, and a scheduler outside the service starts
+/// them through the API instead.
+/// </summary>
+internal sealed class WorkflowWorker(IBackgroundRounds rounds, WorkflowOptions options, TimeProvider time, ILogger<WorkflowWorker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -125,24 +145,28 @@ internal sealed class WorkflowWorker(WorkerRounds rounds, WorkflowOptions option
             return;
         }
 
-        using var ticks = new PeriodicTimer(TimeSpan.FromSeconds(options.Workers.TimerPollSeconds), time);
-        var nextMessagePass = time.GetUtcNow();
+        using var ticks = new PeriodicTimer(TimeSpan.FromSeconds(Math.Max(1, rounds.Rounds.Min(round => round.EverySeconds))), time);
+        var due = rounds.Rounds.ToDictionary(round => round.Name, _ => time.GetUtcNow());
         try
         {
             while (await ticks.WaitForNextTickAsync(stoppingToken))
             {
-                try
+                foreach (var round in rounds.Rounds)
                 {
-                    await rounds.FireDueTimersAsync(stoppingToken);
-                    if (time.GetUtcNow() >= nextMessagePass)
+                    if (time.GetUtcNow() < due[round.Name])
                     {
-                        nextMessagePass = time.GetUtcNow().AddSeconds(options.Messages.PendingPassSeconds);
-                        await rounds.OfferKeptMessagesAsync(stoppingToken);
+                        continue;
                     }
-                }
-                catch (Exception exception) when (exception is not OperationCanceledException)
-                {
-                    logger.LogError(exception, "A round of the workflow worker failed; the next one runs as planned");
+
+                    due[round.Name] = time.GetUtcNow().AddSeconds(round.EverySeconds);
+                    try
+                    {
+                        await rounds.RunAsync(round.Name, stoppingToken);
+                    }
+                    catch (Exception exception) when (exception is not OperationCanceledException)
+                    {
+                        logger.LogError(exception, "Round {Round} of the workflow worker failed; the next one runs as planned", round.Name);
+                    }
                 }
             }
         }

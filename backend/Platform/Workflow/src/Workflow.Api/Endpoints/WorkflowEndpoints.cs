@@ -143,6 +143,17 @@ public static class WorkflowEndpoints
             .WithName("ReassignTask").WithSummary("Give a task to a person, or back to its candidates; a reason is required")
             .RequirePermission(WorkflowPermissions.TasksAdminister);
 
+        var operations = v1.MapGroup("/operations").WithTags("Operations");
+        operations.MapGet("/rounds", (OperationsService service) => TypedResults.Ok(service.Rounds()))
+            .WithName("ListRounds").WithSummary("The background rounds of the service and how often each is meant to run")
+            .RequirePermission(WorkflowPermissions.OperationsRead);
+        operations.MapPost("/rounds/{name}/run", async (string name, OperationsService service, CancellationToken ct) =>
+                Ok(await service.RunRoundAsync(name, ct)))
+            .WithIdempotency()
+            .WithName("RunRound").WithSummary("Run one background round now")
+            .WithDescription("For a scheduler outside the service, when the pods do not start the rounds themselves (Workflow:Workers:Enabled = false). Safe to call on several pods at once.")
+            .RequirePermission(WorkflowPermissions.OperationsManage);
+
         var jobs = v1.MapGroup("/jobs").WithTags("Jobs");
         jobs.MapPost("/{id:guid}/complete", async (Guid id, CompleteJobRequest? request, JobService service, CancellationToken ct) =>
                 Done(await service.CompleteAsync(id, Raw(request?.Result), null, ct)))

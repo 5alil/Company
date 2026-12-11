@@ -145,4 +145,10 @@ public static class WorkflowErrors
         public static readonly Error Unknown = Error.Validation("Workflow.Client.Unknown", "The client system of the command is not registered.");
         public static readonly Error NotOwner = Error.Conflict("Workflow.Client.NotOwner", "The client system does not own what the command names.");
     }
+
+    /// <summary>The background rounds of the service.</summary>
+    public static class Round
+    {
+        public static readonly Error NotFound = Error.NotFound("Workflow.Round.NotFound", "No background round has this name.");
+    }
 }

@@ -214,6 +214,28 @@ public sealed class PeopleWorkFlowTests : IAsyncLifetime
         Assert.Contains("/v1/tasks/{id:guid}/reassign", routes);
     }
 
+    [Fact]
+    public async Task A_scheduler_outside_the_service_can_start_the_background_rounds()
+    {
+        await Start("buying.sign-off", "SO-3");
+        var operations = new Func<IServiceProvider, OperationsService>(services => services.GetRequiredService<OperationsService>());
+
+        // The rounds are named, so another service can plan them; the pods need not start them themselves.
+        Assert.Equal(["timers", "messages"], (await In(services => Task.FromResult(operations(services).Rounds()))).Select(round => round.Name));
+        Assert.Same(_app.Services.GetRequiredService<IBackgroundRounds>(), Rounds());
+
+        Assert.Equal(0, (await In(services => operations(services).RunRoundAsync("timers", default))).Value.Handled);
+        _clock.Advance(TimeSpan.FromHours(20));
+        Assert.Equal(1, (await In(services => operations(services).RunRoundAsync("timers", default))).Value.Handled);
+        Assert.Equal(0, (await In(services => operations(services).RunRoundAsync("messages", default))).Value.Handled);
+        Assert.Equal(WorkflowErrors.Round.NotFound, Assert.Single((await In(services => operations(services).RunRoundAsync("nothing", default))).Errors));
+
+        var routes = ((IEndpointRouteBuilder)_app).DataSources.SelectMany(source => source.Endpoints).OfType<RouteEndpoint>()
+            .Select(endpoint => endpoint.RoutePattern.RawText).ToList();
+        Assert.Contains("/v1/operations/rounds", routes);
+        Assert.Contains("/v1/operations/rounds/{name}/run", routes);
+    }
+
     private WorkerRounds Rounds() => _app.Services.GetRequiredService<WorkerRounds>();
 
     private async Task<Guid> Start(string definitionKey, string businessKey)
