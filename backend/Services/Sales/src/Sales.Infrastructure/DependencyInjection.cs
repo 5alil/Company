@@ -3,6 +3,7 @@ using BB.Infrastructure.Idempotency;
 using BB.Infrastructure.Persistence;
 using BB.Messaging;
 using BB.Messaging.Outbox;
+using Integration.Contracts.Operations;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -108,7 +109,7 @@ public static class DependencyInjection
     /// <summary>
     /// Tax numbers are checked with the registry through Integration (docs/INTEGRATION-PLAN.md §16 flow 1) unless
     /// <c>Sales:Customers:TaxNumberVerification = Off</c>; only then is no Integration client (address, service token)
-    /// needed.
+    /// needed. Verified customers also go to the partner CRM (flow 2) unless <c>Sales:Customers:CrmSync = Off</c>.
     /// </summary>
     private static void AddTaxNumberVerification(IServiceCollection services, IConfiguration configuration)
     {
@@ -117,11 +118,24 @@ public static class DependencyInjection
         if (options.TaxNumberVerification == TaxNumberVerification.Off)
         {
             services.AddSingleton<ITaxNumberVerifier, NoTaxNumberVerifier>();
+            services.AddSingleton<ICrmCustomerSync, NoCrmCustomerSync>();
             return;
         }
 
         services.AddSingleton(configuration.GetSection($"{CustomerOptions.SectionName}:TaxRegistry").Get<TaxNumberRegistryOptions>() ?? new TaxNumberRegistryOptions());
         services.AddPlatformIntegrationClient(configuration);
         services.AddScoped<ITaxNumberVerifier, IntegrationTaxNumberVerifier>();
+
+        // Flow 2: verified customers go to the partner CRM (async, through the outbox); the CRM ids come back on
+        // integration.results.sales.v1 (inbox of SALES, consumer group Kafka:ConsumerGroupId).
+        if (options.CrmSync == CrmSync.Off)
+        {
+            services.AddSingleton<ICrmCustomerSync, NoCrmCustomerSync>();
+            return;
+        }
+
+        services.AddScoped<ICrmCustomerSync, IntegrationCrmCustomerSync>();
+        services.AddIntegrationResults<SalesDbContext>();
+        services.AddIntegrationResultHandler<CrmCustomerResultHandler>(IntegrationOperations.CrmUpsertCustomer);
     }
 }

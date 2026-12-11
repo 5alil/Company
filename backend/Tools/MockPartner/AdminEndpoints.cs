@@ -16,6 +16,9 @@ internal static class AdminEndpoints
             return Results.Ok(new ModeBody(state.Mode));
         });
         admin.MapGet("/stats", (MockPartnerState state) => Results.Ok(new { mode = state.Mode, requests = state.Counters, crmCustomers = state.Customers.Count }));
+        admin.MapGet("/crm/{externalRef}", (string externalRef, MockPartnerState state) =>
+            state.Customers.TryGetValue(externalRef, out var record) ? Results.Ok(record) : Results.NotFound());
+        admin.MapGet("/crm-keys", (MockPartnerState state) => Results.Ok(state.CrmKeys));
         admin.MapPost("/reset", (MockPartnerState state) =>
         {
             state.Reset();

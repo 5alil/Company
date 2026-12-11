@@ -4,6 +4,7 @@ using BB.Observability;
 using BB.Security;
 using BB.Web;
 using BB.Security.ServiceCallers;
+using Integration.Api.Endpoints.AsyncRequests;
 using Integration.Api.Endpoints.Bindings;
 using Integration.Api.Endpoints.Calls;
 using Integration.Api.Endpoints.Connections;
@@ -76,6 +77,7 @@ app.MapConnectionEndpoints();
 app.MapBindingEndpoints();
 app.MapSecretEndpoints();
 app.MapCallEndpoints();
+app.MapAsyncRequestEndpoints();
 app.MapPlatformGrpcService<PartyVerificationGrpcService>().RequireServiceCaller(CapabilityCalls.Scope);
 app.VerifyEveryEndpointRequiresAPermission();
 

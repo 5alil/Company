@@ -554,6 +554,11 @@ namespace Sales.Infrastructure.Persistence.Migrations
                         .HasColumnType("TIMESTAMP(7)")
                         .HasColumnName("CREATED_AT_UTC");
 
+                    b.Property<string>("CrmCustomerId")
+                        .HasMaxLength(100)
+                        .HasColumnType("NVARCHAR2(100)")
+                        .HasColumnName("CRM_CUSTOMER_ID");
+
                     b.Property<Guid?>("DefaultWarehouseId")
                         .HasColumnType("RAW(16)")
                         .HasColumnName("DEFAULT_WAREHOUSE_ID");

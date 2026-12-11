@@ -1,11 +1,16 @@
+using Google.Protobuf;
 using Integration.Contracts.Operations;
 using Integration.Contracts.V1;
 
 namespace Platform.Integration.Client;
 
-internal sealed class IntegrationClient(IPartyVerificationClient partyVerification) : IIntegrationClient
+internal sealed class IntegrationClient(IPartyVerificationClient partyVerification, AsyncEnqueuer enqueuer) : IIntegrationClient
 {
     public IPartyVerificationClient PartyVerification { get; } = partyVerification;
+
+    public Task<Guid> EnqueueAsync<TRequest>(string operationId, TRequest request, EnqueueOptions? options = null, CancellationToken cancellationToken = default)
+        where TRequest : class, IMessage<TRequest> =>
+        Task.FromResult(enqueuer.Enqueue(operationId, request, options ?? new EnqueueOptions()));
 }
 
 internal sealed class PartyVerificationFacade(PartyVerification.PartyVerificationClient client, SyncInvocation invocation) : IPartyVerificationClient

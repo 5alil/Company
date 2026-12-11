@@ -13,3 +13,9 @@ migrations:
 envFromSecrets: [integration-worker-settings]
 env:
   Database__MaxPoolSize: "20"
+  # Who may enqueue which capability (Integration:Callers, by the request's caller client id); anyone else: Failed.
+  Integration__Callers__sales-api__Capabilities__0: party-verification
+  Integration__Callers__sales-api__Capabilities__1: crm
+  # Phase I4: a crashed pod's requests are taken over when their lease runs out; keep it longer than every async
+  # operation's timeout (policy TimeoutMs).
+  Integration__Async__Lease: "00:02:00"

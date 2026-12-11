@@ -1,5 +1,9 @@
 using BB.Grpc.Client;
+using BB.Messaging;
+using Integration.Contracts;
+using Integration.Contracts.Operations;
 using Integration.Contracts.V1;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -28,11 +32,63 @@ public static class IntegrationClientExtensions
     {
         ArgumentNullException.ThrowIfNull(configuration);
         services.AddPlatformGrpcClient<PartyVerification.PartyVerificationClient>(Target, Audience, Scope);
-        services.AddOptions<IntegrationClientOptions>().Bind(configuration.GetSection(IntegrationClientOptions.SectionName));
+        services.AddOptions<IntegrationClientOptions>()
+            .Bind(configuration.GetSection(IntegrationClientOptions.SectionName))
+            .PostConfigure(options =>
+            {
+                options.Caller ??= configuration["ServiceClient:ClientId"];
+                if (options.ResultsTopic is null && !string.IsNullOrWhiteSpace(options.Caller))
+                {
+                    options.ResultsTopic = Topics.ResultsFor(Topics.ServiceOf(options.Caller));
+                }
+            });
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddTransient<SyncInvocation>();
         services.TryAddTransient<IPartyVerificationClient, PartyVerificationFacade>();
-        services.TryAddTransient<IIntegrationClient, IntegrationClient>();
+        services.TryAddScoped<AsyncEnqueuer>();
+        services.TryAddScoped<IIntegrationClient, IntegrationClient>();
+        return services;
+    }
+
+    /// <summary>
+    /// Reads this service's results topic (<c>integration.results.&lt;service&gt;.v1</c>, docs/INTEGRATION-PLAN.md §8) with
+    /// the inbox of <typeparamref name="TDbContext"/> (it must apply <c>InboxMessageConfiguration</c>), consumer group
+    /// <c>Kafka:ConsumerGroupId</c>. Register the handlers with <see cref="AddIntegrationResultHandler{THandler}"/>.
+    /// </summary>
+    public static IServiceCollection AddIntegrationResults<TDbContext>(this IServiceCollection services)
+        where TDbContext : DbContext
+    {
+        services.TryAddScoped<AfterSaveSlot>();
+        services.AddKafkaConsumer<IntegrationResultConsumer<TDbContext>>();
+        return services;
+    }
+
+    /// <summary>
+    /// Handles the results of async operation <paramref name="operationId"/> with <typeparamref name="THandler"/> (an
+    /// <see cref="IIntegrationResultHandler{TResult}"/> of the operation's result message), scoped per message.
+    /// </summary>
+    public static IServiceCollection AddIntegrationResultHandler<THandler>(this IServiceCollection services, string operationId)
+        where THandler : class
+    {
+        var operation = IntegrationOperations.Get(operationId);
+        if (operation.Mode != OperationMode.Async || operation.ResultType is null)
+        {
+            throw new ArgumentException($"'{operationId}' is not an async operation with a result message.", nameof(operationId));
+        }
+
+        var expected = typeof(IIntegrationResultHandler<>).MakeGenericType(operation.ResultType);
+        if (!expected.IsAssignableFrom(typeof(THandler)))
+        {
+            throw new ArgumentException($"{typeof(THandler).Name} must implement IIntegrationResultHandler<{operation.ResultType.Name}> for '{operationId}'.");
+        }
+
+        if (services.Any(d => d.ImplementationInstance is IntegrationResultHandlerRegistration r && r.OperationId == operationId))
+        {
+            throw new InvalidOperationException($"A result handler for '{operationId}' is already registered.");
+        }
+
+        services.AddScoped<THandler>();
+        services.AddSingleton(new IntegrationResultHandlerRegistration(operationId, typeof(THandler), operation.ResultType));
         return services;
     }
 }

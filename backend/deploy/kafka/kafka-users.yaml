@@ -141,12 +141,27 @@ spec:
         operations: [Write, Describe]
       - resource:
           type: topic
+          name: integration.requests.v1
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: integration.results.sales.v1.dlq
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
           name: authz.effective-permissions.v1
           patternType: literal
         operations: [Read, Describe]
       - resource:
           type: topic
           name: inventory.warehouses.v1
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: topic
+          name: integration.results.sales.v1
           patternType: literal
         operations: [Read, Describe]
       - resource:
@@ -469,7 +484,7 @@ spec:
           patternType: prefix
         operations: [Read, Describe]
 ---
-# Integration: the worker consumes async requests (phase I3)
+# Integration: the worker consumes async requests and publishes their results to each caller's results topic (phase I4)
 apiVersion: kafka.strimzi.io/v1beta2
 kind: KafkaUser
 metadata:
@@ -491,6 +506,11 @@ spec:
           type: topic
           name: integration.requests.v1.dlq
           patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: integration.results.
+          patternType: prefix
         operations: [Write, Describe]
       - resource:
           type: topic

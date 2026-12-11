@@ -66,6 +66,28 @@ public sealed class ConnectorRegistryTests
         Assert.Contains(wrong, p => p.Contains("must be an ISyncHandler<VerifyRequest, VerifyPartyResult>", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void An_async_operation_without_its_async_handler_is_a_problem_from_phase_I4()
+    {
+        var missing = Build(s => s.AddConnector<CrmConnector>()).Registry.Validate();
+
+        Assert.Contains(missing, p => p.Contains("declares the async operation 'crm.upsert-customer' but registers no async handler", StringComparison.Ordinal));
+    }
+
+    /// <summary>Declares crm.upsert-customer and registers nothing for it.</summary>
+    private sealed class CrmConnector : IConnector
+    {
+        public ConnectorDescriptor Descriptor { get; } = new MockPartnerConnector().Descriptor with
+        {
+            Id = "crm-only",
+            Operations = [IntegrationOperations.CrmUpsertCustomer],
+        };
+
+        public void ConfigureServices(ConnectorServices services)
+        {
+        }
+    }
+
     /// <summary>Declares party-verification.verify and registers nothing for it.</summary>
     private class VerifyConnector : IConnector
     {

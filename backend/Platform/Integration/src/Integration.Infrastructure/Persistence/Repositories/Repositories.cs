@@ -1,3 +1,4 @@
+using Integration.Domain.AsyncRequests;
 using Integration.Domain.Bindings;
 using Integration.Domain.Calls;
 using Integration.Domain.Connections;
@@ -46,4 +47,12 @@ internal sealed class PartnerKeyRepository(IntegrationDbContext db) : IPartnerKe
 internal sealed class CallRepository(IntegrationDbContext db) : ICallRepository
 {
     public void Add(Call call) => db.Calls.Add(call);
+}
+
+internal sealed class AsyncRequestRepository(IntegrationDbContext db) : IAsyncRequestRepository
+{
+    public Task<AsyncRequest?> GetAsync(Guid requestId, CancellationToken cancellationToken) =>
+        db.AsyncRequests.FirstOrDefaultAsync(r => r.Id == requestId, cancellationToken);
+
+    public void AddAction(AsyncRequestAction action) => db.Set<AsyncRequestAction>().Add(action);
 }

@@ -1,3 +1,5 @@
+using Integration.Application.Features.AsyncRequests.Commands;
+using Integration.Application.Features.AsyncRequests.Queries;
 using Integration.Application.Abstractions;
 using Integration.Application.Features.Bindings.Commands.SetBinding;
 using Integration.Application.Features.Bindings.Queries.ListBindings;
@@ -41,6 +43,10 @@ public static class DependencyInjection
         services.AddScoped<ReEncryptSecretsCommandHandler>();
         services.AddScoped<ListCallsQueryHandler>();
         services.AddScoped<GetCallQueryHandler>();
+        services.AddScoped<ListAsyncRequestsQueryHandler>();
+        services.AddScoped<GetAsyncRequestQueryHandler>();
+        services.AddScoped<ReplayAsyncRequestCommandHandler>();
+        services.AddScoped<CancelAsyncRequestCommandHandler>();
 
         // The capability contracts' request checks (step 3 of the sync pipeline).
         services.AddSingleton<ISyncRequestValidator<VerifyRequest>, VerifyRequestValidator>();

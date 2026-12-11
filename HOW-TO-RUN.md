@@ -34,7 +34,7 @@ on top of that.
 | `Inventory.Api` | Warehouses | 5071 | Oracle `INVENTORY`, Kafka, Redis |
 | `Inventory.Worker` | Inventory background jobs (Hangfire): message purge, job history purge | 5072 | Oracle `INVENTORY` (+ `HF_*` tables), Kafka, Redis |
 | `Integration.Api` | Third-party connections (management API); capability gRPC on its own port | 5081, gRPC 5084 | Oracle `INTEGRATION`, Kafka, Redis |
-| `Integration.Worker` / `Integration.Gateway` | Async calls and partner traffic (health only in phase I2) | 5082 / 5083 | Oracle `INTEGRATION`, Kafka, Redis |
+| `Integration.Worker` / `Integration.Gateway` | Async requests to third parties (phase I4) / partner traffic (health only) | 5082 / 5083 | Oracle `INTEGRATION`, Kafka, Redis |
 | `MockPartner` | Fake third party for Integration (Development and CI only) | 5099 | — |
 | Oracle Free 23 | One schema (user) per service | 1521 | — |
 | Kafka (KRaft) + Kafka UI | Events between services | 9092 / UI 8080 | — |
@@ -119,6 +119,7 @@ cd ../frontend && npm install
    dotnet run --project Services/Sales/src/Sales.Worker --launch-profile http             # :5088  Sales jobs
    dotnet run --project Platform/Audit/src/Audit.Api                                      # :5097
    dotnet run --project Platform/Integration/src/Integration.Api --launch-profile http    # :5081  third parties
+   dotnet run --project Platform/Integration/src/Integration.Worker --launch-profile http # :5082  async requests (CRM)
    dotnet run --project Tools/MockPartner --launch-profile http                           # :5099  fake vendor
    dotnet run --project Platform/Notification/src/Notification.Api --launch-profile http  # :5065  realtime
    dotnet run --project BFF/Web.Bff --launch-profile http                                 # :5016  gateway
@@ -127,7 +128,9 @@ cd ../frontend && npm install
    You only need the services you work on, plus Identity, Authorization and Web.Bff to sign in. Without Notification
    the app works, but screens do not refresh by themselves. A customer with a tax number needs Integration.Api and
    MockPartner (Sales verifies the number through Integration and waits); set
-   `Sales:Customers:TaxNumberVerification=Off` to work on Sales without them (the number is then saved as not verified). Without Audit, changes are queued in each service's outbox
+   `Sales:Customers:TaxNumberVerification=Off` to work on Sales without them (the number is then saved as not verified).
+   A verified customer is also sent to the partner CRM through Integration.Worker (the CRM id appears once it has
+   answered); without the worker the requests wait in Kafka, or set `Sales:Customers:CrmSync=Off`. Without Audit, changes are queued in each service's outbox
    until it runs. Without `Sales.Worker` or `Inventory.Worker` nothing breaks; their recurring jobs (old outbox/inbox
    rows at 02:00 / 02:15 UTC, job history at 02:30 UTC) just wait for them. In Development each applies its service's
    migrations and its Hangfire tables (`HF_*`) on start; `/health`, `/health/ready` and `/metrics` work as on the APIs.
@@ -374,7 +377,9 @@ secrets store, never from the image.**
 | `ServiceClient:ClientId`, `ServiceClient:ClientSecret` | every calling deployable | **the same** client id and secret as in Identity's list (a generated secret per client) |
 | `Grpc:Clients:<target>:Address` | every caller | `dns:///<release>-grpc.<namespace>.svc.cluster.local:8081` (the headless Service); any other address stops the start |
 | `Authentication:ServiceAudience` | every gRPC server (Sales, Integration) | its short name (`sales`, `integration`, set in appsettings.json); the Helm chart's `grpc.enabled: true` sets `Grpc:Port` |
-| `Integration:Callers:<client_id>:Capabilities:<n>` | Integration.Api | which capabilities each machine client may call (`sales-api` → `party-verification`, `crm`); any other caller gets `PERMISSION_DENIED` |
+| `Integration:Callers:<client_id>:Capabilities:<n>` | Integration.Api and Integration.Worker | which capabilities each machine client may call (`sales-api` → `party-verification`, `crm`); any other caller gets `PERMISSION_DENIED` (sync) or a `Failed` request (async) |
+| `Integration:Async:Lease` / `PollInterval` / `BatchSize` / `Parallelism` / `PausedRecheck` | Integration.Worker | optional (defaults 2 min / 1 s / 20 / 8 / 5 s); keep the lease longer than every async operation's timeout |
+| `Sales:Customers:CrmSync` | Sales | `Enabled` (default: verified customers go to the CRM through Integration) or `Off` |
 | `Sales:Customers:TaxNumberVerification` | Sales | `Required` (default: a new or changed tax number is verified through Integration and the save waits) or `Off` (environments without Integration) |
 
 To rotate a machine client's secret: add the new one as `Secrets:1` in Identity (migration Job), give it to the caller,

@@ -28,5 +28,7 @@ export interface CustomerDto {
   verifiedLegalName: string | null;
   /** @nullable */
   taxNumberVerifiedAtUtc: string | null;
+  /** @nullable */
+  crmCustomerId: string | null;
   version: number;
 }

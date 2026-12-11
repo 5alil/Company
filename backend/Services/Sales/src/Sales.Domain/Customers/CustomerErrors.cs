@@ -10,6 +10,8 @@ public static class CustomerErrors
     public const int TaxNumberMaxLength = 30;
     public const int LegalNameMaxLength = 300;
 
+    public const int CrmCustomerIdMaxLength = 100;
+
     public static readonly Error NameRequired = Error.Validation("Customer.Name.Required", "Name is required.", "Name");
 
     public static readonly Error NameTooLong = Error.Validation("Customer.Name.TooLong", $"Name must be at most {NameMaxLength} characters.", "Name");

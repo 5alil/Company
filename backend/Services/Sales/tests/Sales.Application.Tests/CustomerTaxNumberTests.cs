@@ -22,6 +22,7 @@ public sealed class CustomerTaxNumberTests
     private readonly FakeCustomers _customers = new();
     private readonly FakeUnitOfWork _unitOfWork = new();
     private readonly FakeVerifier _verifier = new();
+    private readonly FakeCrm _crm = new();
 
     [Fact]
     public async Task A_valid_number_is_saved_verified_with_the_registry_name()
@@ -164,14 +165,91 @@ public sealed class CustomerTaxNumberTests
     }
 
     private Task<Result<CustomerDto>> Create(string? taxNumber, CustomerOptions? options = null) =>
-        new CreateCustomerCommandHandler(_customers, new NoWarehouses(), _unitOfWork, new FixedClock(), _verifier, options ?? new CustomerOptions())
+        new CreateCustomerCommandHandler(_customers, new NoWarehouses(), _unitOfWork, new FixedClock(), _verifier, options ?? new CustomerOptions(), _crm)
             .Handle(new CreateCustomerCommand("Sara Hassan", "sara@example.com", "+966 500 000 000", null, taxNumber), CancellationToken.None);
 
-    private Task<Result<CustomerDto>> Update(CustomerDto customer, string? taxNumber, string? name = null) =>
-        new UpdateCustomerCommandHandler(_customers, new NoWarehouses(), _unitOfWork, new FixedClock(), new NoCache(), _verifier, new CustomerOptions())
+    private Task<Result<CustomerDto>> Update(CustomerDto customer, string? taxNumber, string? name = null, string? phone = null) =>
+        new UpdateCustomerCommandHandler(_customers, new NoWarehouses(), _unitOfWork, new FixedClock(), new NoCache(), _verifier, new CustomerOptions(), _crm)
             .Handle(
-                new UpdateCustomerCommand(customer.Id, name ?? customer.Name, customer.Email, customer.Phone, null, customer.Version, taxNumber),
+                new UpdateCustomerCommand(customer.Id, name ?? customer.Name, customer.Email, phone ?? customer.Phone, null, customer.Version, taxNumber),
                 CancellationToken.None);
+
+    // ---- flow 2 (phase I4): a verified customer goes to the partner CRM once per change of what the CRM keeps ----
+
+    [Fact]
+    public async Task A_new_customer_with_a_verified_number_is_sent_to_the_CRM_once()
+    {
+        var created = await Create("300123456700003");
+
+        Assert.True(created.IsSuccess);
+        var sent = Assert.Single(_crm.Sent);
+        Assert.Equal(created.Value.Id, sent.Id.Value);
+        Assert.Equal(1, _unitOfWork.Saves);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("300123456789000")]
+    public async Task A_customer_without_a_verified_number_or_not_saved_is_not_sent(string? taxNumber)
+    {
+        _verifier.Answer = taxNumber is null ? _verifier.Answer : new TaxNumberCheck(TaxNumberCheckOutcome.Invalid);
+
+        await Create(taxNumber);
+
+        Assert.Empty(_crm.Sent);
+    }
+
+    [Fact]
+    public async Task An_unverified_number_with_verification_off_is_not_sent()
+    {
+        var created = await Create("300123456700003", new CustomerOptions { TaxNumberVerification = TaxNumberVerification.Off });
+
+        Assert.Equal("Unverified", created.Value.TaxNumberStatus);
+        Assert.Empty(_crm.Sent);
+    }
+
+    [Fact]
+    public async Task An_update_is_sent_only_when_it_changes_what_the_CRM_keeps()
+    {
+        var created = await Create("300123456700003");
+        _crm.Sent.Clear();
+
+        var samePhoneOnly = await Update(created.Value, "300123456700003", phone: "+966 511 111 111");
+        Assert.True(samePhoneOnly.IsSuccess);
+        Assert.Empty(_crm.Sent);
+
+        var renamed = await Update(samePhoneOnly.Value, "300123456700003", name: "Sara H. Trading");
+        Assert.True(renamed.IsSuccess);
+        Assert.Single(_crm.Sent);
+
+        var removed = await Update(renamed.Value, null);
+        Assert.True(removed.IsSuccess);
+        Assert.Single(_crm.Sent);
+    }
+
+    [Fact]
+    public async Task A_refused_update_sends_nothing()
+    {
+        var created = await Create("300123456700003");
+        _crm.Sent.Clear();
+        _verifier.Answer = new TaxNumberCheck(TaxNumberCheckOutcome.Unavailable, ErrorId: "E1");
+
+        var updated = await Update(created.Value, "300123456700011", name: "Changed Name");
+
+        Assert.True(updated.IsFailure);
+        Assert.Empty(_crm.Sent);
+    }
+
+    private sealed class FakeCrm : ICrmCustomerSync
+    {
+        public List<Customer> Sent { get; } = [];
+
+        public Task EnqueueUpsertAsync(Customer customer, CancellationToken cancellationToken)
+        {
+            Sent.Add(customer);
+            return Task.CompletedTask;
+        }
+    }
 
     private sealed class FakeVerifier : ITaxNumberVerifier
     {

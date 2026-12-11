@@ -22,6 +22,7 @@ public static class CustomerMapping
             customer.TaxNumberStatus?.ToString(),
             customer.VerifiedLegalName,
             customer.TaxNumberVerifiedAtUtc,
+            customer.CrmCustomerId,
             customer.Version);
 
     public static string DisplayName(string code, string name) => $"{code} - {name}";

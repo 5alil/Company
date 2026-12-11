@@ -132,8 +132,9 @@ dotnet run --project Platform/Audit/src/Audit.Api            # migrations, then 
 
 ### Platform service: Integration (third parties)
 
-`Platform/Integration`, built as [docs/INTEGRATION-PLAN.md](../docs/INTEGRATION-PLAN.md) (phases I2-I3 so far: skeleton,
-storage, connector SDK, management API, and the outbound sync path with Sales' tax-number verification). `Integration.Domain` (connections with settings and per-operation policies,
+`Platform/Integration`, built as [docs/INTEGRATION-PLAN.md](../docs/INTEGRATION-PLAN.md) (phases I2-I4 so far: skeleton,
+storage, connector SDK, management API, the outbound sync path with Sales' tax-number verification, and the outbound
+async path with Sales' CRM upsert). `Integration.Domain` (connections with settings and per-operation policies,
 encrypted secrets, capability bindings, partners, the calls log, async requests, inbound messages),
 `Integration.Application` (`Features/Connectors`, `Connections`, `Bindings`, `Secrets`), `Integration.Infrastructure`
 (Oracle `INTEGRATION` schema, AES-256-GCM secret protector, connector registry, config cache, seeding),
@@ -176,6 +177,28 @@ dotnet run --project Platform/Integration/src/Integration.Api --launch-profile h
 - Sales: a customer's tax number is verified on create/update when it is new or changed, and the save waits for the
   answer (`Sales:Customers:TaxNumberVerification` = `Required` (default) or `Off`). Mock partner numbers: ending `000` →
   not valid (422), `503` → registry down (503), `999` → slow (timeout); `PUT /admin/mode {"mode":"all503"}` on the mock.
+- **Async requests (phase I4).** A caller enqueues with `IIntegrationClient.EnqueueAsync(operationId, request,
+  new EnqueueOptions { CorrelationId, OrderingKey })`: one `IntegrationRequestMessage` into its own outbox, in the same
+  transaction as its change (topic `integration.requests.v1`, key = ordering key). `Integration.Worker` (run it like the
+  API: `dotnet run --project Platform/Integration/src/Integration.Worker --launch-profile http`, :5082) stores each request
+  once in `INT_ASYNC_REQUESTS` (inbox dedupe; states Pending / WaitingRetry / Paused / Failed / Succeeded / Cancelled),
+  and its pump leases due requests with `FOR UPDATE SKIP LOCKED` (`Integration:Async:Lease`, default 2 min; a crashed
+  pod's requests are taken over when it runs out), one at a time per ordering key, with exponential back-off and jitter
+  from the connection's policy (`RetryInitialDelayMs`, `RetryMaxDelayMs`, `MaxAttempts`). A disabled connection or
+  binding pauses requests without counting attempts; they resume by themselves. Each attempt is an `INT_CALLS` row
+  (`direction = AsyncAttempt`) and sends the request id as the vendor's idempotency key. Final states go through
+  Integration's outbox to `integration.results.<service>.v1` (service = the caller's client id without `-api` /
+  `-worker`); the caller handles them with `services.AddIntegrationResults<TDbContext>()` and
+  `AddIntegrationResultHandler<THandler>(operationId)` (inbox dedupe, `IntegrationAsyncResult<T>`).
+  Operators: `GET /integration/async-requests` (filters `state`, `operation`, `caller`, `correlationId`, cursor),
+  `GET /integration/async-requests/{id}` (payload and result with `Integration.Payloads.View`, the attempt calls),
+  `POST …/{id}/replay` (Failed only) and `POST …/{id}/cancel` (before the end): `Integration.Messages.Replay` and an
+  `Idempotency-Key`, 409 in a wrong state, audited (`INT_ASYNC_REQUEST_ACTIONS`).
+- Sales: a customer whose tax number is Verified is sent to the CRM (`crm.upsert-customer`) on create, and on update
+  when its name, e-mail, tax number, status or legal name changed; the result stores `CrmCustomerId` (in the DTO).
+  `Sales:Customers:CrmSync` = `Enabled` (default) or `Off`. Mock partner CRM: `PUT /crm/customers/{ref}` keeps one effect
+  per `Idempotency-Key`; modes `all503`, `reject` (422), `slow` (applies, then answers after `SlowDelay`); a tax number
+  ending `503` → 503; `GET /admin/crm/{ref}` (record with the names in order) and `GET /admin/crm-keys`.
 
 ### Enforcing permissions in a service (`Platform.Authorization.Client`)
 

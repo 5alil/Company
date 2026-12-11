@@ -236,10 +236,25 @@ namespace Integration.Infrastructure.Persistence.Migrations
                         .HasColumnType("RAW(16)")
                         .HasColumnName("LAST_CALL_ID");
 
+                    b.Property<string>("LastDetail")
+                        .HasMaxLength(1000)
+                        .HasColumnType("NVARCHAR2(1000)")
+                        .HasColumnName("LAST_DETAIL");
+
                     b.Property<string>("LastErrorId")
                         .HasMaxLength(50)
                         .HasColumnType("NVARCHAR2(50)")
                         .HasColumnName("LAST_ERROR_ID");
+
+                    b.Property<string>("LastOutcome")
+                        .HasMaxLength(20)
+                        .HasColumnType("NVARCHAR2(20)")
+                        .HasColumnName("LAST_OUTCOME");
+
+                    b.Property<Guid?>("LeaseToken")
+                        .IsConcurrencyToken()
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("LEASE_TOKEN");
 
                     b.Property<DateTime?>("LeaseUntilUtc")
                         .HasColumnType("TIMESTAMP(7)")
@@ -255,6 +270,10 @@ namespace Integration.Infrastructure.Persistence.Migrations
                         .HasColumnType("NVARCHAR2(100)")
                         .HasColumnName("OPERATION_ID");
 
+                    b.Property<bool>("Ordered")
+                        .HasColumnType("BOOLEAN")
+                        .HasColumnName("ORDERED");
+
                     b.Property<string>("OrderingKey")
                         .HasMaxLength(200)
                         .HasColumnType("NVARCHAR2(200)")
@@ -264,6 +283,26 @@ namespace Integration.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("CLOB")
                         .HasColumnName("PAYLOAD_JSON");
+
+                    b.Property<string>("RejectionCode")
+                        .HasMaxLength(100)
+                        .HasColumnType("NVARCHAR2(100)")
+                        .HasColumnName("REJECTION_CODE");
+
+                    b.Property<string>("ResultJson")
+                        .HasColumnType("CLOB")
+                        .HasColumnName("RESULT_JSON");
+
+                    b.Property<int>("RoundStartAttempts")
+                        .HasColumnType("NUMBER(10)")
+                        .HasColumnName("ROUND_START_ATTEMPTS");
+
+                    b.Property<long>("Sequence")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("NUMBER(19)")
+                        .HasColumnName("SEQ");
+
+                    OraclePropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Sequence"));
 
                     b.Property<string>("State")
                         .IsRequired()
@@ -283,6 +322,10 @@ namespace Integration.Infrastructure.Persistence.Migrations
                     b.HasKey("Id")
                         .HasName("PK_INT_ASYNC_REQUESTS");
 
+                    b.HasIndex("Sequence")
+                        .IsUnique()
+                        .HasDatabaseName("UX_INT_ASYNC_SEQ");
+
                     b.HasIndex("Caller", "CorrelationId")
                         .HasDatabaseName("IX_INT_ASYNC_CALLER_CORR");
 
@@ -295,7 +338,48 @@ namespace Integration.Infrastructure.Persistence.Migrations
                     b.ToTable("INT_ASYNC_REQUESTS", "INTEGRATION", t =>
                         {
                             t.HasCheckConstraint("CK_INT_ASYNC_REQUESTS_PAYLOAD_JSON", "\"PAYLOAD_JSON\" IS JSON");
+
+                            t.HasCheckConstraint("CK_INT_ASYNC_REQUESTS_RESULT_JSON", "\"RESULT_JSON\" IS JSON");
                         });
+                });
+
+            modelBuilder.Entity("Integration.Domain.AsyncRequests.AsyncRequestAction", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("ACTION_ID");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("NVARCHAR2(20)")
+                        .HasColumnName("ACTION");
+
+                    b.Property<DateTime>("AtUtc")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("AT_UTC");
+
+                    b.Property<string>("FromState")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("NVARCHAR2(20)")
+                        .HasColumnName("FROM_STATE");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("REQUEST_ID");
+
+                    b.HasKey("Id")
+                        .HasName("PK_INT_ASYNC_REQUEST_ACTIONS");
+
+                    b.HasIndex("RequestId")
+                        .HasDatabaseName("IX_INT_ASYNC_ACTIONS_REQUEST");
+
+                    b.ToTable("INT_ASYNC_REQUEST_ACTIONS", "INTEGRATION");
+
+                    b
+                        .HasAnnotation("Platform:Audit:Auditable", true)
+                        .HasAnnotation("Platform:Audit:Label", "Action");
                 });
 
             modelBuilder.Entity("Integration.Domain.Bindings.Binding", b =>

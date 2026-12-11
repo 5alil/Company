@@ -133,7 +133,8 @@ services:
       <<: *dotnet-env
       ConnectionStrings__SalesDb: User Id=SALES;Password=SalesDev123;Data Source=host.docker.internal:1521/FREEPDB1
       # Tax numbers are verified through Integration (phase I3): the sales-api machine client, round-robin over every
-      # integration-api replica.
+      # integration-api replica. Verified customers go to the CRM through integration.requests.v1 (phase I4); the results
+      # come back on integration.results.sales.v1.
       ServiceClient__ClientId: sales-api
       ServiceClient__ClientSecret: sales-api-dev-secret
       Grpc__Clients__integration__Address: dns:///integration-api:8081
@@ -189,7 +190,8 @@ services:
       BffAuth__SecureCookies: "false"
 
   # Integration service (docs/INTEGRATION-PLAN.md phase I2): the management API twice (a change on one replica reaches the
-  # other through the Redis invalidation), the Worker and the Gateway once. The INTEGRATION schema is migrated by the
+  # other through the Redis invalidation), the Worker twice (phase I4: both consume integration.requests.v1 in one group
+  # and lease due requests with SKIP LOCKED, so no request is processed twice) and the Gateway once. The INTEGRATION schema is migrated by the
   # development run of Integration.Api (or `dotnet Integration.Api.dll --migrate`); nothing here migrates or seeds.
   # The master key is the development throwaway of appsettings.Development.json, so the rows the development run
   # encrypted stay readable; a real environment gets its keys from a Secret. Outside Development the connection's base
@@ -215,6 +217,8 @@ services:
     build:
       context: .
       dockerfile: Platform/Integration/deploy/Dockerfile.worker
+    deploy:
+      replicas: 2
     environment:
       <<: *integration-env
 

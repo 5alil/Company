@@ -19,7 +19,11 @@ public static class IntegrationOperations
             RequestType = typeof(VerifyRequest),
             ResultType = typeof(VerifyPartyResult),
         },
-        new(CrmUpsertCustomer, IntegrationCapabilities.Crm, OperationMode.Async, Idempotent: false),
+        new(CrmUpsertCustomer, IntegrationCapabilities.Crm, OperationMode.Async, Idempotent: false)
+        {
+            RequestType = typeof(UpsertCustomerRequest),
+            ResultType = typeof(UpsertCustomerResult),
+        },
     ];
 
     /// <summary>The operation with <paramref name="operationId"/>, or null when the contract has no such operation.</summary>

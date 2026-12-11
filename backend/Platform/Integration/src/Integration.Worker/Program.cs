@@ -4,15 +4,19 @@ using Integration.Application;
 using Integration.Connectors.Abstractions.Registration;
 using Integration.Connectors.MockPartner;
 using Integration.Infrastructure;
+using Integration.Infrastructure.Async;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 
-// Integration.Worker: from phase I4 the consumer of integration.requests.v1 with the retry pump, from I5 the inbound pump; it also publishes the Integration outbox (docs/INTEGRATION-PLAN.md D21). Phase I2: the host, its health and readiness, the connector registry and the start-up checks.
+// Integration.Worker (docs/INTEGRATION-PLAN.md D21): the consumer of integration.requests.v1 and the retry pump (phase I4),
+// from I5 the inbound pump; it also publishes the Integration outbox (async results). Health, readiness, the connector
+// registry and the start-up checks as in I2.
 var builder = WebApplication.CreateBuilder(args);
 builder.AddPlatformObservability("integration-worker");
 
 builder.Services.AddConnector<MockPartnerConnector>();
 builder.Services.AddIntegrationApplication(enforceAllowedHosts: !builder.Environment.IsDevelopment());
 builder.Services.AddIntegrationInfrastructure(builder.Configuration);
+builder.Services.AddIntegrationAsyncWorker();
 
 var app = builder.Build();
 app.UsePlatformObservability();

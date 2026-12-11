@@ -8,11 +8,12 @@ namespace Sales.Application.Features.Customers.Commands.UpdateCustomer;
 
 /// <summary>
 /// Handles <see cref="UpdateCustomerCommand"/>. A changed tax number is checked with the registry and the save waits for
-/// it (<see cref="TaxNumberRule"/>); an unchanged one is not checked again. Nothing is saved when any step fails.
+/// it (<see cref="TaxNumberRule"/>); an unchanged one is not checked again. Nothing is saved when any step fails. A change
+/// of what the partner CRM keeps, on a customer with a verified tax number, is sent there (<see cref="CrmSyncRule"/>).
 /// </summary>
 public sealed class UpdateCustomerCommandHandler(
     ICustomerRepository customers, IWarehouseRepository warehouses, IUnitOfWork unitOfWork, IClock clock, ICacheInvalidator cache,
-    ITaxNumberVerifier taxNumbers, CustomerOptions options)
+    ITaxNumberVerifier taxNumbers, CustomerOptions options, ICrmCustomerSync crm)
 {
     public async Task<Result<CustomerDto>> Handle(UpdateCustomerCommand command, CancellationToken cancellationToken)
     {
@@ -30,6 +31,7 @@ public sealed class UpdateCustomerCommandHandler(
             return Result.Failure<CustomerDto>([.. current.Errors]);
         }
 
+        var before = CrmSyncRule.Of(customer);
         var warehouse = await DefaultWarehouseRule.CheckAsync(warehouses, command.DefaultWarehouseId, customer.DefaultWarehouseId, cancellationToken);
         var warehouseId = command.DefaultWarehouseId is { } wid ? new WarehouseId(wid) : (WarehouseId?)null;
         var taxNumber = Customer.NormalizeTaxNumber(command.TaxNumber);
@@ -51,6 +53,7 @@ public sealed class UpdateCustomerCommandHandler(
             return Result.Failure<CustomerDto>([.. verified.Errors]);
         }
 
+        await CrmSyncRule.ApplyAsync(before, customer, crm, cancellationToken);
         await unitOfWork.SaveChangesAsync(cancellationToken);
         // After the commit (caching rule 2): every pod drops its cached copy through the backplane.
         await cache.InvalidateAsync(CustomerCache.TagFor(command.Id));

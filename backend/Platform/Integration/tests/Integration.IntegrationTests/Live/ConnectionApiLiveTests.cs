@@ -38,11 +38,11 @@ public sealed class LiveStack : IAsyncLifetime
         }
     }
 
-    public Task InitializeAsync()
+    public async Task InitializeAsync()
     {
         if (Environment.GetEnvironmentVariable(IntegrationLiveFactAttribute.Variable) != "1")
         {
-            return Task.CompletedTask;
+            return;
         }
 
         _original = Console.Out;
@@ -52,15 +52,20 @@ public sealed class LiveStack : IAsyncLifetime
         // Start one after the other: the first migrates and seeds, the second finds everything in place.
         _ = A.Server;
         _ = B.Server;
-        return Task.CompletedTask;
+        // The tests point the shared mockpartner connection at http://localhost:5099; the compose stack uses
+        // http://mockpartner:8080 on the same row, so the settings found here are put back at the end.
+        var connection = await A.CreateClient().GetFromJsonAsync<JsonElement>(SharedConnection);
+        _originalSettings = connection.GetProperty("settings").Clone();
     }
 
     public async Task DisposeAsync()
     {
         if (A is not null)
         {
+            await RestoreSettingsAsync();
             await A.DisposeAsync();
             await B.DisposeAsync();
+            await AsyncWorkerLiveTests.DeleteResultsTopicAsync();
         }
 
         await Partner.DisposeAsync();
@@ -68,6 +73,33 @@ public sealed class LiveStack : IAsyncLifetime
         {
             Console.SetOut(_original);
         }
+    }
+
+    private const string SharedConnection = "/integration/connections/mockpartner";
+
+    private JsonElement? _originalSettings;
+
+    private async Task RestoreSettingsAsync()
+    {
+        if (_originalSettings is not { } settings)
+        {
+            return;
+        }
+
+        var api = A.CreateClient();
+        using var current = await api.GetAsync(new Uri(SharedConnection, UriKind.Relative));
+        var etag = current.Headers.ETag!.Tag;
+        var now = await current.Content.ReadFromJsonAsync<JsonElement>();
+        if (now.GetProperty("settings").GetRawText() == settings.GetRawText())
+        {
+            return;
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Put, SharedConnection) { Content = JsonContent.Create(new { settings }) };
+        request.RequestUri = new Uri(SharedConnection + "/settings", UriKind.Relative);
+        request.Headers.IfMatch.Add(System.Net.Http.Headers.EntityTagHeaderValue.Parse(etag));
+        using var response = await api.SendAsync(request);
+        response.EnsureSuccessStatusCode();
     }
 
     private sealed class Tee(TextWriter first, StringWriter second) : TextWriter

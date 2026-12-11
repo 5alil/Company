@@ -8,11 +8,12 @@ namespace Sales.Application.Features.Customers.Commands.CreateCustomer;
 /// <summary>
 /// Handles <see cref="CreateCustomerCommand"/>: validates through the aggregate, checks the default warehouse
 /// (against Sales' Kafka-fed copy) and email uniqueness, then a tax number with the registry (<see cref="TaxNumberRule"/>,
-/// waiting for the answer), saves. Nothing is saved when any step fails.
+/// waiting for the answer), saves. Nothing is saved when any step fails. A customer saved with a verified tax number is
+/// also sent to the partner CRM (<see cref="CrmSyncRule"/>, async, in the same transaction).
 /// </summary>
 public sealed class CreateCustomerCommandHandler(
     ICustomerRepository customers, IWarehouseRepository warehouses, IUnitOfWork unitOfWork, IClock clock,
-    ITaxNumberVerifier taxNumbers, CustomerOptions options)
+    ITaxNumberVerifier taxNumbers, CustomerOptions options, ICrmCustomerSync crm)
 {
     public async Task<Result<CustomerDto>> Handle(CreateCustomerCommand command, CancellationToken cancellationToken)
     {
@@ -39,6 +40,7 @@ public sealed class CreateCustomerCommandHandler(
         }
 
         customers.Add(customer);
+        await CrmSyncRule.ApplyAsync(before: null, customer, crm, cancellationToken);
         await unitOfWork.SaveChangesAsync(cancellationToken);
         return customer.ToDto(warehouse.Value);
     }

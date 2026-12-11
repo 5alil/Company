@@ -76,9 +76,12 @@ internal static class VendorEndpoints
             return refused;
         }
 
-        if (await ModeAsync(state, options.Value, ct) is { } forced)
+        switch (state.Mode)
         {
-            return forced;
+            case PartnerMode.All503:
+                return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "Unavailable (mode all503).");
+            case PartnerMode.Reject:
+                return Results.Problem(statusCode: StatusCodes.Status422UnprocessableEntity, title: "Refused (mode reject).");
         }
 
         if (request is null || string.IsNullOrWhiteSpace(request.Name) || string.IsNullOrWhiteSpace(request.Email))
@@ -91,11 +94,41 @@ internal static class VendorEndpoints
             return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "CRM unavailable (test number).");
         }
 
-        // Idempotent per external reference: the same customer keeps its CRM id; the counter shows how often it came.
+        // Idempotency-Key: a repeated key (a retry of a request whose answer was lost) gets the first answer and changes
+        // nothing, so every request id has one effect however often it arrives.
+        var key = http.Request.Headers["Idempotency-Key"].ToString();
+        if (key.Length > 0 && state.CrmReplies.TryGetValue(key, out var kept))
+        {
+            state.Count("crm.upsert.repeated");
+            return Results.Ok(new CrmCustomerResponse(kept));
+        }
+
         var record = state.Customers.AddOrUpdate(
             externalRef,
-            _ => new CrmRecord(CrmId(externalRef), request.Name, request.Email, request.TaxNumber, 1),
-            (_, existing) => existing with { Name = request.Name, Email = request.Email, TaxNumber = request.TaxNumber, Upserts = existing.Upserts + 1 });
+            _ => new CrmRecord(CrmId(externalRef), request.Name, request.Email, request.TaxNumber, 1, [request.Name]),
+            (_, existing) => existing with
+            {
+                Name = request.Name,
+                Email = request.Email,
+                TaxNumber = request.TaxNumber,
+                Upserts = existing.Upserts + 1,
+                Names = [.. existing.Names, request.Name],
+            });
+        if (key.Length > 0)
+        {
+            state.CrmReplies[key] = record.CrmCustomerId;
+            state.CrmKeys.AddOrUpdate(key, 1, (_, n) => n + 1);
+        }
+
+        state.Count("crm.upsert.applied");
+
+        // Slow mode answers late AFTER the change was made: the caller times out although the CRM has the customer, the
+        // case the Idempotency-Key is for.
+        if (state.Mode == PartnerMode.Slow)
+        {
+            await Task.Delay(options.Value.SlowDelay, ct);
+        }
+
         return Results.Ok(new CrmCustomerResponse(record.CrmCustomerId));
     }
 
@@ -129,6 +162,6 @@ internal sealed record VerifyRequest(string? TaxNumber, string? CountryCode);
 
 internal sealed record VerifyResponse(bool IsValid, string? LegalName, string? Status);
 
-internal sealed record CrmCustomerRequest(string? Name, string? Email, string? TaxNumber);
+internal sealed record CrmCustomerRequest(string? Name, string? Email, string? TaxNumber, string? LegalName);
 
 internal sealed record CrmCustomerResponse(string CrmCustomerId);

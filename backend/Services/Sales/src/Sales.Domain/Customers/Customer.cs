@@ -42,6 +42,9 @@ public sealed partial class Customer : AggregateRoot<CustomerId>, IVersioned
 
     public DateTime? TaxNumberVerifiedAtUtc { get; private set; }
 
+    /// <summary>The partner CRM's id of this customer, once Integration upserted it there (docs/INTEGRATION-PLAN.md §16 flow 2).</summary>
+    public string? CrmCustomerId { get; private set; }
+
     /// <summary>Optimistic-concurrency version (round-2 B-01): 1 when created, +1 with every change a user makes.</summary>
     public long Version { get; private set; } = 1;
 
@@ -109,6 +112,24 @@ public sealed partial class Customer : AggregateRoot<CustomerId>, IVersioned
         TaxNumberStatus = verified ? Customers.TaxNumberStatus.Verified : Customers.TaxNumberStatus.Unverified;
         VerifiedLegalName = verified ? Truncate(verifiedLegalName, CustomerErrors.LegalNameMaxLength) : null;
         TaxNumberVerifiedAtUtc = verified ? nowUtc : null;
+    }
+
+    /// <summary>
+    /// Stores the CRM id from an async <c>crm.upsert-customer</c> result. Not a user change: <see cref="Version"/> stays, so a
+    /// form opened before it can still be saved.
+    /// </summary>
+    /// <returns>True when the id changed.</returns>
+    public bool LinkCrm(string crmCustomerId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(crmCustomerId);
+        var id = Truncate(crmCustomerId.Trim(), CustomerErrors.CrmCustomerIdMaxLength)!;
+        if (string.Equals(CrmCustomerId, id, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        CrmCustomerId = id;
+        return true;
     }
 
     private static string? Truncate(string? value, int max) => value is { Length: > 0 } && value.Length > max ? value[..max] : value;

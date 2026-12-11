@@ -42,6 +42,7 @@ internal sealed class CustomerConfiguration : IEntityTypeConfiguration<Customer>
         builder.Property(c => c.TaxNumberVerifiedAtUtc).HasColumnName("TAX_NUMBER_VERIFIED_AT_UTC")
             .HasConversion(v => v, v => v.HasValue ? DateTime.SpecifyKind(v.Value, DateTimeKind.Utc) : v);
         builder.HasIndex(c => c.TaxNumber).HasDatabaseName("IX_CUSTOMERS_TAX_NUMBER");
+        builder.Property(c => c.CrmCustomerId).HasColumnName("CRM_CUSTOMER_ID").HasMaxLength(CustomerErrors.CrmCustomerIdMaxLength);
 
         // Oracle TIMESTAMP has no time zone: values are stored as UTC and marked as UTC when read back.
         builder.Property(c => c.CreatedAtUtc).HasColumnName("CREATED_AT_UTC")

@@ -14,4 +14,19 @@ public sealed class IntegrationClientOptions
     public Dictionary<string, TimeSpan> Timeouts { get; set; } = new(StringComparer.Ordinal);
 
     public TimeSpan? TimeoutFor(string capabilityId) => Timeouts.TryGetValue(capabilityId, out var timeout) ? timeout : null;
+
+    /// <summary>
+    /// This service's machine client id, named as the caller of async requests (Integration checks it against
+    /// <c>Integration:Callers</c> and sends the result to that service's results topic). Default: <c>ServiceClient:ClientId</c>.
+    /// </summary>
+    public string? Caller { get; set; }
+
+    /// <summary>Where async requests go. Tests may use their own topic; production keeps the default.</summary>
+    public string RequestsTopic { get; set; } = global::Integration.Contracts.Topics.Requests;
+
+    /// <summary>
+    /// The results topic this service reads (<c>AddIntegrationResults</c>). Default:
+    /// <c>integration.results.&lt;service&gt;.v1</c> for <see cref="Caller"/>.
+    /// </summary>
+    public string? ResultsTopic { get; set; }
 }

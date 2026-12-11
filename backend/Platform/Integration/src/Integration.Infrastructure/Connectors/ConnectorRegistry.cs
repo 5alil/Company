@@ -11,8 +11,8 @@ namespace Integration.Infrastructure.Connectors;
 /// <summary>
 /// The connectors this host was built with (<c>services.AddConnector&lt;T&gt;()</c>), checked once at start
 /// (docs/INTEGRATION-PLAN.md §6): ids valid and unique, every operation part of the contract and listed once, every
-/// handler registered for a declared operation (of the right mode), event or query, a sync handler for every declared
-/// sync operation, settings schema exportable,
+/// handler registered for a declared operation (of the right mode), event or query, a handler of the right mode for every
+/// declared operation, settings schema exportable,
 /// secret names unique. <see cref="Validate"/> lists every problem; the start-up check refuses to start on any.
 /// </summary>
 internal sealed class ConnectorRegistry : IConnectorCatalog
@@ -116,19 +116,24 @@ internal sealed class ConnectorRegistry : IConnectorCatalog
             }
         }
 
-        // Every declared sync operation has its handler, for the contract's request and result messages (from phase I3;
-        // async handlers are required from I4, when the worker runs them).
-        foreach (var operation in d.OperationInfos().Where(o => o.Mode == OperationMode.Sync))
+        // Every declared operation has its handler of its mode, for the contract's request and result messages (sync from
+        // phase I3, async from I4, when Integration.Worker runs them).
+        foreach (var operation in d.OperationInfos())
         {
-            var handler = registered.Handlers.FirstOrDefault(h => h.Kind == HandlerKind.Sync && h.Name == operation.Id);
+            var kind = operation.Mode == OperationMode.Sync ? HandlerKind.Sync : HandlerKind.Async;
+            var mode = operation.Mode == OperationMode.Sync ? "sync" : "async";
+            var handler = registered.Handlers.FirstOrDefault(h => h.Kind == kind && h.Name == operation.Id);
             if (handler is null)
             {
-                problems.Add($"{name}: declares the sync operation '{operation.Id}' but registers no sync handler for it.");
+                problems.Add($"{name}: declares the {mode} operation '{operation.Id}' but registers no {mode} handler for it.");
+                continue;
             }
-            else if (operation.RequestType is not null && operation.ResultType is not null
-                && handler.ServiceType != typeof(ISyncHandler<,>).MakeGenericType(operation.RequestType, operation.ResultType))
+
+            var open = operation.Mode == OperationMode.Sync ? typeof(ISyncHandler<,>) : typeof(IAsyncHandler<,>);
+            if (operation.RequestType is not null && operation.ResultType is not null
+                && handler.ServiceType != open.MakeGenericType(operation.RequestType, operation.ResultType))
             {
-                problems.Add($"{name}: the sync handler of '{operation.Id}' must be an ISyncHandler<{operation.RequestType.Name}, {operation.ResultType.Name}>.");
+                problems.Add($"{name}: the {mode} handler of '{operation.Id}' must be an {open.Name[..^2]}<{operation.RequestType.Name}, {operation.ResultType.Name}>.");
             }
         }
 

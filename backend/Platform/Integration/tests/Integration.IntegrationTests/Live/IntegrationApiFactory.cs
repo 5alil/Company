@@ -46,6 +46,14 @@ public sealed class IntegrationApiFactory(Func<HttpMessageHandler> partner) : We
     public const int GrpcPort = 5194;
 
     /// <summary>
+    /// This test run's tag: the API instances publish async results (a cancel) to <c>it.integration.results.&lt;service&gt;.&lt;tag&gt;</c>,
+    /// never to a real results topic. The async live tests create that topic; the stack deletes it at the end.
+    /// </summary>
+    public static readonly string RunTag = Guid.NewGuid().ToString("N")[..10];
+
+    public static string ResultsTopicFormat => $"it.integration.results.{{0}}.{RunTag}";
+
+    /// <summary>
     /// The test service token: <c>Bearer test-service:&lt;client_id&gt;:&lt;scope&gt;</c> stands for a validated service
     /// token of that machine client with that scope (the real JwtBearer validation is BB.Grpc.Tests' business).
     /// </summary>
@@ -76,6 +84,7 @@ public sealed class IntegrationApiFactory(Func<HttpMessageHandler> partner) : We
         builder.UseEnvironment("Development");
         // The gRPC host filter's port: test calls go to http://localhost:5194 through the in-memory server (GrpcPort).
         builder.UseSetting("Grpc:Port", GrpcPort.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        builder.UseSetting("Integration:Async:ResultsTopicFormat", ResultsTopicFormat);
         builder.ConfigureTestServices(services =>
         {
             services.PostConfigure<AuthenticationOptions>(options =>

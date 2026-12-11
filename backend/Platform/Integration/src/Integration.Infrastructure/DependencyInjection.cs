@@ -4,12 +4,15 @@ using BB.Infrastructure.Persistence;
 using BB.Messaging;
 using BB.Messaging.Outbox;
 using Integration.Application.Abstractions;
+using Integration.Application.Features.AsyncRequests;
+using Integration.Application.Features.AsyncRequests.Queries;
 using Integration.Application.Features.Bindings.Queries;
 using Integration.Application.Features.Calls.Queries;
 using Integration.Application.Features.Configuration;
 using Integration.Application.Features.Connections.Queries;
 using Integration.Application.Features.Invoke;
 using Integration.Connectors.Abstractions.Registration;
+using Integration.Domain.AsyncRequests;
 using Integration.Domain.Bindings;
 using Integration.Domain.Calls;
 using Integration.Domain.Connections;
@@ -73,6 +76,9 @@ public static class DependencyInjection
         services.AddScoped<IConnectionReadStore, ConnectionReadStore>();
         services.AddScoped<IBindingReadStore, BindingReadStore>();
         services.AddScoped<ICallReadStore, CallReadStore>();
+        services.AddScoped<IAsyncRequestRepository, AsyncRequestRepository>();
+        services.AddScoped<IAsyncRequestReadStore, AsyncRequestReadStore>();
+        services.AddSingleton(configuration.GetSection(IntegrationAsyncOptions.SectionName).Get<IntegrationAsyncOptions>() ?? new IntegrationAsyncOptions());
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<IClock, SystemClock>();
 
@@ -85,7 +91,7 @@ public static class DependencyInjection
         services.AddSingleton<IConnectionConfigStore, CachedConnectionConfigStore>();
         services.AddSingleton<ISecretStore, CachedSecretStore>();
 
-        // Audit entries (and, from I4/I5, async results and inbound events) leave through Integration's own outbox.
+        // Audit entries, async results (I4) and, from I5, inbound events leave through Integration's own outbox.
         services.AddKafkaMessaging(configuration);
         services.AddKafkaOutbox<IntegrationDbContext>();
         services.AddPlatformAudit(configuration, serviceName: "Integration");
