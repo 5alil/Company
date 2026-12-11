@@ -95,14 +95,16 @@ public static class WorkflowEndpoints
                 [Description("true: only the cases the caller started.")] bool? mine,
                 [Description("Rows to return, 1-200. Default 50.")] int? take,
                 CaseService service, ICurrentUser user, CancellationToken ct) =>
-                TypedResults.Ok(await service.ListAsync(mine == true ? user.RequiredUserId : null, take ?? 50, ct)))
-            .WithName("ListCases").WithSummary("List cases, newest first")
+                TypedResults.Ok(await service.ListAsync(user.UserId, mine == true, take ?? 50, ct)))
+            .WithName("ListCases").WithSummary("List the cases the caller may read, newest first")
+            .WithDescription("A caller reads the cases they started, the ones they have or had a task in, the ones a definition's access lets them read, and with Workflow.Cases.ReadAll every case.")
             .RequirePermission(WorkflowPermissions.CasesRead);
         cases.MapGet("/{id:guid}", async (Guid id, CaseService service, ICurrentUser user, CancellationToken ct) =>
                 Ok(await service.GetAsync(id, user.UserId, ct)))
             .WithName("GetCase").WithSummary("A case with its step, variables, open tasks and the actions the caller may take")
             .RequirePermission(WorkflowPermissions.CasesRead);
-        cases.MapGet("/{id:guid}/history", async (Guid id, CaseService service, CancellationToken ct) => Ok(await service.HistoryAsync(id, ct)))
+        cases.MapGet("/{id:guid}/history", async (Guid id, CaseService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.HistoryAsync(id, user.UserId, ct)))
             .WithName("GetCaseHistory").WithSummary("The record of a case, in order")
             .RequirePermission(WorkflowPermissions.CasesRead);
         cases.MapPost("/{id:guid}/actions/{code}", async (Guid id, string code, ActionRequest? request, CaseService service, ICurrentUser user, CancellationToken ct) =>

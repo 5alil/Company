@@ -41,6 +41,8 @@ public sealed class ForkAndCallFlowTests : IAsyncLifetime
             ["Authentication:Authority"] = "https://identity.invalid/",
         });
         builder.AddWorkflowService((_, options) => options.UseSqlite(_connection));
+        // These tests read every case as an operator would; who may read what has its own tests.
+        builder.Services.AddScoped<ICallerPermissions>(_ => new GrantedPermissions(CaseService.ReadAllPermission));
         _app = builder.Build();
         _app.MapWorkflowService();
         await In(async services =>
@@ -79,7 +81,7 @@ public sealed class ForkAndCallFlowTests : IAsyncLifetime
 
         // The branches are cases of their own in the store; the list of cases shows the root only.
         Assert.Equal(3, await In(services => services.GetRequiredService<WorkflowDbContext>().Cases.CountAsync()));
-        Assert.Equal(root.Id, Assert.Single(await In(services => services.GetRequiredService<CaseService>().ListAsync(null, 50, default))).Id);
+        Assert.Equal(root.Id, Assert.Single(await In(services => services.GetRequiredService<CaseService>().ListAsync(Requester, false, 50, default))).Id);
         var tasks = await In(services => services.GetRequiredService<TaskService>().ListAsync(TaskView.Available, Reviewer, 50, default));
         Assert.Equal(["FIN_REVIEW", "LEGAL_REVIEW"], tasks.Select(task => task.Step).Order());
 

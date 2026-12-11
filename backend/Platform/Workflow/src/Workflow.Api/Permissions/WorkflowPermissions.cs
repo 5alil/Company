@@ -17,7 +17,7 @@ public static class WorkflowPermissions
     public const string DefinitionsPublish = "Workflow.Definitions.Publish";
     public const string CasesStart = "Workflow.Cases.Start";
     public const string CasesRead = "Workflow.Cases.Read";
-    public const string CasesReadAll = "Workflow.Cases.ReadAll";
+    public const string CasesReadAll = Workflow.Application.Features.CaseService.ReadAllPermission;
     public const string CasesAct = "Workflow.Cases.Act";
     public const string CasesOperate = "Workflow.Cases.Operate";
     public const string TasksWork = "Workflow.Tasks.Work";

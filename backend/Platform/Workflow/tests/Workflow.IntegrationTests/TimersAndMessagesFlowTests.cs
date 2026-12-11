@@ -46,6 +46,8 @@ public sealed class TimersAndMessagesFlowTests : IAsyncLifetime
         });
         builder.Services.AddSingleton<TimeProvider>(_clock);
         builder.AddWorkflowService((_, options) => options.UseSqlite(_connection));
+        // These tests read every case as an operator would; who may read what has its own tests.
+        builder.Services.AddScoped<ICallerPermissions>(_ => new GrantedPermissions(CaseService.ReadAllPermission));
         _app = builder.Build();
         _app.MapWorkflowService();
         await In(async services =>
@@ -100,7 +102,7 @@ public sealed class TimersAndMessagesFlowTests : IAsyncLifetime
 
         Assert.Single(await Events(), name => name == "workflow.tasks.v1:TaskOverdue");
         Assert.Equal("PACK", (await Case(caseId)).Step);
-        var history = await In(services => services.GetRequiredService<CaseService>().HistoryAsync(caseId, default));
+        var history = await In(services => services.GetRequiredService<CaseService>().HistoryAsync(caseId, Requester, default));
         Assert.Equal("TaskOverdue", history.Value[^1].Kind);
     }
 

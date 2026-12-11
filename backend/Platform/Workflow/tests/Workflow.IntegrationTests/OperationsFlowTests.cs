@@ -159,7 +159,7 @@ public sealed class OperationsFlowTests : IAsyncLifetime
         Assert.Empty(moved.Value.Tasks);
         Assert.Single((await Activate("worker-a", 60)).Jobs);
 
-        var history = await In(services => services.GetRequiredService<CaseService>().HistoryAsync(id, default));
+        var history = await In(services => services.GetRequiredService<CaseService>().HistoryAsync(id, Requester, default));
         Assert.Contains(history.Value, line => line.Kind == "OperatorMoved" && line.Comment == "the clerk is away");
     }
 

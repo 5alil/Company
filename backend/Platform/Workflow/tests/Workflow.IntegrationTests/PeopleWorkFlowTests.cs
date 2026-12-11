@@ -108,7 +108,7 @@ public sealed class PeopleWorkFlowTests : IAsyncLifetime
         Assert.Equal(("Completed", "APPROVED"), (closed.Status, closed.Outcome));
         Assert.Equal("agreed", closed.Variables.GetProperty("note").GetString());
 
-        var history = await In(services => services.GetRequiredService<CaseService>().HistoryAsync(caseId, default));
+        var history = await In(services => services.GetRequiredService<CaseService>().HistoryAsync(caseId, Requester, default));
         Assert.Equal(2, history.Value.Count(line => line.Kind == "VoteRecorded"));
         Assert.Equal(3, (await Events()).Count(name => name == "workflow.tasks.v1:TaskCompleted"));
     }
@@ -177,7 +177,7 @@ public sealed class PeopleWorkFlowTests : IAsyncLifetime
         var events = await Events();
         Assert.Equal(4, events.Count(name => name == "workflow.tasks.v1:TaskEscalated"));
         Assert.Equal(2, events.Count(name => name == "workflow.tasks.v1:TaskNotificationRequested"));
-        var history = await In(services => services.GetRequiredService<CaseService>().HistoryAsync(caseId, default));
+        var history = await In(services => services.GetRequiredService<CaseService>().HistoryAsync(caseId, Requester, default));
         Assert.Equal(4, history.Value.Count(line => line.Kind == "TaskEscalated"));
     }
 

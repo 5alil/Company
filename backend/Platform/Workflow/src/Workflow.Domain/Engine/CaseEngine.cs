@@ -803,6 +803,31 @@ public static class CaseEngine
             .Where(exit => (onTask ? exit.IsTaskAction : exit.IsCaseAction) && run.Permitted(exit, actor) && RuleEvaluator.Holds(exit.Condition, run.Scope()))];
     }
 
+    /// <summary>
+    /// Whether a person may read a case: someone who started a case of its tree, who holds, may take or did work
+    /// in it, or whom the definition of the case lets read or administer its cases.
+    /// </summary>
+    public static bool MayRead(EngineContext context, CaseWork work, Actor actor)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(work);
+        ArgumentNullException.ThrowIfNull(actor);
+        var id = DataValue.Of(actor.Id.ToString("D"));
+        foreach (var member in work.Root.Tree())
+        {
+            if (member.Case.StartedBy == actor.Id
+                || member.Tasks.Any(task => task.Assignee == actor.Id || task.CompletedBy == actor.Id || Run.IsCandidate(task, actor))
+                || (DataValue.Parse(member.Case.StepActors).AsMap() is { } ledger && ledger.Values.Any(people => people.AsList().OrEmpty().Contains(id))))
+            {
+                return true;
+            }
+        }
+
+        var access = context.Definition.Document.Access;
+        var run = new Run(context, work, actor);
+        return (access?.Read is { } read && run.Matches(read, actor)) || (access?.Administer is { } administer && run.Matches(administer, actor));
+    }
+
     /// <summary>Something a definition or the data of a case makes impossible; the cause is one of a closed list.</summary>
     private sealed class EngineDataException(string message, string cause = "ValueInvalid") : Exception(message)
     {

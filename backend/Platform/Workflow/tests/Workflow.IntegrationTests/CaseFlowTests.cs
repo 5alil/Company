@@ -104,7 +104,7 @@ public sealed class CaseFlowTests : IAsyncLifetime
         Assert.Equal("APPROVED", closed.Value.Outcome);
         Assert.Equal("R-9", closed.Value.Variables.GetProperty("record").GetProperty("number").GetString());
 
-        var history = await In(services => services.GetRequiredService<CaseService>().HistoryAsync(caseId, default));
+        var history = await In(services => services.GetRequiredService<CaseService>().HistoryAsync(caseId, Requester, default));
         Assert.Equal(Enumerable.Range(1, history.Value.Count).Select(seq => (long)seq), history.Value.Select(line => line.Seq));
         Assert.Equal("CaseClosed", history.Value[^1].Kind);
 

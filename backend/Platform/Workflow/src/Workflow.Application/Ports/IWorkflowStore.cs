@@ -101,6 +101,12 @@ public interface IWorkflowStore
 
     Task<IReadOnlyList<WorkflowCase>> ListCasesAsync(Guid? startedBy, int take, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// The root cases a person may read without a rule that needs the case itself: the ones they started, the ones
+    /// with a task they hold, may take or did anywhere in the tree, and the ones of these definitions.
+    /// </summary>
+    Task<IReadOnlyList<WorkflowCase>> ListReadableCasesAsync(Actor actor, IReadOnlyCollection<Guid> definitions, int take, CancellationToken cancellationToken);
+
     Task<IReadOnlyList<HistoryEntry>> HistoryAsync(Guid caseId, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<WorkTask>> TasksOfCaseAsync(Guid caseId, CancellationToken cancellationToken);

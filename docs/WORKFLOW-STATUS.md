@@ -46,7 +46,7 @@ Last update: 2026-12-11, branch `feature/workflow`.
 | 33 | Job retries, leases, timeouts | ✅ | |
 | 34 | Deadlock transition | ✅ | |
 | 35 | Move running cases to a new version | ❌ | |
-| 36 | Read rules per case | ❌ | |
+| 36 | Read rules per case | ✅ | Case, history, task and the list; anything else answers 404. The list knows the starter, the tasks, and the groups and permission of `access` |
 | 37 | Audit of definition changes | ✅ | Definitions, settings and calendars, through the platform's audit topic |
 | 38 | Retention cleanup | ✅ | Round `retention`, hourly, one pod at a time; closed cases, technical rows, resolved incidents |
 | 39 | Client library for other systems | ❌ | Only a start |

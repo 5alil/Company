@@ -268,6 +268,30 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
             .Take(take)
             .ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<WorkflowCase>> ListReadableCasesAsync(Actor actor, IReadOnlyCollection<Guid> definitions, int take, CancellationToken cancellationToken)
+    {
+        var id = actor.Id.ToString("D");
+        var groups = actor.Groups.ToList();
+        var permissions = actor.Permissions.ToList();
+        var open = definitions.ToList();
+        var person = actor.Id;
+        return await db.Cases.AsNoTracking()
+            .Where(root => root.ParentCaseId == null
+                && (root.StartedBy == person
+                    || open.Contains(root.DefinitionId)
+                    || db.Tasks.Any(task =>
+                        db.Cases.Any(member => member.Id == task.CaseId && member.RootCaseId == root.Id)
+                        && (task.Assignee == person
+                            || task.CompletedBy == person
+                            || task.Candidates.Any(candidate =>
+                                (candidate.Kind == CandidateKind.User && candidate.Value == id)
+                                || (candidate.Kind == CandidateKind.Group && groups.Contains(candidate.Value))
+                                || (candidate.Kind == CandidateKind.Permission && permissions.Contains(candidate.Value)))))))
+            .OrderByDescending(root => root.StartedAt)
+            .Take(take)
+            .ToListAsync(cancellationToken);
+    }
+
     public async Task<IReadOnlyList<HistoryEntry>> HistoryAsync(Guid caseId, CancellationToken cancellationToken) =>
         await db.History.AsNoTracking().Where(line => line.CaseId == caseId).OrderBy(line => line.Seq).ToListAsync(cancellationToken);
 
