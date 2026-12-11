@@ -159,7 +159,22 @@ jobs:
           - { name: frontend, context: frontend, file: frontend/deploy/Dockerfile }
     steps:
       - uses: actions/checkout@v4
+      # The "docker" driver builds with the daemon's own BuildKit. The default docker-container driver pulls
+      # moby/buildkit from Docker Hub in every matrix job, and those ten parallel pulls failed with Docker Hub 504s.
       - uses: docker/setup-buildx-action@v3
+        with:
+          driver: docker
+      # Pull the base images first, retrying, so a short registry outage does not fail the build.
+      - name: Pull base images
+        run: |
+          for image in $(awk 'toupper($1) == "FROM" { print $2 }' "${{ matrix.file }}" | sort -u); do
+            for attempt in 1 2 3 4 5; do
+              docker pull "$image" && break
+              if [ "$attempt" = 5 ]; then echo "could not pull $image"; exit 1; fi
+              echo "pull of $image failed (attempt $attempt), retrying in $((attempt * 10)) s"
+              sleep $((attempt * 10))
+            done
+          done
       # Build only; pushing to a registry is added once there is one.
       - uses: docker/build-push-action@v6
         with:
