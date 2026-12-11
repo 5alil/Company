@@ -118,7 +118,7 @@ public static class CaseEngine
                 return holder == actor.Id ? Result.Success() : WorkflowErrors.Task.ClaimedByOther;
             }
 
-            if (!Run.IsCandidate(task, actor))
+            if (!Run.IsCandidate(task, actor) || context.AbsentSince.ContainsKey(actor.Id) || run.Barred(actor.Id))
             {
                 return WorkflowErrors.Task.NotCandidate;
             }
@@ -226,7 +226,7 @@ public static class CaseEngine
                 return WorkflowErrors.Task.NotHolder;
             }
 
-            if (to == actor.Id || run.Barred(to) || Offered(context, work, recipient ?? Actor.Of(to), onTask: true).Count == 0)
+            if (to == actor.Id || context.AbsentSince.ContainsKey(to) || run.Barred(to) || Offered(context, work, recipient ?? Actor.Of(to), onTask: true).Count == 0)
             {
                 return WorkflowErrors.Task.NotCandidate;
             }
@@ -262,7 +262,7 @@ public static class CaseEngine
 
             if (to is { } person)
             {
-                if (run.Barred(person))
+                if (context.AbsentSince.ContainsKey(person) || run.Barred(person))
                 {
                     return WorkflowErrors.Task.NotCandidate;
                 }
@@ -470,7 +470,7 @@ public static class CaseEngine
                 return WorkflowErrors.Action.InputsInvalid with { Field = "reason" };
             }
 
-            if (work.Tree().Any(member => member.Case.Status == CaseStatus.Faulted)) return WorkflowErrors.Case.Faulted;
+            if (work.Case.Status == CaseStatus.Faulted) return WorkflowErrors.Case.Faulted;
             foreach (var member in work.Tree().Where(member => member.Case.Status == CaseStatus.Running).ToList())
             {
                 run.For(member).Hold(reason);
@@ -521,8 +521,9 @@ public static class CaseEngine
     /// no exit or transition effect runs, and the step is entered as usual.
     /// </summary>
     public static Result MoveTo(EngineContext context, CaseWork work, string to, string? reason, Actor? actor) =>
-        new Run(context, work, actor).Working(run =>
+        new Run(context, work, actor).Guarded(run =>
         {
+            if (run.Suspended) return WorkflowErrors.Case.Suspended;
             if (!work.Case.IsOpen)
             {
                 return WorkflowErrors.Case.Closed;
@@ -538,6 +539,7 @@ public static class CaseEngine
                 return WorkflowErrors.Action.NotOffered with { Message = $"Step '{to}' is not in the flow of this case." };
             }
 
+            if (work.Case.Status == CaseStatus.Faulted) run.Unhold(reason, fault: true);
             run.Jump(to, reason);
             return Result.Success();
         });
@@ -671,7 +673,7 @@ public static class CaseEngine
     /// Writes down a data error that refused a trigger. Nothing of the trigger was kept, so the incident is recorded
     /// on the case as it was read again.
     /// </summary>
-    public static Result RecordFault(EngineContext context, CaseWork work, string cause, string details, ParkedFact? fact = null) =>
+    public static Result RecordFault(EngineContext context, CaseWork work, string cause, string details, ParkedFact? fact = null, IReadOnlyList<Guid>? receivers = null) =>
         new Run(context, work, null).Guarded(run =>
         {
             if (work.Case.IsOpen)
@@ -682,6 +684,18 @@ public static class CaseEngine
                 {
                     incident.ParkedFactJson = System.Text.Json.JsonSerializer.Serialize(fact);
                     run.Hold(cause, fault: true);
+                    if (fact.Kind == ParkedFact.Delivery)
+                    {
+                        var root = work.Root;
+                        var message = new IncomingMessage(fact.Id, fact.Name!, DataValue.Parse(fact.Data!));
+                        foreach (var copy in root.Messages.Where(m => m.MessageId == fact.Id && m.DeferredForCaseId == work.Case.Id).ToList())
+                            root.Remove(copy);
+                        foreach (var sibling in root.Tree().Where(m => m != work && receivers?.Contains(m.Case.Id) == true))
+                        {
+                            if (Problems(context.Of(sibling.Case).Compiled, message, out var declaration).Length == 0 && declaration is not null)
+                                run.For(root).Keep(message, declaration, sibling.Case.Id);
+                        }
+                    }
                 }
             }
 
@@ -710,6 +724,7 @@ public static class CaseEngine
             return new Run(context, work, actor).Working(run => run.Repair(incident));
         }
 
+        if (work.Root.Case.Status == CaseStatus.Suspended) return Result.Failure(WorkflowErrors.Case.Suspended);
         var fact = System.Text.Json.JsonSerializer.Deserialize<ParkedFact>(incident.ParkedFactJson);
         if (fact is null || work.Case.Status != CaseStatus.Faulted || work.Case.StepVisit != incident.StepVisit || fact.Id != incident.RefId)
         {
@@ -727,7 +742,7 @@ public static class CaseEngine
         Result replay;
         if (fact.Kind == ParkedFact.Delivery)
         {
-            replay = Deliver(context, work, new IncomingMessage(fact.Id, fact.Name!, DataValue.Parse(fact.Data!)));
+            replay = Deliver(context, work, new IncomingMessage(fact.Id, fact.Name!, DataValue.Parse(fact.Data!)), work.Case.Id);
         }
         else if (fact.Kind == ParkedFact.DueTimer && work.Timers.Any(timer => timer.Id == fact.Id && timer.IsPending))
         {
@@ -915,7 +930,7 @@ public static class CaseEngine
     /// A message arrives for an open case. A step that waits for it takes its first message transition of that name
     /// whose condition holds. Otherwise the declaration decides: the message is kept for a later step, or refused.
     /// </summary>
-    public static Result<DeliveryOutcome> Deliver(EngineContext context, CaseWork work, IncomingMessage message)
+    public static Result<DeliveryOutcome> Deliver(EngineContext context, CaseWork work, IncomingMessage message, Guid? onlyReceiver = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(work);
@@ -929,7 +944,7 @@ public static class CaseEngine
         // Every open case of the tree reads the message from its own definition: the root first, then its children.
         var receivers = new List<(CaseWork Work, MessageDeclaration Declaration)>();
         Error[] problems = [WorkflowErrors.Message.Unknown];
-        foreach (var member in root.Tree().Where(member => member.Case.IsOpen))
+        foreach (var member in root.Tree().Where(member => member.Case.IsOpen && (onlyReceiver == null || member.Case.Id == onlyReceiver)))
         {
             var found = Problems(context.Of(member.Case).Compiled, message, out var declared);
             if (declared is null)
@@ -968,8 +983,17 @@ public static class CaseEngine
                 return Result.Success();
             }
 
-            foreach (var (member, _) in receivers)
+            root.ReceivingCases = [.. receivers.Select(r => r.Work.Case.Id)];
+            foreach (var (member, declared) in receivers)
             {
+                root.ReceivingCaseId = member.Case.Id;
+                if (member.Case.Status == CaseStatus.Faulted)
+                {
+                    run.Keep(message, declared, member.Case.Id);
+                    outcome = DeliveryOutcome.Kept;
+                    taken = true;
+                    continue;
+                }
                 var receiver = run.For(member);
                 if (member.Case.IsOpen && receiver.Receive(message.Name, message.MessageId, message.Payload, null))
                 {
@@ -978,6 +1002,7 @@ public static class CaseEngine
                 }
             }
 
+            root.ReceivingCaseId = null;
             if (taken)
             {
                 return Result.Success();
@@ -994,6 +1019,28 @@ public static class CaseEngine
         });
         return result.IsSuccess ? outcome : Result.Failure<DeliveryOutcome>([.. result.Errors]);
     }
+
+    /// <summary>Retries a single receiver's durable copy after a broadcast or suspension.</summary>
+    public static Result OfferDeferred(EngineContext context, CaseWork work, Guid rowId) =>
+        new Run(context, work, null).Guarded(run =>
+        {
+            var root = work.Root;
+            var kept = root.Messages.FirstOrDefault(m => m.Id == rowId && m.DeferredForCaseId == work.Case.Id);
+            if (kept is null || work.Case.Status != CaseStatus.Running || run.Suspended) return Result.Success();
+            var message = new IncomingMessage(kept.MessageId, kept.Name, DataValue.Parse(kept.Payload));
+            if (Problems(context.Of(work.Case).Compiled, message, out var declaration).Length > 0 || declaration is null)
+                return WorkflowErrors.Message.PayloadInvalid;
+            if (run.Receive(message.Name, message.MessageId, message.Payload, kept))
+            {
+                run.Advance();
+            }
+            else if (declaration.EffectiveWhenNotAwaited == WhenNotAwaited.Keep)
+            {
+                kept.ExpiresAt = context.Now + (declaration.KeepFor is null ? context.KeepMessagesFor : run.Duration(declaration.KeepFor));
+            }
+            else root.Remove(kept);
+            return Result.Success();
+        });
 
     /// <summary>
     /// Messages kept for the business key while no case existed come under the open case, and its step is offered them.
@@ -1068,12 +1115,31 @@ public static class CaseEngine
             : [WorkflowErrors.Message.PayloadInvalid];
     }
 
+    public static IReadOnlyList<(Transition Action, string? Refusal)> Decisions(EngineContext context, CaseWork work, Actor actor, WorkTask? task = null)
+    {
+        var run = new Run(context, work, actor);
+        string? Refusal(Transition action)
+        {
+            if (!work.Case.IsOpen || (task is not null && !task.IsOpen)) return WorkflowErrors.Case.Closed.Code;
+            if (work.Root.Case.Status == CaseStatus.Suspended) return WorkflowErrors.Case.Suspended.Code;
+            if (work.Case.Status == CaseStatus.Faulted) return WorkflowErrors.Case.Faulted.Code;
+            if (task?.Assignee is { } holder && holder != actor.Id) return WorkflowErrors.Task.NotHolder.Code;
+            if (task is { Assignee: null } && (!Run.IsCandidate(task, actor) || context.AbsentSince.ContainsKey(actor.Id))) return WorkflowErrors.Task.NotCandidate.Code;
+            if (!run.Permitted(action, actor)) return WorkflowErrors.Action.NotPermitted.Code;
+            if (task is { Assignee: null, HolderOnly: true }) return WorkflowErrors.Task.NotHolder.Code;
+            return RuleEvaluator.Holds(action.Condition, run.Scope()) ? null : WorkflowErrors.Action.ConditionFalse.Code;
+        }
+        return [.. context.Of(work.Case).Compiled.ExitsOf(work.Case.Step)
+            .Where(action => task is null ? action.IsCaseAction : action.IsTaskAction)
+            .Select(action => (action, Refusal(action)))];
+    }
+
     /// <summary>The manual transitions of the current step this person may take now.</summary>
     public static IReadOnlyList<Transition> Offered(EngineContext context, CaseWork work, Actor actor, bool onTask)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(work);
-        if (work.Case.Status != CaseStatus.Running || work.Root.Case.Status != CaseStatus.Running)
+        if (work.Case.Status != CaseStatus.Running || work.Root.Case.Status == CaseStatus.Suspended)
         {
             return [];
         }
@@ -1133,6 +1199,35 @@ public static class CaseEngine
 
         private sealed class AutomaticBudget(int remaining)
         {
+            private readonly Stack<Action> _pending = [];
+            private List<Action>? _next;
+
+            // A step can open children, finish its parent, or consume another kept message.
+            // Drain their continuations in document order without nesting CLR calls.
+            public void Dispatch(Action action)
+            {
+                if (_next is { } nested)
+                {
+                    nested.Add(action);
+                    return;
+                }
+                _pending.Push(action);
+                try
+                {
+                    while (_pending.TryPop(out var item))
+                    {
+                        _next = [];
+                        item();
+                        for (var i = _next.Count - 1; i >= 0; i--) _pending.Push(_next[i]);
+                    }
+                }
+                finally
+                {
+                    _next = null;
+                    _pending.Clear();
+                }
+            }
+
             public void Charge()
             {
                 if (remaining-- <= 0)
@@ -1247,20 +1342,27 @@ public static class CaseEngine
         // ---- moving ---------------------------------------------------------------------------------------------
 
         /// <summary>Takes automatic transitions until none holds or the case closes.</summary>
-        public void Advance()
+        public void Advance() => Schedule(() =>
         {
-            while (Case.Status == CaseStatus.Running)
-            {
-                var scope = Scope();
-                var next = _definition.ExitsOf(Case.Step)
-                    .FirstOrDefault(exit => exit.Trigger == TransitionTrigger.Automatic && RuleEvaluator.Holds(exit.Condition, scope));
-                if (next is null)
-                {
-                    return;
-                }
+            if (Case.Status != CaseStatus.Running) return;
+            var scope = Scope();
+            var next = _definition.ExitsOf(Case.Step)
+                .FirstOrDefault(exit => exit.Trigger == TransitionTrigger.Automatic && RuleEvaluator.Holds(exit.Condition, scope));
+            if (next is null) return;
+            Move(next, null, null);
+            Advance();
+        });
 
-                Move(next, null, null);
-            }
+        private void Schedule(Action action)
+        {
+            var message = _message;
+            _budget.Dispatch(() =>
+            {
+                var previous = _message;
+                _message = message;
+                try { action(); }
+                finally { _message = previous; }
+            });
         }
 
         public void Move(Transition transition, Guid? taskId, ManualAction? action, DataValue? jobContext = null)
@@ -1301,6 +1403,12 @@ public static class CaseEngine
         public void Enter(Step step)
         {
             var visit = Case.StepVisit;
+            Schedule(() => EnterStep(step, visit));
+        }
+
+        private void EnterStep(Step step, int visit)
+        {
+            if (Case.Status != CaseStatus.Running || Case.StepVisit != visit) return;
             Apply(step.OnEnter);
             switch (step.Kind)
             {
@@ -1335,10 +1443,12 @@ public static class CaseEngine
                     break;
             }
 
-            if (!Case.IsOpen)
-            {
-                return;
-            }
+            Schedule(() => FinishEntry(step, visit));
+        }
+
+        private void FinishEntry(Step step, int visit)
+        {
+            if (Case.Status != CaseStatus.Running || Case.StepVisit != visit) return;
 
             // A timer transition without a wait of its own is the one an escalation entry moves the case by.
             foreach (var exit in _definition.ExitsOf(step.Code).Where(exit => exit.Trigger == TransitionTrigger.Timer && exit.Wait is not null))
@@ -1471,20 +1581,17 @@ public static class CaseEngine
         private void Begin(List<Run> children)
         {
             _entering = true;
-            try
+            foreach (var child in children)
             {
-                foreach (var child in children)
+                Schedule(() =>
                 {
                     child.Line(HistoryKind.CaseOpened, line => line.ToStep = child.Case.Step);
                     child.Tell(FactKind.CaseStarted, fact => fact with { ToStep = child.Case.Step });
                     child.Enter(child._definition.StepOf(child.Case.Step));
                     child.Advance();
-                }
+                });
             }
-            finally
-            {
-                _entering = false;
-            }
+            Schedule(() => _entering = false);
         }
 
         /// <summary>A child ended: its outcome and declared outputs are written on the parent, then the join is checked.</summary>
@@ -1571,8 +1678,30 @@ public static class CaseEngine
         /// <summary>Stops the case and everything under it. A case stopped from above reports nothing to its parent.</summary>
         public void CancelBy(string reason)
         {
-            CloseWork(reason, "CaseClosed");
-            CancelChildren(reason, detachedToo: true);
+            var pending = new Stack<Action>();
+            void Visit(Run node)
+            {
+                pending.Push(() => node.FinishCancellation(reason));
+                ScheduleChildren(node, detached: true);
+                pending.Push(() => node.CloseLocalWork("CaseClosed"));
+                ScheduleChildren(node, detached: false);
+            }
+
+            void ScheduleChildren(Run node, bool detached)
+            {
+                foreach (var child in node._work.Children.AsEnumerable().Reverse())
+                {
+                    if (child.Case.IsOpen && child.Case.Detached == detached)
+                        pending.Push(() => Visit(node.For(child)));
+                }
+            }
+
+            Visit(this);
+            while (pending.TryPop(out var next)) next();
+        }
+
+        private void FinishCancellation(string reason)
+        {
             DropMessages();
             Case.Status = CaseStatus.Cancelled;
             Case.ClosedAt = _context.Now;
@@ -1632,6 +1761,7 @@ public static class CaseEngine
 
                 if (kept is not null)
                 {
+                    _budget.Charge();
                     _work.Root.Remove(kept);
                 }
 
@@ -1717,6 +1847,11 @@ public static class CaseEngine
         public void CloseWork(string childReason = "ParentMoved", string resolution = "StepLeft")
         {
             CancelChildren(childReason, detachedToo: false);
+            CloseLocalWork(resolution);
+        }
+
+        private void CloseLocalWork(string resolution)
+        {
             foreach (var incident in _work.Incidents.Where(known => known.IsOpen).ToList())
             {
                 Settle(incident, resolution);
@@ -1844,13 +1979,26 @@ public static class CaseEngine
             var loads = _context.Workload.GetValueOrDefault(Distribution.QueueKey(Case.DefinitionId, queueCode)) is { } stored
                 ? new Dictionary<Guid, QueueLoad>(stored)
                 : [];
-            foreach (var given in _work.Root.Tree()
-                .SelectMany(member => member.Tasks)
-                .Where(task => task.QueueCode == queueCode && task.DefinitionKey == Case.DefinitionKey
-                    && task.Status == WorkTaskStatus.Reserved && task.AssignedAt == _context.Now && task.Assignee is not null))
+            var scope = _context.DefinitionScopes.GetValueOrDefault(Case.DefinitionId);
+            foreach (var member in _work.Root.Tree().Where(m => m.Case.DefinitionKey == Case.DefinitionKey &&
+                _context.DefinitionScopes.GetValueOrDefault(m.Case.DefinitionId) == scope))
             {
-                var before = loads.GetValueOrDefault(given.Assignee!.Value);
-                loads[given.Assignee.Value] = new QueueLoad(before.Held + 1, _context.Now);
+                foreach (var task in member.Tasks.Where(t => t.QueueCode == queueCode))
+                {
+                    var previous = member.StoredHolder(task.Id);
+                    var current = task.Status == WorkTaskStatus.Reserved ? task.Assignee : null;
+                    if (previous == current) continue;
+                    if (previous is { } old)
+                    {
+                        var load = loads.GetValueOrDefault(old);
+                        loads[old] = load with { Held = Math.Max(0, load.Held - 1) };
+                    }
+                    if (current is { } holder)
+                    {
+                        var load = loads.GetValueOrDefault(holder);
+                        loads[holder] = new QueueLoad(load.Held + 1, _context.Now);
+                    }
+                }
             }
 
             return loads;
@@ -2540,7 +2688,7 @@ public static class CaseEngine
         /// <summary>A command of a person or an operator that needs a running tree.</summary>
         public Result Working(Func<Run, Answer> command) =>
             Suspended ? Result.Failure(WorkflowErrors.Case.Suspended)
-            : Case.Status == CaseStatus.Faulted || _work.Root.Case.Status == CaseStatus.Faulted
+            : Case.Status == CaseStatus.Faulted
                 ? Result.Failure(WorkflowErrors.Case.Faulted)
                 : Guarded(command);
 
@@ -2758,6 +2906,7 @@ public static class CaseEngine
 
         public void Settle(Incident incident, string resolution)
         {
+            incident.ParkedFactJson = null;
             incident.Status = IncidentStatus.Resolved;
             incident.Resolution = resolution;
             incident.ResolvedAt = _context.Now;

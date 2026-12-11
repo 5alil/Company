@@ -68,10 +68,8 @@ public sealed class CaseEngineTests
         // The person who approved as manager may not approve again as finance; holderOnly asks for a claim.
         var financeTask = work.Tasks.Single(task => task.IsOpen);
         Assert.Equal(WorkflowErrors.Task.NotHolder, Assert.Single(CaseEngine.Complete(context, work, financeTask.Id, Accountant, Approve()).Errors));
-        Assert.True(CaseEngine.Claim(context, work, financeTask.Id, Manager).IsSuccess);
-        Assert.Equal(WorkflowErrors.Task.ClaimedByOther, Assert.Single(CaseEngine.Claim(context, work, financeTask.Id, Accountant).Errors));
-        Assert.Equal(WorkflowErrors.Action.NotPermitted, Assert.Single(CaseEngine.Complete(context, work, financeTask.Id, Manager, Approve()).Errors));
-        Assert.True(CaseEngine.Release(context, work, financeTask.Id, Manager).IsSuccess);
+        Assert.Equal(WorkflowErrors.Task.NotCandidate, Assert.Single(CaseEngine.Claim(context, work, financeTask.Id, Manager).Errors));
+        Assert.Empty(CaseEngine.Offered(context, work, Manager, onTask: true));
         Assert.True(CaseEngine.Claim(context, work, financeTask.Id, Accountant).IsSuccess);
         Assert.True(CaseEngine.Complete(context, work, financeTask.Id, Accountant, Approve()).IsSuccess);
 
@@ -140,6 +138,35 @@ public sealed class CaseEngineTests
         Assert.True(CaseEngine.Complete(context, failed, task.Id, Accountant, Approve()).IsSuccess);
         Assert.True(CaseEngine.FailJob(context, failed, Assert.Single(failed.Jobs).Id, "LEDGER_DOWN", "no answer").IsSuccess);
         Assert.Equal("REJECTED", failed.Case.Outcome);
+    }
+
+    [Fact]
+    public void nested_calls_reach_the_configured_depth_limit()
+    {
+        const string document = """
+            {"schemaVersion":1,"key":"buying.loop","owner":"buying","name":{"en":"Nested","ar":"متداخل"},
+             "steps":[{"code":"START","kind":"start","name":{"en":"Start","ar":"بدء"}},
+                      {"code":"CALL","kind":"call","name":{"en":"Call","ar":"نداء"},"call":{"definition":"buying.loop"}}],
+             "transitions":[{"code":"GO","from":"START","to":"CALL","trigger":"automatic","order":1}]}
+            """;
+        var parsed = DefinitionParser.Parse(document);
+        Assert.True(parsed.IsSuccess, string.Join("; ", parsed.Findings));
+        var pinned = new PinnedDefinition(Guid.NewGuid(), 1, new CompiledDefinition(parsed.Document));
+        var context = new EngineContext
+        {
+            Definition = pinned.Compiled,
+            DefinitionId = pinned.Id,
+            DefinitionVersion = pinned.Version,
+            Now = Now,
+            MaxDepth = 512,
+            MaxAutomaticSteps = 4096,
+            Callable = new Dictionary<string, PinnedDefinition> { ["buying.loop"] = pinned },
+            Pinned = new Dictionary<Guid, PinnedDefinition> { [pinned.Id] = pinned },
+        };
+
+        var started = CaseEngine.Start(context, new StartRequest("DEPTH", "*", OrderedMap<DataValue>.Empty, Requester));
+
+        Assert.StartsWith("TreeTooDeep", Assert.Single(started.Errors).Message, StringComparison.Ordinal);
     }
 
     [Fact]

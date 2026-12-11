@@ -60,6 +60,8 @@ public interface IWorkflowStore
 
     Task<Guid?> CaseIdOfJobAsync(Guid jobId, CancellationToken cancellationToken);
 
+    Task<bool> WasMoveRepairedAsync(Guid incidentId, CancellationToken cancellationToken);
+
     Task<Guid?> CaseIdOfIncidentAsync(Guid incidentId, CancellationToken cancellationToken);
 
     /// <summary>The incidents, the newest first: of one case or of all, the open ones or every one.</summary>
@@ -101,6 +103,8 @@ public interface IWorkflowStore
 
 
     /// <summary>The business keys that have kept messages and no case yet.</summary>
+    Task<IReadOnlyList<KeptMessage>> DeferredMessagesAsync(int take, CancellationToken cancellationToken);
+
     Task<IReadOnlyList<(string DefinitionKey, string Scope, string BusinessKey)>> KeysWithKeptMessagesAsync(int take, CancellationToken cancellationToken);
 
     Task<int> DeleteExpiredMessagesAsync(DateTime now, CancellationToken cancellationToken);

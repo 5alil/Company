@@ -141,6 +141,15 @@ public sealed class MessageService(IWorkflowStore store, CaseRunner runner, Work
 /// <summary>What the background rounds do to one case, each in its own unit of work.</summary>
 public sealed class TimerService(IWorkflowStore store, CaseRunner runner)
 {
+    public async Task<bool> OfferDeferredAsync(KeptMessage message, CancellationToken cancellationToken)
+    {
+        if (message.DeferredForCaseId is not { } receiver) return false;
+        var result = await runner.RunAsync(receiver, null, null,
+            (context, work) => CaseEngine.OfferDeferred(context, work, message.Id), cancellationToken,
+            fact: new ParkedFact(ParkedFact.Delivery, message.MessageId, message.Payload, message.Name));
+        return result.IsSuccess;
+    }
+
     /// <summary>Fires one due timer of a case. A timer that is no longer pending is left alone.</summary>
     public async Task<Result> FireAsync(Guid caseId, Guid timerId, CancellationToken cancellationToken, string? claim = null)
     {

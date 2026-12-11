@@ -32,9 +32,18 @@ public sealed record DefinitionDetailDto(DefinitionDto Definition, JsonElement D
 
 public sealed record FindingDto(string Code, string Severity, string Path, string Message);
 
-public sealed record FormFieldDto(string Key, string LabelEn, string LabelAr, string Type, bool Required);
+public sealed record FormChoiceDto(JsonElement Value, string LabelEn, string LabelAr);
+public sealed record FormFieldDto(string Key, string LabelEn, string LabelAr, string Type, bool Required)
+{
+    public decimal? Min { get; init; }
+    public decimal? Max { get; init; }
+    public int? MaxLength { get; init; }
+    public IReadOnlyList<FormChoiceDto> Options { get; init; } = [];
+}
 
 /// <summary>A manual transition the caller may take now.</summary>
+public sealed record ActionDecisionDto(string Code, bool Available, string? Reason);
+
 public sealed record ActionDto(
     string Code,
     string NameEn,
@@ -55,7 +64,14 @@ public sealed record ActionDto(
             transition.EffectiveRequiresReason,
             transition.ReasonList,
             [.. (transition.Form ?? []).Select(field => new FormFieldDto(
-                field.Key, field.Label.En, field.Label.Ar, DefinitionVocabulary.WordOf(field.Type), field.EffectiveRequired))]);
+                field.Key, field.Label.En, field.Label.Ar, DefinitionVocabulary.WordOf(field.Type), field.EffectiveRequired)
+                {
+                    Min = field.Min,
+                    Max = field.Max,
+                    MaxLength = field.MaxLength,
+                    Options = [.. (field.Options ?? []).Select(option => new FormChoiceDto(
+                        JsonSerializer.Deserialize<JsonElement>(option.Value.ToJson()), option.Label.En, option.Label.Ar))],
+                })]);
     }
 }
 
@@ -78,11 +94,14 @@ public sealed record TaskDto(
 {
     public long Version { get; init; }
 
+    public int StepVisit { get; init; }
+    public IReadOnlyList<ActionDecisionDto> Decisions { get; init; } = [];
+
     public static TaskDto Of(WorkTask task, IReadOnlyList<ActionDto>? actions = null)
     {
         ArgumentNullException.ThrowIfNull(task);
         return new(task.Id, task.CaseId, task.DefinitionKey, task.Step, task.TitleEn, task.TitleAr, task.Status.ToString(), task.Assignee,
-            task.QueueCode, task.DueAt, task.Priority, task.CreatedAt, task.Outcome, task.DelegatedBy, actions ?? []) { Version = task.Version };
+            task.QueueCode, task.DueAt, task.Priority, task.CreatedAt, task.Outcome, task.DelegatedBy, actions ?? []) { Version = task.Version, StepVisit = task.StepVisit };
     }
 }
 
@@ -112,6 +131,7 @@ public sealed record CaseDto(
     public long Version { get; init; }
 
     public int StepVisit { get; init; }
+    public IReadOnlyList<ActionDecisionDto> Decisions { get; init; } = [];
 }
 
 /// <summary>A case opened by a fork or a call step of this case, as far as this unit of work knows it.</summary>

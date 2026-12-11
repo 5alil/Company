@@ -57,7 +57,10 @@ public sealed class DefinitionService(IWorkflowStore store, CaseRunner runner, I
     }
 
     /// <summary>Stores a document as a new draft version of its key.</summary>
-    public async Task<Result<DefinitionDetailDto>> ImportAsync(string documentJson, string? scope, Guid? by, CancellationToken cancellationToken)
+    public Task<Result<DefinitionDetailDto>> ImportAsync(string documentJson, string? scope, Guid? by, CancellationToken cancellationToken) =>
+        ImportAsync(documentJson, scope, by, retry: true, cancellationToken);
+
+    private async Task<Result<DefinitionDetailDto>> ImportAsync(string documentJson, string? scope, Guid? by, bool retry, CancellationToken cancellationToken)
     {
         var parsed = DefinitionParser.Parse(documentJson);
         if (!parsed.IsSuccess)
@@ -93,7 +96,16 @@ public sealed class DefinitionService(IWorkflowStore store, CaseRunner runner, I
 
         var definition = Definition.Draft(document, scope, (newest?.Version ?? 0) + 1, by, runner.Now);
         store.Add(definition);
-        await runner.SaveAsync(cancellationToken);
+        try
+        {
+            await runner.SaveAsync(cancellationToken);
+        }
+        catch (DefinitionConflictException)
+        {
+            store.Discard();
+            if (retry) return await ImportAsync(documentJson, scope, by, retry: false, cancellationToken);
+            return WorkflowErrors.Definition.PublishConflict;
+        }
         return await DetailAsync(definition, cancellationToken);
     }
 
@@ -139,7 +151,15 @@ public sealed class DefinitionService(IWorkflowStore store, CaseRunner runner, I
 
         var draft = Definition.Draft(parsed.Document, source.Scope, (newest?.Version ?? source.Version) + 1, by, runner.Now);
         store.Add(draft);
-        await runner.SaveAsync(ct);
+        try
+        {
+            await runner.SaveAsync(ct);
+        }
+        catch (DefinitionConflictException)
+        {
+            store.Discard();
+            return WorkflowErrors.Definition.PublishConflict;
+        }
         return await DetailAsync(draft, ct);
     }
 
@@ -228,7 +248,15 @@ public sealed class DefinitionService(IWorkflowStore store, CaseRunner runner, I
         }
         definition.Publish(by, now);
         outbox.Enqueue(WorkflowTopics.Definitions, definition.Key, new DefinitionPublished(definition.Id, definition.Key, definition.Scope, definition.Version, now));
-        await runner.SaveAsync(cancellationToken);
+        try
+        {
+            await runner.SaveAsync(cancellationToken);
+        }
+        catch (DefinitionConflictException)
+        {
+            store.Discard();
+            return WorkflowErrors.Definition.PublishConflict;
+        }
         return DefinitionDto.Of(definition);
     }
 

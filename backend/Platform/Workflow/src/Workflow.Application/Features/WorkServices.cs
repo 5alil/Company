@@ -85,7 +85,7 @@ public sealed class TaskService(IWorkflowStore store, CaseRunner runner, Definit
 
         return TaskDto.Of(task, CaseService.MayWork(task, actor)
             ? [.. CaseEngine.Offered(found.Context, found.Work, actor, onTask: true).Select(ActionDto.Of)]
-            : []);
+            : []) with { Decisions = CaseService.Decisions(found.Context, found.Work, actor, task) };
     }
 
     public Task<Result<TaskDto>> ClaimAsync(Guid taskId, Guid subject, CancellationToken cancellationToken, ExpectedWorkflowVersion? expected = null) =>
@@ -139,7 +139,8 @@ public sealed class TaskService(IWorkflowStore store, CaseRunner runner, Definit
 
         var (done, engine) = result.Value;
         var task = done.Tasks.First(candidate => candidate.Id == taskId);
-        return TaskDto.Of(task, CaseService.MayWork(task, actor) ? [.. CaseEngine.Offered(engine, done, actor, onTask: true).Select(ActionDto.Of)] : []);
+        return TaskDto.Of(task, CaseService.MayWork(task, actor) ? [.. CaseEngine.Offered(engine, done, actor, onTask: true).Select(ActionDto.Of)] : [])
+            with { Decisions = CaseService.Decisions(engine, done, actor, task) };
     }
 }
 

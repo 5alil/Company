@@ -26,6 +26,9 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
     /// <summary>How many closed trees one pass deletes; the next pass takes the next ones.</summary>
     private const int RetentionTrees = 200;
 
+    // Resume past holders whose grace period spans multiple bounded worker rounds.
+    private int _absenceOffset;
+
 
 
     public IReadOnlyList<BackgroundRound> Rounds { get; } =
@@ -173,6 +176,20 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
             }
         }
 
+        var deferred = await InScopeAsync(store => store.DeferredMessagesAsync(options.Workers.TimerBatch, cancellationToken));
+        foreach (var copy in deferred)
+        {
+            if (budget?.Expired() == true) break;
+            await using var scope = scopes.CreateAsyncScope();
+            try
+            {
+                if (await scope.ServiceProvider.GetRequiredService<TimerService>().OfferDeferredAsync(copy, cancellationToken)) adopted++;
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                logger.LogDebug("Receiver of message {MessageId} changed during delivery", copy.MessageId);
+            }
+        }
         return adopted;
     }
 
@@ -184,7 +201,7 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
     public async Task<int> ReturnAbsentAsync(CancellationToken cancellationToken, RoundBudget? budget = null)
     {
         var count = 0;
-        var offset = 0;
+        var offset = Volatile.Read(ref _absenceOffset);
         var size = options.Distribution.BatchPerQueue;
         while (budget?.Expired() != true)
         {
@@ -192,6 +209,7 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
             foreach (var row in page)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (budget?.Expired() == true) return count;
                 await using var unit = scopes.CreateAsyncScope();
                 try
                 {
@@ -205,9 +223,13 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
                 {
                     logger.LogDebug("Holder of task {TaskId} changed during absence review", row.Task);
                 }
-                offset++;
+                Volatile.Write(ref _absenceOffset, ++offset);
             }
-            if (page.Count < size) break;
+            if (page.Count < size)
+            {
+                Volatile.Write(ref _absenceOffset, 0);
+                break;
+            }
         }
         return count;
     }

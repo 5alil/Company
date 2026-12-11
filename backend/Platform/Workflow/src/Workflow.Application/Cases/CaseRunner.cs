@@ -199,6 +199,7 @@ public sealed class CaseRunner(
             Settings = settings,
             Calendars = calendars,
             Members = members,
+            DefinitionScopes = scopes,
             QueuePolicies = policies,
             Workload = workload,
             AbsentSince = await store.AbsentPeopleAsync(Now, cancellationToken),
@@ -349,7 +350,9 @@ public sealed class CaseRunner(
             store.Discard();
             if (versionCheck is not { IsFailure: true } && result.Errors.Any(error => error.Code == WorkflowErrors.Action.DataError.Code))
             {
-                var parked = await RecordFaultAsync(caseId, client, version, fact, result, cancellationToken);
+                var receivers = found.Work.MessageRecipients;
+                var target = fact?.Kind == ParkedFact.Delivery ? receivers.Current ?? caseId : caseId;
+                var parked = await RecordFaultAsync(target, client, version, fact, result, receivers.All, cancellationToken);
                 if (fact is not null)
                 {
                     return parked is { } saved ? saved : WorkflowErrors.Action.StepMoved;
@@ -380,7 +383,7 @@ public sealed class CaseRunner(
     /// A data error refused the command. Nothing of the command was kept; an incident on the case, as it is read
     /// again, says what happened, and counts the repeats while it stays open.
     /// </summary>
-    private async Task<(CaseWork, EngineContext)?> RecordFaultAsync(Guid caseId, string? client, long version, ParkedFact? input, Result refused, CancellationToken cancellationToken)
+    private async Task<(CaseWork, EngineContext)?> RecordFaultAsync(Guid caseId, string? client, long version, ParkedFact? input, Result refused, IReadOnlyList<Guid> receivers, CancellationToken cancellationToken)
     {
         var fault = refused.Errors.FirstOrDefault(error => error.Code == WorkflowErrors.Action.DataError.Code);
         if (fault is null || await LoadAsync(caseId, client, null, cancellationToken) is not { } fresh || fresh.Work.Root.Case.Version != version)
@@ -390,9 +393,9 @@ public sealed class CaseRunner(
 
         var cut = fault.Message.IndexOf(": ", StringComparison.Ordinal);
         var cause = cut > 0 ? fault.Message[..cut] : "ValueInvalid";
-        if (CaseEngine.RecordFault(fresh.Context, fresh.Work, cause, fault.Message, input).IsSuccess)
+        if (CaseEngine.RecordFault(fresh.Context, fresh.Work, cause, fault.Message, input, receivers).IsSuccess)
         {
-            if (input is { Kind: ParkedFact.Delivery })
+            if (input is { Kind: ParkedFact.Delivery } && !await store.WasAppliedAsync("msg:" + input.Id.ToString("D"), cancellationToken))
             {
                 store.Add(new AppliedRequest("msg:" + input.Id.ToString("D"), Now));
             }

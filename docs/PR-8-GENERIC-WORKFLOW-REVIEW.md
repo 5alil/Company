@@ -10,6 +10,27 @@
 | Implementation target | The workflow feature branch, integrated with current main. Source links identify either the reviewed workflow head or the PR 9 baseline on main. |
 | Design authority | [Workflow implementation plan](https://github.com/5alil/Company/blob/184b4d32a177bf295337935a3301e0017ec73bb4/docs/WORKFLOW-PLAN.md) and [backend conventions](https://github.com/5alil/Company/blob/184b4d32a177bf295337935a3301e0017ec73bb4/backend/README.md) |
 
+## PR 10 verification on 12 December 2026
+
+**Release decision: keep PR 10 in draft.** This update supersedes the open-item descriptions below for the tested scenarios. The remaining findings still require their own acceptance evidence.
+
+| Area | Implemented behavior and verification |
+| --- | --- |
+| Capacity and absence (F-009) | An Oracle compound trigger serializes admission to the final queue slot per definition, scope, queue and person. Independent Oracle sessions raced different case roots for that slot. Only one reservation committed. The absence round rechecks the locked holder and case, the current queue policy and the grace period. A completion raced the return. A second return produced no duplicate history. |
+| MoveFailed (F-029) | The incident stores the accepted typed input, including the receiving case for a broadcast. A new service scope retried after correction. The original job result drove the transition exactly once. Failed repairs and repeat resolution preserved the expected state. A separate Oracle scenario checked that unaffected broadcast recipients received their own copy once. Legacy incidents without a saved input require operator disposition. |
+| Other Oracle concurrency | Concurrent starts for one business key converged on one case. Two workers contended for a job and a timer. Concurrent canonical definition imports converged on one version. These tests run in the dedicated Oracle CI job. The earlier online schema rehearsal separately verified 1,200 committed transactions across all eleven converted columns during migration. |
+| Kafka | In a disposable broker/service rehearsal, a replay after process restart produced one cancellation and one cancellation event. A second broker tested distinct SASL principals: the writer could publish, the read-only principal received an authorization error, and the topic had exactly one record. Target Strimzi TLS, identities, broker size limits and redrive still need deployment evidence. |
+| Gateway and background jobs | Local Web.Bff returned the Workflow OpenAPI document (200) and challenged an anonymous protected case request (401). The solution integrates the background-jobs platform from main. A deployed authenticated walk through the gateway, permission-filtered job overview, leases and trace correlation remains open. |
+| Runtime and contract | The engine dispatches nested automatic work with an explicit stack and common step budget. The domain suite exercises a 512-level call limit. The service now publishes Workflow measurements, a versioned definition schema and three golden documents. Case and task detail expose decision reasons, task visit and form constraints. |
+
+### Remaining acceptance work
+
+- Verify the deployment broker, gateway, two Workflow pods and authenticated user journeys in the intended cluster. Measure online migration locks, volume and runtime grants there. No Kubernetes context or provisioned test identity was available in this checkout.
+- Complete the missing list cursor and read-model parity, scoped worker queue views, and remaining bounded-field and projection cases against the agreed HTTP contract. Retest list/detail visibility on long lists with different permission sets.
+- Walk the extended escalation, retention, historical separation-of-duty and pinned-version cases, mixed-version messaging, ambiguous commits and downstream business receipt recovery identified in the register below.
+- Reconcile the original 152-row acceptance checklist. The [coverage register](../backend/Platform/Workflow/docs/CHECKLIST-COVERAGE.md) identifies the 61 method IDs present in the checked-in design and distinguishes scope decisions from evidence. The original row texts are required to adjudicate the remainder.
+- Record the final commit and its CI result on [PR 10](https://github.com/5alil/Company/pull/10). A green build verifies the exercised paths. The outstanding release checks above still apply.
+
 ## Architecture assessment
 
 The service fits the platform boundaries. Domain owns definitions and transition rules. Application coordinates use cases through ports. Infrastructure supplies EF persistence, the directory queries and Kafka delivery. The API uses the platform authentication and permission checks. Contracts and the client package allow business services to use Workflow without importing its engine. The review found no reason to introduce dependencies on a particular business system. [Layer dependency checks](https://github.com/5alil/Company/blob/184b4d32a177bf295337935a3301e0017ec73bb4/backend/Platform/Workflow/tests/Workflow.ArchitectureTests/LayerDependencyTests.cs) · [Host registration](https://github.com/5alil/Company/blob/184b4d32a177bf295337935a3301e0017ec73bb4/backend/Platform/Workflow/src/Workflow.Api/WorkflowHost.cs)

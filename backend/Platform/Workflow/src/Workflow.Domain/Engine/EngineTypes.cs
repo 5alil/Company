@@ -95,6 +95,8 @@ public sealed class EngineContext
     /// </summary>
     public IReadOnlyDictionary<Guid, DateTime> AbsentSince { get; init; } = new Dictionary<Guid, DateTime>();
 
+    public IReadOnlyDictionary<Guid, string> DefinitionScopes { get; init; } = new Dictionary<Guid, string>();
+
     public IReadOnlyDictionary<string, QueueDeclaration> QueuePolicies { get; init; } = new Dictionary<string, QueueDeclaration>();
 
     public QueueDeclaration? QueueFor(WorkflowCase member, string? code) =>
@@ -253,18 +255,33 @@ public sealed class CaseWork(
     /// <summary>The case was opened by this command and is not stored yet.</summary>
     public bool IsNew { get; init; }
 
-    public CaseWork Root => Parent?.Root ?? this;
+    private readonly Dictionary<Guid, Guid> _storedHolders = tasks
+        .Where(task => task.Status == WorkTaskStatus.Reserved && task.Assignee.HasValue)
+        .ToDictionary(task => task.Id, task => task.Assignee!.Value);
+    internal Guid? StoredHolder(Guid taskId) => _storedHolders.TryGetValue(taskId, out var person) ? person : null;
+    internal Guid? ReceivingCaseId { get; set; }
+    internal IReadOnlyList<Guid> ReceivingCases { get; set; } = [];
+    public (Guid? Current, IReadOnlyList<Guid> All) MessageRecipients => (Root.ReceivingCaseId, Root.ReceivingCases);
+
+    public CaseWork Root
+    {
+        get
+        {
+            var root = this;
+            while (root.Parent is { } parent) root = parent;
+            return root;
+        }
+    }
 
     /// <summary>The case and everything under it, parents first.</summary>
     public IEnumerable<CaseWork> Tree()
     {
-        yield return this;
-        foreach (var child in _children)
+        var pending = new Stack<CaseWork>();
+        pending.Push(this);
+        while (pending.TryPop(out var member))
         {
-            foreach (var member in child.Tree())
-            {
-                yield return member;
-            }
+            yield return member;
+            for (var index = member._children.Count - 1; index >= 0; index--) pending.Push(member._children[index]);
         }
     }
 

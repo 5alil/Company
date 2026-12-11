@@ -7,15 +7,15 @@ Marks: ✅ built and tested · ⚠️ built, not proven: it carries an open High
 "Tested" means the automated tests of `backend/Workflow.slnf`, which run on SQLite, unless the row says otherwise.
 Rows 20 to 23 and 43, and of rows 27 to 30 and 35 the path the cluster test takes (a push queue, a setting, a working calendar, a move to a new version), are proven on the development cluster (Kubernetes, Oracle, Kafka, two pods), with the test in `backend/Platform/Workflow/deploy/qa`.
 
-Last update: 2026-12-11, branch `feature/workflow`.
+Last update: 2026-12-12, branch `feature/workflow`.
 
-Review round 1 (2026-12-11, an outside reviewer on the code of `68c494b`) found 33 defects and showed that this file overstated: it had 42 of 43 points as done. The marks below are the ones after the review; `F-…` names a finding. The findings, their order and the whole argument are in `docs/Workflow Assessment Round 1/FINDINGS-REGISTER.en.md` on the branch `assessment/workflow-round1`. Today: 11 done, 24 built and not proven, 11 not done.
+Review round 1 (2026-12-11, an outside reviewer on the code of `68c494b`) found 33 defects and showed that this file overstated: it had 42 of 43 points as done. The marks below are the ones after the review; `F-…` names a finding. The findings, their order and the whole argument are in `docs/Workflow Assessment Round 1/FINDINGS-REGISTER.en.md` on the branch `assessment/workflow-round1`. Those counts describe the round-one baseline. The [PR 10 verification register](PR-8-GENERIC-WORKFLOW-REVIEW.md#pr-10-verification-on-12-december-2026) records later fixes, provider evidence and remaining release checks.
 
 | # | Point | Mark | Note |
 |---|---|---|---|
 | 1 | Separate microservice with its own database schema | ✅ | |
 | 2 | HTTP API: definitions, cases, tasks, jobs, messages, directory | ⚠️ | Review round 1: F-020, F-016, F-023; also F-025, F-019. |
-| 3 | Kafka commands in (consumer) | ❌ | Review round 1: F-026: a command is not checked against the client that owns the case; also F-014, F-025. |
+| 3 | Kafka commands in (consumer) | ⚠️ | Target authorization and transactional replay have regression coverage. A local broker exercised redelivery after restart. Target producer identity and mixed-version redrive remain open. |
 | 4 | Kafka events out (outbox, same transaction) | ✅ | Review round 1: see F-015 and F-028 for the order and the size of events. |
 | 5 | Safe on several pods (row version, timer lease, job lease) | ⚠️ | Review round 1: F-012, F-013, F-016. |
 | 6 | Definitions: import, validate, publish, versions | ❌ | Review round 1: F-024: the same document imported twice makes two drafts; a retired version sends no event. |
@@ -31,7 +31,7 @@ Review round 1 (2026-12-11, an outside reviewer on the code of `68c494b`) found 
 | 16 | Parallel branches: join any, count, none | ⚠️ | Review round 1: F-001, F-006. |
 | 17 | Sub-cases (call another definition) | ⚠️ | Review round 1: F-002; also F-024. |
 | 18 | Events for child cases, in order | ⚠️ | Review round 1: F-015. |
-| 19 | Directory: people, groups, managers | ❌ | Review round 1: F-021: the scope of a membership is ignored; `SetAvailability` has no handler (F-025); also F-026. |
+| 19 | Directory: people, groups, managers | ⚠️ | The service resolves scoped and legacy memberships and handles availability changes. The absence worker rechecks the locked holder and the current queue policy. Deployed identity checks remain open. |
 | 20 | Database migrations (7) | ⚠️ | Applied to Oracle 23 on the development cluster by the chart's migration job Review round 1: F-017: the change to `NCLOB` is not safe on a database with data; to be one initial migration before the first release. |
 | 21 | Dockerfile and Helm values | ✅ | Release `workflow-api`, two pods, on the development cluster |
 | 22 | Run on real Oracle, Kafka, identity server | ✅ | 2026-12-11, see the README of the service |
@@ -39,11 +39,11 @@ Review round 1 (2026-12-11, an outside reviewer on the code of `68c494b`) found 
 | 24 | Voting (several people on one step) | ❌ | Review round 1: F-004: a committee named by a group becomes one ordinary task; a person can vote twice after an escalation. |
 | 25 | Escalation (notify, reassign, move) | ⚠️ | Offsets count working hours where the step uses business time, see 28 Review round 1: F-004; also F-010. |
 | 26 | Delegate and reassign | ✅ | Review round 1: see F-011: the recipient is not checked. |
-| 27 | Automatic distribution, retain, queue endpoints | ⚠️ | `roundRobin`, `shortestQueue`, `capacityPerPerson`, round `distribution`, `GET /v1/queues`, `GET /v1/tasks/administer`. The limit is soft across pods; a person who is away is not skipped Review round 1: F-005; also F-009. |
+| 27 | Automatic distribution, retain, queue endpoints | ⚠️ | Oracle enforces capacity across writers. OracleRecoveryTests covers competing claims and absence return versus holder completion. Complete the caller-scoped queue read contract. |
 | 28 | Business calendars (working hours) | ⚠️ | `PUT /v1/calendars/{owner}/{code}`; task deadlines, escalation offsets, timer transitions and suspend/resume count working hours Review round 1: F-010: a business day counts as 24 working hours; hours are right. |
 | 29 | Durations from settings, settings endpoints | ✅ | `PUT /v1/settings/{owner}/{key}?scope=`; also `settings.<key>` in conditions Review round 1: a duration in days has the defect of point 28. |
 | 30 | Notify effect on actions | ⚠️ | A group among the recipients is sent as its people, one by one Review round 1: F-021. |
-| 31 | Incidents: raise, list, resolve | ❌ | A data error at case start leaves no incident Review round 1: F-029: resolving an incident does not apply what failed; a timer can fail without its incident. |
+| 31 | Incidents: raise, list, resolve | ⚠️ | Timer failure and incident persist together. New MoveFailed incidents retain typed input and support exact replay after repair. Legacy incidents without saved input require operator disposition. |
 | 32 | Suspend, resume, move a case | ⚠️ | API only, no Kafka command Review round 1: F-003. |
 | 33 | Job retries, leases, timeouts | ⚠️ | Review round 1: F-013; also F-033. |
 | 34 | Deadlock transition | ⚠️ | Review round 1: F-004, F-007. |
@@ -56,6 +56,6 @@ Review round 1 (2026-12-11, an outside reviewer on the code of `68c494b`) found 
 | 41 | Background work behind one port, ready for an outside scheduler | ⚠️ | See the README of the service Review round 1: F-012; also F-030. |
 | 42 | The outside scheduler (Hangfire) starting the rounds | ❌ | Waits for the Scheduler service |
 | 43 | Reached through the gateway under `/api/workflow` | ✅ | `web-bff` built from this branch and deployed on the development cluster; four checks of the cluster test go through it Review round 1: a `Location` answered through the gateway lacks the prefix, F-025. |
-| 44 | Metrics of the service (the meter `Company.Workflow`) | ❌ | New point from review round 1: F-031. The design lists the measures; none exists |
-| 45 | Limits on the size of case data and of a definition | ❌ | New point from review round 1: F-028. `MaxDataBytes` is configured and never enforced |
+| 44 | Metrics of the service (the meter `Company.Workflow`) | ⚠️ | Workflow instruments and a database-backed collector are registered. Verify inventory, trace continuity and dashboard collection on the deployment. |
+| 45 | Limits on the size of case data and of a definition | ⚠️ | The engine enforces serialized case-data bytes. Outbound envelopes have size limits and ordered redrive. Check production broker limits and remaining contract field boundaries. |
 | 46 | Sensitive variables never leave the service | ⚠️ | New point from review round 1: F-027. Refused in the payload of an effect; not checked in a job input or a task title |

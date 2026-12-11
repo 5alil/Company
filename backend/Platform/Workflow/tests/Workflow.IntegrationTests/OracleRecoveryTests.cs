@@ -44,6 +44,7 @@ public sealed class OracleRecoveryTests
         Task<T> Request<T>(Func<IServiceProvider, Task<T>> command) => RequestAsync(app, command);
         var document = DistributionFlowTests.Intake.Replace("buying.intake", key, StringComparison.Ordinal)
             .Replace("\"shortestQueue\"", "\"pull\"", StringComparison.Ordinal)
+            .Replace("\"queue\": \"INTAKE\"", "\"queue\": \"INTAKE\", \"holderOnly\": true", StringComparison.Ordinal)
             .Replace("\"capacityPerPerson\": 2", "\"capacityPerPerson\": 1, \"returnAfterAbsence\": \"PT1M\"", StringComparison.Ordinal);
         var directory = await Request(sp => sp.GetRequiredService<DirectoryService>().UpsertAsync(
             new PersonRecord("buying", person, null, [("CLERKS", "*")], []), default));
@@ -81,6 +82,17 @@ public sealed class OracleRecoveryTests
             .Where(row => row.Topic == "workflow.tasks.v1" && row.MessageKey == winner.CaseId.ToString("D")).Select(row => row.EventType).ToListAsync());
         Assert.Single(events, type => type == "TaskAssigned");
         Assert.Single(events, type => type == "TaskReleased");
+
+        Assert.True((await Request(sp => sp.GetRequiredService<DirectoryService>().SetAvailabilityAsync(person, true, null, null, null, default))).IsSuccess);
+        Assert.True((await Request(sp => sp.GetRequiredService<TaskService>().ClaimAsync(winner.Id, person, default))).IsSuccess);
+        Assert.True((await Request(sp => sp.GetRequiredService<DirectoryService>().SetAvailabilityAsync(person, false, null, null, null, default))).IsSuccess);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        var completion = Request(sp => sp.GetRequiredService<TaskService>().CompleteAsync(winner.Id, person, new("CHECKED", null, null, null), default));
+        var absence = Request(sp => sp.GetRequiredService<TaskService>().ReturnAbsentAsync(winner.Id, winner.CaseId, person, default));
+        await Task.WhenAll(completion, absence);
+        Assert.NotEqual((await completion).IsSuccess, await absence);
+        var final = await Request(sp => sp.GetRequiredService<WorkflowDbContext>().Tasks.AsNoTracking().SingleAsync(task => task.Id == winner.Id));
+        Assert.Equal(await absence ? WorkTaskStatus.Ready : WorkTaskStatus.Completed, final.Status);
     }
 
     [WorkflowOracleFact]
@@ -127,6 +139,8 @@ public sealed class OracleRecoveryTests
         Assert.True(updated.IsSuccess, string.Join(", ", updated.Errors));
         var replayed = await After(sp => sp.GetRequiredService<OperationsService>().ResolveIncidentAsync(incidentId, owner, default));
         Assert.True(replayed.IsSuccess, string.Join(", ", replayed.Errors));
+        var repeated = await After(sp => sp.GetRequiredService<OperationsService>().ResolveIncidentAsync(incidentId, owner, default));
+        Assert.True(repeated.IsSuccess, string.Join(", ", repeated.Errors));
         var done = await After(sp => sp.GetRequiredService<CaseService>().GetAsync(caseId, owner, default));
         Assert.Equal(("Completed", "PAID", 7), (done.Value.Status, done.Value.Outcome, done.Value.Priority));
         Assert.Equal(result, await After(sp => sp.GetRequiredService<WorkflowDbContext>().Jobs.Where(j => j.Id == jobId).Select(j => j.Result).SingleAsync()));
@@ -168,8 +182,95 @@ public sealed class OracleRecoveryTests
         Assert.NotEqual(first.LeaseToken, replacement.LeaseToken);
         var stale = await In(sp => sp.GetRequiredService<JobService>().ExtendAsync(first.Id, first.LeaseToken!.Value, 60, default));
         Assert.Equal(WorkflowErrors.Job.LeaseLost, Assert.Single(stale.Errors));
+        var timer = await In(sp => sp.GetRequiredService<WorkflowDbContext>().Timers.AsNoTracking()
+            .SingleAsync(t => t.CaseId == id && t.Status == TimerStatus.Pending && t.Kind == TimerKind.JobTimeout));
+        time.Advance(timer.DueAt - time.GetUtcNow().UtcDateTime + TimeSpan.FromSeconds(1));
+        var now = time.GetUtcNow().UtcDateTime;
+        var claims = await Task.WhenAll(new[] { "timer-a", "timer-b" }.Select(async worker =>
+            (Worker: worker, Rows: await In(sp => sp.GetRequiredService<IWorkflowStore>().ClaimDueTimersAsync(worker, now, now.AddSeconds(5), 200, default)))));
+        var firstTimer = Assert.Single(claims, claim => claim.Rows.Any(r => r.TimerId == timer.Id));
+        time.Advance(TimeSpan.FromSeconds(6));
+        now = time.GetUtcNow().UtcDateTime;
+        var taken = await In(sp => sp.GetRequiredService<IWorkflowStore>().ClaimDueTimersAsync("recovery", now, now.AddSeconds(5), 200, default));
+        Assert.Contains(taken, entry => entry.TimerId == timer.Id);
+        var oldTimer = await In(sp => sp.GetRequiredService<TimerService>().FireAsync(id, timer.Id, default, firstTimer.Worker));
+        Assert.Equal(WorkflowErrors.Job.LeaseLost, Assert.Single(oldTimer.Errors));
+        var fired = await In(sp => sp.GetRequiredService<TimerService>().FireAsync(id, timer.Id, default, "recovery"));
+        Assert.True(fired.IsSuccess, string.Join(", ", fired.Errors));
+        Assert.False(await In(sp => sp.GetRequiredService<WorkflowDbContext>().Timers.AnyAsync(t => t.Id == timer.Id && t.Status == TimerStatus.Pending)));
         Assert.Equal(1, await In(sp => sp.GetRequiredService<WorkflowDbContext>().Set<OutboxMessage>()
             .CountAsync(e => e.MessageKey == id.ToString("D") && e.EventType == "CaseStarted")));
+    }
+
+    [WorkflowOracleFact]
+    public async Task A_broadcast_fault_holds_the_receiver_and_delivers_each_sibling_copy_once()
+    {
+        var key = "buying.m" + Guid.NewGuid().ToString("N")[..12];
+        var starter = Guid.NewGuid();
+        var clock = new ManualTime(DateTimeOffset.UtcNow);
+        await using var host = Build(clock);
+        await MigrateAsync(host);
+        Task<T> In<T>(Func<IServiceProvider, Task<T>> command) => RequestAsync(host, command);
+        var document = $$$$"""
+            {
+              "schemaVersion":1,"key":"{{{{key}}}}","owner":"buying","name":{"en":"Checks","ar":"فحوص"},
+              "variables":{"priority":{"type":"number"}},"messages":[{"name":"received"}],
+              "steps":[
+                {"code":"START","kind":"start","name":{"en":"Start","ar":"بدء"}},
+                {"code":"CHECKS","kind":"fork","name":{"en":"Checks","ar":"فحوص"},"branches":[{"code":"FIRST","start":"ONE"},{"code":"SECOND","start":"TWO"}],"join":"all"},
+                {"code":"ONE","kind":"wait","name":{"en":"First check","ar":"الفحص الأول"}},
+                {"code":"TWO","kind":"wait","name":{"en":"Second check","ar":"الفحص الثاني"}},
+                {"code":"ONE_DONE","kind":"end","name":{"en":"First done","ar":"اكتمل الأول"},"outcome":"DONE"},
+                {"code":"TWO_DONE","kind":"end","name":{"en":"Second done","ar":"اكتمل الثاني"},"outcome":"DONE"},
+                {"code":"DONE","kind":"end","name":{"en":"Done","ar":"تم"},"outcome":"DONE"}],
+              "transitions":[
+                {"code":"BEGIN","from":"START","to":"CHECKS","trigger":"automatic","order":1},
+                {"code":"FIRST_OK","from":"ONE","to":"ONE_DONE","trigger":"message","message":"received","order":1,"effects":[{"do":"setPriority","value":{"$":"vars.priority"}}]},
+                {"code":"SECOND_OK","from":"TWO","to":"TWO_DONE","trigger":"message","message":"received","order":1},
+                {"code":"JOINED","from":"CHECKS","to":"DONE","trigger":"joined","order":1}]
+            }
+            """;
+        var imported = await In(sp => sp.GetRequiredService<DefinitionService>().ImportAsync(document, null, starter, default));
+        Assert.True(imported.IsSuccess, string.Join(", ", imported.Errors));
+        var published = await In(sp => sp.GetRequiredService<DefinitionService>().PublishAsync(imported.Value.Definition.Id, starter, default));
+        Assert.True(published.IsSuccess, string.Join(", ", published.Errors));
+        var started = await In(sp => sp.GetRequiredService<CaseService>().StartAsync(new(key, "X", null, null, null, starter, null), default));
+        Assert.True(started.IsSuccess, string.Join(", ", started.Errors));
+        var id = started.Value.Case.Id;
+        var message = new MessageInput(Guid.NewGuid(), "received", id, null, null, null, "{}", null, "buying");
+        var accepted = await In(sp => sp.GetRequiredService<MessageService>().DeliverAsync(message, default));
+        Assert.True(accepted.IsSuccess, string.Join(", ", accepted.Errors));
+        var branch = await In(sp => sp.GetRequiredService<WorkflowDbContext>().Cases.AsNoTracking()
+            .SingleAsync(c => c.RootCaseId == id && c.BranchCode == "FIRST"));
+        Assert.Equal(CaseStatus.Faulted, branch.Status);
+        var incident = await In(sp => sp.GetRequiredService<WorkflowDbContext>().Incidents.SingleAsync(i => i.CaseId == branch.Id));
+        await host.Services.GetRequiredService<WorkerRounds>().OfferKeptMessagesAsync(default);
+        var sibling = await In(sp => sp.GetRequiredService<WorkflowDbContext>().Cases.SingleAsync(c => c.RootCaseId == id && c.BranchCode == "SECOND"));
+        Assert.Equal(CaseStatus.Completed, sibling.Status);
+        var fix = await In(sp => sp.GetRequiredService<CaseService>().SetVariablesAsync(branch.Id, """{"priority":3}""", starter, null, default));
+        Assert.True(fix.IsSuccess);
+        var repair = await In(sp => sp.GetRequiredService<OperationsService>().ResolveIncidentAsync(incident.Id, starter, default));
+        Assert.True(repair.IsSuccess, string.Join(", ", repair.Errors));
+        Assert.Equal(CaseStatus.Completed, await In(sp => sp.GetRequiredService<WorkflowDbContext>().Cases.Where(c => c.Id == id).Select(c => c.Status).SingleAsync()));
+        Assert.Equal(2, await In(sp => sp.GetRequiredService<WorkflowDbContext>().History.CountAsync(h =>
+            h.Kind == HistoryKind.MessageApplied && h.RefId == message.MessageId)));
+    }
+
+    [WorkflowOracleFact]
+    public async Task Concurrent_imports_of_the_same_document_share_the_draft()
+    {
+        var key = "buying.i" + Guid.NewGuid().ToString("N")[..12];
+        var owner = Guid.NewGuid();
+        var gate = new SaveBarrier(db => db.ChangeTracker.Entries<Workflow.Domain.Definitions.Definition>().Any(entry => entry.State == EntityState.Added));
+        await using var app = Build(new ManualTime(DateTimeOffset.UtcNow), gate);
+        await MigrateAsync(app);
+        var document = SampleDocuments.Settlement.Replace("buying.settlement", key, StringComparison.Ordinal);
+        var commands = Enumerable.Range(0, 2).Select(_ =>
+            RequestAsync(app, sp => sp.GetRequiredService<DefinitionService>().ImportAsync(document, null, owner, default)));
+        var imports = await Task.WhenAll(commands);
+        Assert.All(imports, result => Assert.True(result.IsSuccess, string.Join(", ", result.Errors)));
+        Assert.Single(imports.Select(r => r.Value.Definition.Id).Distinct());
+        Assert.Equal(1, await RequestAsync(app, sp => sp.GetRequiredService<WorkflowDbContext>().Definitions.CountAsync(d => d.Key == key)));
     }
 
     private static WebApplication Build(ManualTime clock, params IInterceptor[] interceptors)

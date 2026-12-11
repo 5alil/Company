@@ -159,6 +159,10 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
     public Task<Guid?> CaseIdOfJobAsync(Guid jobId, CancellationToken cancellationToken) =>
         db.Jobs.Where(job => job.Id == jobId).Select(job => (Guid?)job.CaseId).FirstOrDefaultAsync(cancellationToken);
 
+    public Task<bool> WasMoveRepairedAsync(Guid incidentId, CancellationToken cancellationToken) =>
+        db.Incidents.AsNoTracking().AnyAsync(i => i.Id == incidentId && i.Kind == IncidentKind.MoveFailed
+            && i.Status == IncidentStatus.Resolved && i.TriggerKind != null, cancellationToken);
+
     public Task<Guid?> CaseIdOfIncidentAsync(Guid incidentId, CancellationToken cancellationToken) =>
         db.Incidents.Where(incident => incident.Id == incidentId).Select(incident => (Guid?)incident.CaseId).FirstOrDefaultAsync(cancellationToken);
 
@@ -207,7 +211,8 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
 
     public async Task<bool> ExtendJobAsync(Guid jobId, Guid leaseToken, DateTime now, DateTime until, CancellationToken cancellationToken) =>
         await db.Jobs
-            .Where(row => row.Id == jobId && row.Status == WorkJobStatus.Leased && row.LeaseToken == leaseToken && row.LeaseUntil > now)
+            .Where(row => row.Id == jobId && row.Status == WorkJobStatus.Leased && row.LeaseToken == leaseToken && row.LeaseUntil > now
+                && db.Cases.Any(c => c.Id == row.CaseId && c.Status == CaseStatus.Running))
             .ExecuteUpdateAsync(
                 set => set.SetProperty(row => row.LeaseUntil, (DateTime?)until).SetProperty(row => row.Version, row => row.Version + 1),
                 cancellationToken) == 1;
@@ -301,6 +306,12 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
                     .SetProperty(row => row.LeaseUntil, (DateTime?)null)
                     .SetProperty(row => row.Version, row => row.Version + 1),
                 cancellationToken);
+
+    public async Task<IReadOnlyList<KeptMessage>> DeferredMessagesAsync(int take, CancellationToken cancellationToken) =>
+        await db.KeptMessages.AsNoTracking().Where(m => m.DeferredForCaseId != null && m.ExpiresAt == DateTime.MaxValue
+                && db.Cases.Any(c => c.Id == m.DeferredForCaseId && c.Status == CaseStatus.Running)
+                && db.Cases.Any(c => c.Id == m.CaseId && c.Status != CaseStatus.Suspended))
+            .OrderBy(m => m.ReceivedAt).ThenBy(m => m.Id).Take(take).ToListAsync(cancellationToken);
 
     public async Task<IReadOnlyList<(string DefinitionKey, string Scope, string BusinessKey)>> KeysWithKeptMessagesAsync(int take, CancellationToken cancellationToken)
     {
@@ -585,6 +596,7 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
         }
         else
         {
+            if (!row.Active) row.InactiveSince ??= row.UpdatedAt;
             row.DisplayName = person.DisplayName ?? row.DisplayName;
             row.UpdatedAt = now;
         }
@@ -702,6 +714,12 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
         try
         {
             await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException error) when (error.GetBaseException() is Oracle.ManagedDataAccess.Client.OracleException { Number: 1 } duplicate
+            && (duplicate.Message.Contains("UX_DEFINITIONS_KEY_VERSION", StringComparison.Ordinal)
+                || duplicate.Message.Contains("UX_DEFINITIONS_LIVE_SLOT", StringComparison.Ordinal)))
+        {
+            throw new DefinitionConflictException(error);
         }
         catch (DbUpdateException error) when (error.GetBaseException() is Oracle.ManagedDataAccess.Client.OracleException { Number: 1 } duplicate
             && duplicate.Message.Contains("UX_CASES_OPEN_SLOT", StringComparison.Ordinal))

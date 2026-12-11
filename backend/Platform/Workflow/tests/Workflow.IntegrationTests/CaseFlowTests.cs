@@ -88,9 +88,10 @@ public sealed class CaseFlowTests : IAsyncLifetime
 
         // Finance: the manager already acted on this case, so only the accountant may approve.
         var financeTask = Assert.Single(await Tasks(TaskView.Available, Accountant));
-        Assert.True((await In(services => services.GetRequiredService<TaskService>().ClaimAsync(financeTask.Id, Manager, default))).IsSuccess);
-        Assert.Equal(WorkflowErrors.Action.NotPermitted, Assert.Single((await Complete(financeTask.Id, Manager, null)).Errors));
-        Assert.True((await In(services => services.GetRequiredService<TaskService>().ReleaseAsync(financeTask.Id, Manager, default))).IsSuccess);
+        var barred = await In(services => services.GetRequiredService<TaskService>().ClaimAsync(financeTask.Id, Manager, default));
+        Assert.Equal(WorkflowErrors.Task.NotCandidate, Assert.Single(barred.Errors));
+        var visible = await In(sp => sp.GetRequiredService<TaskService>().GetAsync(financeTask.Id, Manager, default));
+        Assert.Contains(visible.Value.Decisions, choice => choice.Code == "APPROVE" && !choice.Available && choice.Reason == WorkflowErrors.Action.NotPermitted.Code);
         Assert.True((await In(services => services.GetRequiredService<TaskService>().ClaimAsync(financeTask.Id, Accountant, default))).IsSuccess);
         Assert.Equal(financeTask.Id, Assert.Single(await Tasks(TaskView.Mine, Accountant)).Id);
         Assert.True((await Complete(financeTask.Id, Accountant, null)).IsSuccess);

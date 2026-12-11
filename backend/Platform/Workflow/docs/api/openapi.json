@@ -3627,6 +3627,28 @@
   },
   "components": {
     "schemas": {
+      "ActionDecisionDto": {
+        "required": [
+          "code",
+          "available",
+          "reason"
+        ],
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "available": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
       "ActionDto": {
         "required": [
           "code",
@@ -4049,6 +4071,12 @@
           "stepVisit": {
             "type": "integer",
             "format": "int32"
+          },
+          "decisions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActionDecisionDto"
+            }
           }
         }
       },
@@ -4430,6 +4458,25 @@
           }
         }
       },
+      "FormChoiceDto": {
+        "required": [
+          "value",
+          "labelEn",
+          "labelAr"
+        ],
+        "type": "object",
+        "properties": {
+          "value": {
+            "$ref": "#/components/schemas/JsonElement"
+          },
+          "labelEn": {
+            "type": "string"
+          },
+          "labelAr": {
+            "type": "string"
+          }
+        }
+      },
       "FormFieldDto": {
         "required": [
           "key",
@@ -4454,6 +4501,33 @@
           },
           "required": {
             "type": "boolean"
+          },
+          "min": {
+            "type": [
+              "null",
+              "number"
+            ],
+            "format": "double"
+          },
+          "max": {
+            "type": [
+              "null",
+              "number"
+            ],
+            "format": "double"
+          },
+          "maxLength": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int32"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FormChoiceDto"
+            }
           }
         }
       },
@@ -5479,6 +5553,16 @@
           "version": {
             "type": "integer",
             "format": "int64"
+          },
+          "stepVisit": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "decisions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActionDecisionDto"
+            }
           }
         }
       },

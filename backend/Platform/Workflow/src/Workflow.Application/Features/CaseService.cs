@@ -308,15 +308,19 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner, ICaller
             @case.StartedBy,
             @case.StartedAt,
             @case.ClosedAt,
-            [.. work.Tasks.Where(task => task.IsOpen).Select(task => TaskDto.Of(task, MayWork(task, actor) ? taskActions : []))],
+            [.. work.Tasks.Where(task => task.IsOpen).Select(task => TaskDto.Of(task, MayWork(task, actor) ? taskActions : []) with { Decisions = Decisions(context, work, actor, task) })],
             ActionsOf(onTask: false),
             [.. work.Timers.Where(timer => timer.IsPending).OrderBy(timer => timer.DueAt).Select(timer => new TimerDto(timer.Id, timer.Kind.ToString(), timer.Ref, timer.DueAt))],
             @case.RootCaseId,
             @case.ParentCaseId,
             @case.BranchCode,
             [.. work.Children.Select(child => new ChildCaseDto(child.Case.Id, child.Case.DefinitionKey, child.Case.BranchCode, child.Case.Step, child.Case.Status.ToString()))],
-            [.. work.Incidents.Where(incident => incident.IsOpen).Select(IncidentDto.Of)]) { Version = @case.Version, StepVisit = @case.StepVisit };
+            [.. work.Incidents.Where(incident => incident.IsOpen).Select(IncidentDto.Of)]) { Version = @case.Version, StepVisit = @case.StepVisit, Decisions = Decisions(context, work, actor) };
     }
+
+    internal static IReadOnlyList<ActionDecisionDto> Decisions(EngineContext context, CaseWork work, Actor? actor, WorkTask? task = null) =>
+        actor is null ? [] : [.. CaseEngine.Decisions(context, work, actor, task).Select(choice =>
+            new ActionDecisionDto(choice.Action.Code, choice.Refusal is null, choice.Refusal))];
 
     /// <summary>Whether the caller may read the case: by the permission for every case, or by the rule of the case.</summary>
     private async Task<bool> MayReadAsync(EngineContext context, CaseWork work, Actor? actor, CancellationToken cancellationToken) =>

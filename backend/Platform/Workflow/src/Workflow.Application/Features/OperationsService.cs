@@ -43,6 +43,8 @@ public sealed class OperationsService(IBackgroundRounds rounds, IWorkflowStore s
 
         var actor = by is { } subject ? await runner.ActorAsync(subject, cancellationToken) : null;
         var run = await runner.RunAsync(caseId, null, actor, (context, work) => CaseEngine.ResolveIncident(context, work, incidentId, actor), cancellationToken);
+        if (run.IsFailure && run.Errors.Any(e => e.Code == WorkflowErrors.Incident.NotFound.Code)
+            && await store.WasMoveRepairedAsync(incidentId, cancellationToken)) return Result.Success();
         return run.IsSuccess ? Result.Success() : Result.Failure([.. run.Errors]);
     }
 }
