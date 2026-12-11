@@ -103,6 +103,9 @@ public sealed class WorkflowCase
     /// <summary>The command key of the tree, kept on a child.</summary>
     public string? TreeKey { get; internal set; }
 
+    /// <summary>The people who vote at the multi-person step the case stands at, and the votes so far, as JSON.</summary>
+    public string Participants { get; internal set; } = "{}";
+
     public bool IsRoot => ParentCaseId is null;
 
     /// <summary>One key for the whole tree: commands and events of its cases keep their order.</summary>

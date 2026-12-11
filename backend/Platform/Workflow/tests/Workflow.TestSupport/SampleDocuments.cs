@@ -144,6 +144,69 @@ public static class SampleDocuments
         }
         """;
 
+    /// <summary>
+    /// A committee of three votes on a purchase: it is approved when all agree and rejected when two refuse. One
+    /// approval beside one refusal can do neither, so the step has a way out for a split vote.
+    /// </summary>
+    public const string Committee = """
+        {
+          "schemaVersion": 1,
+          "key": "buying.committee",
+          "owner": "buying",
+          "name": { "en": "Committee", "ar": "لجنة" },
+          "variables": { "note": { "type": "string" } },
+          "steps": [
+            { "code": "START", "kind": "start", "name": { "en": "Start", "ar": "البداية" } },
+            { "code": "VOTE", "kind": "task", "name": { "en": "Vote", "ar": "تصويت" },
+              "task": { "title": { "en": "Vote on the purchase", "ar": "التصويت على الشراء" },
+                        "actors": { "users": ["a1111111-1111-1111-1111-111111111111", "a2222222-2222-2222-2222-222222222222", "a3333333-3333-3333-3333-333333333333"] },
+                        "multi": { "mode": "parallel", "completion": { "APPROVE": "all", "REJECT": { "count": 2 } } } } },
+            { "code": "APPROVED", "kind": "end", "name": { "en": "Approved", "ar": "معتمد" }, "outcome": "APPROVED" },
+            { "code": "REJECTED", "kind": "end", "name": { "en": "Rejected", "ar": "مرفوض" }, "outcome": "REJECTED" },
+            { "code": "SPLIT", "kind": "end", "name": { "en": "Split", "ar": "منقسم" }, "outcome": "SPLIT" }
+          ],
+          "transitions": [
+            { "code": "BEGIN", "from": "START", "to": "VOTE", "trigger": "automatic", "order": 1 },
+            { "code": "APPROVE", "from": "VOTE", "to": "APPROVED", "trigger": "manual", "order": 1, "name": { "en": "Approve", "ar": "اعتماد" },
+              "form": [ { "key": "note", "label": { "en": "Note", "ar": "ملاحظة" }, "type": "text" } ] },
+            { "code": "REJECT", "from": "VOTE", "to": "REJECTED", "trigger": "manual", "order": 2, "name": { "en": "Reject", "ar": "رفض" } },
+            { "code": "NO_MAJORITY", "from": "VOTE", "to": "SPLIT", "trigger": "deadlock", "order": 3 }
+          ]
+        }
+        """;
+
+    /// <summary>
+    /// A sign-off with a deadline of one day and a chain behind it: a reminder to the holder, a notice to the
+    /// holder's manager, the task given to the supervisors, and at last the case moved to the director.
+    /// </summary>
+    public const string SignOff = """
+        {
+          "schemaVersion": 1,
+          "key": "buying.sign-off",
+          "owner": "buying",
+          "name": { "en": "Sign-off", "ar": "توقيع" },
+          "steps": [
+            { "code": "START", "kind": "start", "name": { "en": "Start", "ar": "البداية" } },
+            { "code": "SIGN", "kind": "task", "name": { "en": "Sign", "ar": "توقيع" },
+              "task": { "title": { "en": "Sign the order", "ar": "توقيع الطلب" }, "actors": { "groups": ["CLERKS"] }, "sla": "P1D",
+                        "escalation": [
+                          { "after": "-PT4H", "action": "notify", "to": { "holder": true }, "template": "task-due-soon" },
+                          { "after": "PT0S", "action": "notify", "to": { "managerOf": "holder" }, "template": "task-overdue" },
+                          { "after": "P1D", "action": "reassign", "to": { "groups": ["SUPERVISORS"] } },
+                          { "after": "P2D", "action": "move", "transition": "ESCALATE" } ] } },
+            { "code": "DIRECTOR", "kind": "task", "name": { "en": "Director", "ar": "المدير" },
+              "task": { "title": { "en": "Sign as director", "ar": "توقيع المدير" }, "actors": { "groups": ["DIRECTORS"] } } },
+            { "code": "SIGNED", "kind": "end", "name": { "en": "Signed", "ar": "موقع" }, "outcome": "SIGNED" }
+          ],
+          "transitions": [
+            { "code": "BEGIN", "from": "START", "to": "SIGN", "trigger": "automatic", "order": 1 },
+            { "code": "DONE", "from": "SIGN", "to": "SIGNED", "trigger": "manual", "order": 1, "name": { "en": "Sign", "ar": "توقيع" } },
+            { "code": "ESCALATE", "from": "SIGN", "to": "DIRECTOR", "trigger": "timer", "order": 2 },
+            { "code": "DIRECTOR_DONE", "from": "DIRECTOR", "to": "SIGNED", "trigger": "manual", "order": 1, "name": { "en": "Sign", "ar": "توقيع" } }
+          ]
+        }
+        """;
+
     /// <summary>A vendor check: a buyer scores the vendor. Other definitions call it.</summary>
     public const string VendorCheck = """
         {

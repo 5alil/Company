@@ -141,7 +141,8 @@ public sealed class CaseRunner(
 
         var definition = await store.FindDefinitionAsync(work.Case.DefinitionId, cancellationToken)
             ?? throw new InvalidOperationException($"Case {caseId} is pinned to a definition that does not exist.");
-        Guid?[] people = [work.Case.StartedBy, actor?.Id];
+        // The holders of the open tasks too: an escalation entry may ask for the manager of the holder.
+        Guid?[] people = [work.Case.StartedBy, actor?.Id, .. work.Root.Tree().SelectMany(member => member.Tasks).Select(task => task.Assignee)];
         Guid[] others = [.. work.Root.Tree().Select(member => member.Case.DefinitionId).Distinct()];
         return (work, await ContextAsync(definition, work.Case.Scope, client, [.. people.OfType<Guid>().Distinct()], others, cancellationToken));
     }
@@ -282,6 +283,14 @@ public static class FactPublisher
                 case FactKind.TaskOverdue when task is not null:
                     outbox.Enqueue(WorkflowTopics.Tasks, key, new TaskOverdue(c.Id, c.RootCaseId, c.ParentCaseId, c.BranchCode, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
                         c.CommandKey, fact.Seq, fact.At, task.Id, task.DueAt ?? fact.At));
+                    break;
+                case FactKind.TaskEscalated when task is not null:
+                    outbox.Enqueue(WorkflowTopics.Tasks, key, new TaskEscalated(c.Id, c.RootCaseId, c.ParentCaseId, c.BranchCode, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
+                        c.CommandKey, fact.Seq, fact.At, task.Id, fact.Entry ?? 0, fact.Action ?? string.Empty));
+                    break;
+                case FactKind.NotificationRequested when fact.Template is { } template:
+                    outbox.Enqueue(WorkflowTopics.Tasks, key, new TaskNotificationRequested(c.Id, c.RootCaseId, c.ParentCaseId, c.BranchCode, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
+                        c.CommandKey, fact.Seq, fact.At, task?.Id, template, [.. fact.Recipients.Select(person => new NotificationRecipient(person))]));
                     break;
                 case FactKind.JobCreated when job is not null:
                     outbox.Enqueue(WorkflowTopics.Jobs, key, new JobCreated(c.Id, c.RootCaseId, c.ParentCaseId, c.BranchCode, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,

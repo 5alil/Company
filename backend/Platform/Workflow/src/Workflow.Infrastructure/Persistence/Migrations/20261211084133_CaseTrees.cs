@@ -17,7 +17,7 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                 table: "CASES",
                 type: "NVARCHAR2(2000)",
                 nullable: false,
-                defaultValue: "");
+                defaultValue: "{}");
 
             migrationBuilder.AddColumn<string>(
                 name: "BRANCH_CODE",

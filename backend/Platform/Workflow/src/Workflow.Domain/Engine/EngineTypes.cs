@@ -107,6 +107,8 @@ public enum FactKind
     TaskCompleted,
     TaskCancelled,
     TaskOverdue,
+    TaskEscalated,
+    NotificationRequested,
     JobCreated,
     JobCancelled,
 }
@@ -116,6 +118,17 @@ public sealed record EngineFact(FactKind Kind, long Seq, DateTime At)
 {
     /// <summary>The place of the fact among the facts of the whole tree in this command: events leave in this order.</summary>
     public int Order { get; init; }
+
+    /// <summary>The index of the escalation entry that fired.</summary>
+    public int? Entry { get; init; }
+
+    /// <summary>What the escalation entry does: notify, reassign or move.</summary>
+    public string? Action { get; init; }
+
+    /// <summary>The template of a notification, and the people it goes to.</summary>
+    public string? Template { get; init; }
+
+    public IReadOnlyList<Guid> Recipients { get; init; } = [];
 
     public WorkTask? Task { get; init; }
 
@@ -352,14 +365,9 @@ public static class EngineSupport
         {
             var step = document.Steps[i];
             var path = DefinitionPath.Root.Property("steps").Index(i);
-            if (step.Task is { Multi: not null })
+            if (step.Task is { Escalation: { } chain } && chain.Any(entry => entry.After is SettingDuration))
             {
-                NotYet(path.Property("task").Property("multi"), "A multi-person step");
-            }
-
-            if (step.Task is { Escalation.Count: > 0 })
-            {
-                NotYet(path.Property("task").Property("escalation"), "Escalation");
+                NotYet(path.Property("task").Property("escalation"), "A duration read from a setting");
             }
 
             if (step.Task is { EffectiveBusinessTime: true })
@@ -382,11 +390,6 @@ public static class EngineSupport
         {
             var transition = document.Transitions[i];
             var transitionPath = DefinitionPath.Root.Property("transitions").Index(i);
-            if (transition.Trigger is TransitionTrigger.Deadlock)
-            {
-                NotYet(transitionPath.Property("trigger"), "A transition with this trigger");
-            }
-
             if (transition.EffectiveBusinessTime)
             {
                 NotYet(transitionPath.Property("businessTime"), "Business time");

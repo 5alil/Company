@@ -1,3 +1,4 @@
+using System.Globalization;
 using BB.Domain;
 using Workflow.Domain.Cases;
 using Workflow.Domain.Data;
@@ -143,6 +144,93 @@ public static class CaseEngine
             return Result.Success();
         });
 
+    /// <summary>The holder hands a task to another person, who holds it from then on.</summary>
+    public static Result Delegate(EngineContext context, CaseWork work, Guid taskId, Actor actor, Guid to, string? comment) =>
+        new Run(context, work, actor).Guarded(run =>
+        {
+            var task = run.TaskOf(taskId);
+            if (task is null)
+            {
+                return WorkflowErrors.Task.NotFound;
+            }
+
+            if (!task.IsOpen)
+            {
+                return WorkflowErrors.Task.Closed;
+            }
+
+            if (task.Assignee != actor.Id)
+            {
+                return WorkflowErrors.Task.NotHolder;
+            }
+
+            if (to == actor.Id || run.Barred(to))
+            {
+                return WorkflowErrors.Task.NotCandidate;
+            }
+
+            task.DelegatedBy = actor.Id;
+            run.Hand(task, to, HistoryKind.TaskDelegated, "Delegated", comment);
+            return Result.Success();
+        });
+
+    /// <summary>
+    /// An administrator gives a task to a person, or back to its candidates when no person is named. A reason is
+    /// required; whether the caller is an administrator is decided before the engine is called.
+    /// </summary>
+    public static Result Reassign(EngineContext context, CaseWork work, Guid taskId, Actor administrator, Guid? to, string? reason) =>
+        new Run(context, work, administrator).Guarded(run =>
+        {
+            var task = run.TaskOf(taskId);
+            if (task is null)
+            {
+                return WorkflowErrors.Task.NotFound;
+            }
+
+            if (!task.IsOpen)
+            {
+                return WorkflowErrors.Task.Closed;
+            }
+
+            if (string.IsNullOrWhiteSpace(reason))
+            {
+                return WorkflowErrors.Action.InputsInvalid with { Field = "reason" };
+            }
+
+            if (to is { } person)
+            {
+                if (run.Barred(person))
+                {
+                    return WorkflowErrors.Task.NotCandidate;
+                }
+
+                if (task.Assignee != person)
+                {
+                    task.DelegatedBy = null;
+                    run.Hand(task, person, HistoryKind.TaskReassigned, "Reassigned", reason);
+                }
+
+                return Result.Success();
+            }
+
+            if (task.Assignee is { } previous)
+            {
+                task.Status = WorkTaskStatus.Ready;
+                task.Assignee = null;
+                task.AssignedAt = null;
+                task.DelegatedBy = null;
+                task.Version++;
+                run.Line(HistoryKind.TaskReassigned, line =>
+                {
+                    line.TaskId = task.Id;
+                    line.CommentText = reason;
+                });
+                run.Tell(FactKind.TaskReleased, fact => fact with { Task = task, Subject = previous, Cause = "Reassigned" });
+            }
+
+            return Result.Success();
+        });
+
     /// <summary>A person completes a task with one of the step's manual transitions.</summary>
     public static Result Complete(EngineContext context, CaseWork work, Guid taskId, Actor actor, ManualAction action) =>
         new Run(context, work, actor).Guarded(run =>
@@ -189,6 +277,11 @@ public static class CaseEngine
             if (refusal is not null)
             {
                 return refusal;
+            }
+
+            if (run.Voting() is { } multi)
+            {
+                return run.Vote(task, transition, multi, actor, action);
             }
 
             run.Take(action.Inputs);
@@ -368,13 +461,18 @@ public static class CaseEngine
         {
             timer.Version++;
             var task = timer.TaskId is { } taskId ? run.TaskOf(taskId) : null;
-            if (!work.Case.IsOpen || timer.StepVisit != work.Case.StepVisit || (timer.Kind == TimerKind.TaskDue && task is not { IsOpen: true }))
+            if (!work.Case.IsOpen || timer.StepVisit != work.Case.StepVisit || ((timer.Kind is TimerKind.TaskDue or TimerKind.Escalation) && task is not { IsOpen: true }))
             {
                 timer.Status = TimerStatus.Cancelled;
                 return Result.Success();
             }
 
             timer.Status = TimerStatus.Fired;
+            if (timer.Kind == TimerKind.Escalation && task is not null)
+            {
+                return run.Escalate(task, timer);
+            }
+
             if (timer.Kind == TimerKind.TaskDue)
             {
                 run.Line(HistoryKind.TaskOverdue, line =>
@@ -696,6 +794,7 @@ public static class CaseEngine
             Apply(from.OnExit);
             Apply(transition.Effects);
             CloseWork(transition.Trigger == TransitionTrigger.Joined ? "JoinFired" : "ParentMoved");
+            Case.Participants = "{}";
             Case.PreviousStep = from.Code;
             Case.Step = to.Code;
             Case.StepVisit++;
@@ -758,7 +857,8 @@ public static class CaseEngine
                 return;
             }
 
-            foreach (var exit in _definition.ExitsOf(step.Code).Where(exit => exit.Trigger == TransitionTrigger.Timer))
+            // A timer transition without a wait of its own is the one an escalation entry moves the case by.
+            foreach (var exit in _definition.ExitsOf(step.Code).Where(exit => exit.Trigger == TransitionTrigger.Timer && exit.Wait is not null))
             {
                 var wait = Period(exit.Wait) ?? throw new EngineDataException($"Timer transition '{exit.Code}' has no wait.");
                 AddTimer(TimerKind.Transition, exit.Code, null, _context.Now + wait);
@@ -770,6 +870,12 @@ public static class CaseEngine
             if (Case.IsOpen && Case.StepVisit == visit && step.Kind is StepKind.Fork or StepKind.Call)
             {
                 JoinCheck();
+            }
+
+            // Fewer voters than a count asks for: no vote can win, so the step is left at once.
+            if (Case.IsOpen && Case.StepVisit == visit && step.Task?.Multi is { } multi)
+            {
+                Deadlock(step, multi);
             }
         }
 
@@ -1122,6 +1228,20 @@ public static class CaseEngine
 
         private void CreateTask(Step step, TaskBlock block)
         {
+            if (block.Multi is { } multi && block.Actors is { } voters && People(voters) is { Count: > 0 } people)
+            {
+                // One task per voter, held by that person. A sequential step gives out one task at a time.
+                var issued = multi.Mode == MultiMode.Sequential ? 1 : people.Count;
+                SaveBallot(people, issued, OrderedMap<DataValue>.Empty);
+                foreach (var person in people.Take(issued))
+                {
+                    Assign(AddTask(step, block, [(CandidateKind.User, person.ToString("D"))]), person, HistoryKind.TaskAllocated, "Allocated");
+                }
+
+                return;
+            }
+
+            // One task. A multi-person step whose rule names nobody falls back to it too: completing it is no vote.
             var queue = _definition.FindQueue(block.Queue);
             var candidates = Candidates(block.Actors ?? queue?.Audience);
             if (candidates.Count == 0)
@@ -1129,6 +1249,22 @@ public static class CaseEngine
                 candidates = Candidates(block.Fallback);
             }
 
+            var task = AddTask(step, block, candidates);
+            Guid? holder = block.Assignment switch
+            {
+                TaskAssignment.Starter => Case.StartedBy,
+                TaskAssignment.Direct when candidates is [(CandidateKind.User, var only)] => Guid.Parse(only),
+                _ => null,
+            };
+            if (holder is { } single)
+            {
+                Assign(task, single, HistoryKind.TaskAllocated, "Allocated");
+            }
+        }
+
+        /// <summary>One task of the step with its candidates, its due time and the timers of its escalation chain.</summary>
+        private WorkTask AddTask(Step step, TaskBlock block, List<(CandidateKind Kind, string Value)> candidates)
+        {
             var task = new WorkTask
             {
                 Id = Guid.NewGuid(),
@@ -1155,19 +1291,23 @@ public static class CaseEngine
             if (task.DueAt is { } due)
             {
                 AddTimer(TimerKind.TaskDue, task.Id.ToString("D"), task.Id, due);
+                var chain = block.Escalation.OrEmpty();
+                for (var entry = 0; entry < chain.Count; entry++)
+                {
+                    AddTimer(TimerKind.Escalation, entry.ToString(CultureInfo.InvariantCulture), task.Id, due + Offset(chain[entry].After));
+                }
             }
 
-            Guid? holder = block.Assignment switch
-            {
-                TaskAssignment.Starter => Case.StartedBy,
-                TaskAssignment.Direct when candidates is [(CandidateKind.User, var only)] => Guid.Parse(only),
-                _ => null,
-            };
-            if (holder is { } person)
-            {
-                Assign(task, person, HistoryKind.TaskAllocated, "Allocated");
-            }
+            return task;
         }
+
+        /// <summary>An escalation entry's distance from the due time: zero, or negative for a reminder before the task is due.</summary>
+        private TimeSpan Offset(DurationSpec spec) => spec switch
+        {
+            LiteralDuration literal => literal.Period.Total,
+            ReferenceDuration reference when RuleEvaluator.Read(reference.Path, Scope()) is DataText text && IsoPeriod.TryParse(text.Value, out var period) => period.Total,
+            _ => throw new EngineDataException("The 'after' of an escalation entry is not a duration."),
+        };
 
         public void Assign(WorkTask task, Guid person, HistoryKind kind, string cause)
         {
@@ -1326,6 +1466,266 @@ public static class CaseEngine
 
         // ---- people ---------------------------------------------------------------------------------------------
 
+        // ---- votes ----------------------------------------------------------------------------------------------
+
+        /// <summary>The voters of this visit in order, how many of them got their task, and the votes per transition.</summary>
+        private (List<Guid> People, int Issued, OrderedMap<DataValue> Votes) Ballot()
+        {
+            var stored = DataValue.Parse(Case.Participants);
+            List<Guid> people = [.. (stored.Find("people")?.AsList()).OrEmpty().OfType<DataText>().Select(text => Guid.Parse(text.Value))];
+            return (people, stored.Find("issued") is DataNumber issued ? (int)issued.Value : 0, stored.Find("votes")?.AsMap() ?? OrderedMap<DataValue>.Empty);
+        }
+
+        private void SaveBallot(List<Guid> people, int issued, OrderedMap<DataValue> votes) =>
+            Case.Participants = DataValue.MapOf(
+                ("people", DataValue.ListOf(people.Select(person => DataValue.Of(person.ToString("D"))))),
+                ("issued", DataValue.Of((decimal)issued)),
+                ("votes", new DataMap(votes))).ToJson();
+
+        private static int Votes(OrderedMap<DataValue> votes, string code) => votes.Find(code) is DataNumber number ? (int)number.Value : 0;
+
+        private static int Needed(CompletionRule rule, int voters) => rule.Kind switch
+        {
+            CompletionKind.Any => 1,
+            CompletionKind.Count => rule.Count ?? 1,
+            _ => voters,
+        };
+
+        /// <summary>The voting rule of the step, while the case stands at a multi-person step that has its voters.</summary>
+        public MultiBlock? Voting() =>
+            _definition.StepOf(Case.Step).Task?.Multi is { } multi && Ballot().People.Count > 0 ? multi : null;
+
+        /// <summary>
+        /// One person's vote: it closes that person's task. The vote that meets the rule of its transition moves the
+        /// case and is the only one whose inputs change the variables; any other is recorded, and the step is left by
+        /// its deadlock transition once no rule can be met any more.
+        /// </summary>
+        public Result Vote(WorkTask task, Transition transition, MultiBlock multi, Actor actor, ManualAction action)
+        {
+            var step = _definition.StepOf(Case.Step);
+            var block = step.Task ?? throw new EngineDataException($"Step '{step.Code}' has no task.");
+            var (people, issued, votes) = Ballot();
+            task.Status = WorkTaskStatus.Completed;
+            task.Outcome = transition.Code;
+            task.CompletedBy = actor.Id;
+            task.CompletedAt = _context.Now;
+            task.Assignee ??= actor.Id;
+            task.Inputs = action.Inputs.Count > 0 ? Masked(action.Inputs) : null;
+            task.Version++;
+            foreach (var timer in _work.Timers.Where(timer => timer.IsPending && timer.TaskId == task.Id))
+            {
+                timer.Status = TimerStatus.Cancelled;
+                timer.Version++;
+            }
+
+            Tell(FactKind.TaskCompleted, fact => fact with { Task = task, Subject = actor.Id, Outcome = transition.Code });
+            Remember(actor);
+            votes = votes.Set(transition.Code, DataValue.Of((decimal)(Votes(votes, transition.Code) + 1)));
+            SaveBallot(people, issued, votes);
+
+            if (Votes(votes, transition.Code) >= Needed(multi.Completion.Find(transition.Code) ?? CompletionRule.Any, people.Count))
+            {
+                Take(action.Inputs);
+                Move(transition, task.Id, action);
+                Advance();
+                return Result.Success();
+            }
+
+            Line(HistoryKind.VoteRecorded, line =>
+            {
+                line.Transition = transition.Code;
+                line.TaskId = task.Id;
+                line.Subject = actor.Id;
+                line.CommentText = action.Comment;
+                line.ReasonCode = action.Reason;
+            });
+            if (Deadlock(step, multi))
+            {
+                Advance();
+            }
+            else if (multi.Mode == MultiMode.Sequential && issued < people.Count)
+            {
+                var next = people[issued];
+                SaveBallot(people, issued + 1, votes);
+                Assign(AddTask(step, block, [(CandidateKind.User, next.ToString("D"))]), next, HistoryKind.TaskAllocated, "Allocated");
+            }
+
+            return Result.Success();
+        }
+
+        /// <summary>
+        /// Leaves the step by its deadlock transition when no transition can still get the votes its rule asks for:
+        /// the votes it has plus the people who have not voted are fewer than it needs.
+        /// </summary>
+        private bool Deadlock(Step step, MultiBlock multi)
+        {
+            var (people, _, votes) = Ballot();
+            if (people.Count == 0)
+            {
+                return false;
+            }
+
+            var left = people.Count - multi.Completion.Sum(rule => Votes(votes, rule.Key));
+            if (multi.Completion.Any(rule => Votes(votes, rule.Key) + left >= Needed(rule.Value, people.Count)))
+            {
+                return false;
+            }
+
+            var deadlock = _definition.ExitsOf(step.Code).FirstOrDefault(exit => exit.Trigger == TransitionTrigger.Deadlock)
+                ?? throw new EngineDataException($"No vote of step '{step.Code}' can win any more, and the step has no 'deadlock' transition.");
+            Move(deadlock, null, null);
+            return true;
+        }
+
+        // ---- escalation, delegation ---------------------------------------------------------------------------------
+
+        /// <summary>One entry of the escalation chain of a task fires: a notification, new candidates, or a move.</summary>
+        public Result Escalate(WorkTask task, WorkTimer timer)
+        {
+            var step = _definition.StepOf(Case.Step);
+            var chain = (step.Task?.Escalation).OrEmpty();
+            if (!int.TryParse(timer.Ref, NumberStyles.None, CultureInfo.InvariantCulture, out var index) || index >= chain.Count)
+            {
+                throw new EngineDataException($"Step '{step.Code}' has no escalation entry '{timer.Ref}'.");
+            }
+
+            var entry = chain[index];
+            var word = DefinitionVocabulary.WordOf(entry.Action);
+
+            // An entry that reaches nobody, or whose move does not hold, is written down and does nothing.
+            void Skipped() => Line(HistoryKind.TimerSkipped, line =>
+            {
+                line.TaskId = task.Id;
+                line.RefId = timer.Id;
+            });
+
+            void Escalated()
+            {
+                Line(HistoryKind.TaskEscalated, line =>
+                {
+                    line.TaskId = task.Id;
+                    line.RefId = timer.Id;
+                    line.Details = DataValue.MapOf(("entry", DataValue.Of((decimal)index)), ("action", DataValue.Of(word))).ToJson();
+                });
+                Tell(FactKind.TaskEscalated, fact => fact with { Task = task, Entry = index, Action = word });
+            }
+
+            switch (entry.Action)
+            {
+                case EscalationAction.Notify:
+                    var recipients = entry.To is { } to ? People(to, task) : [];
+                    if (recipients.Count == 0 || entry.Template is not { } template)
+                    {
+                        Skipped();
+                        break;
+                    }
+
+                    Escalated();
+                    Tell(FactKind.NotificationRequested, fact => fact with { Task = task, Template = template, Recipients = recipients });
+                    break;
+
+                case EscalationAction.Reassign:
+                    // The voters of the visit keep their own votes: none of them takes the task of another.
+                    var voters = Ballot().People;
+                    var candidates = Candidates(entry.To, task);
+                    candidates.RemoveAll(candidate => candidate.Kind == CandidateKind.User && voters.Contains(Guid.Parse(candidate.Value)));
+                    if (candidates.Count == 0)
+                    {
+                        Skipped();
+                        break;
+                    }
+
+                    var previous = task.Assignee;
+                    foreach (var gone in task.Candidates.Where(old => !candidates.Contains((old.Kind, old.Value))).ToList())
+                    {
+                        task.Candidates.Remove(gone);
+                    }
+
+                    foreach (var (kind, value) in candidates.Where(added => !task.Candidates.Any(old => old.Kind == added.Kind && old.Value == added.Value)).ToList())
+                    {
+                        task.Candidates.Add(new TaskCandidate { Kind = kind, Value = value });
+                    }
+
+                    task.Status = WorkTaskStatus.Ready;
+                    task.Assignee = null;
+                    task.AssignedAt = null;
+                    task.DelegatedBy = null;
+                    task.Version++;
+                    Escalated();
+                    if (candidates is [(CandidateKind.User, var only)])
+                    {
+                        Hand(task, Guid.Parse(only), HistoryKind.TaskReassigned, "Reassigned", null);
+                    }
+                    else
+                    {
+                        Line(HistoryKind.TaskReassigned, line => line.TaskId = task.Id);
+                        if (previous is { } holder)
+                        {
+                            Tell(FactKind.TaskReleased, fact => fact with { Task = task, Subject = holder, Cause = "Reassigned" });
+                        }
+                    }
+
+                    break;
+
+                default:
+                    var transition = (entry.Transition is { } code ? _definition.FindTransition(Case.Step, code) : null)
+                        ?? throw new EngineDataException($"Step '{step.Code}' has no transition '{entry.Transition}' to escalate to.");
+                    if (!RuleEvaluator.Holds(transition.Condition, Scope()))
+                    {
+                        Skipped();
+                        break;
+                    }
+
+                    Escalated();
+                    Move(transition, null, null);
+                    Advance();
+                    break;
+            }
+
+            return Result.Success();
+        }
+
+        /// <summary>
+        /// A person a task of this step cannot be handed to: a voter of the visit, who has a vote of their own, or a
+        /// person the step refuses every one of its task actions (the starter, an earlier actor).
+        /// </summary>
+        public bool Barred(Guid person)
+        {
+            if (Ballot().People.Contains(person))
+            {
+                return true;
+            }
+
+            var actions = _definition.ExitsOf(Case.Step).Where(exit => exit.IsTaskAction).ToList();
+            var id = DataValue.Of(person.ToString("D"));
+            var ledger = DataValue.Parse(Case.StepActors);
+            return actions.Count > 0 && actions.All(exit => exit.Rights is { } rights
+                && ((rights.EffectiveNotStarter && Case.StartedBy == person)
+                    || rights.NotActorOf.OrEmpty().Any(step => ledger.Find(step)?.AsList()?.Contains(id) == true)));
+        }
+
+        /// <summary>Gives the task to a person, who holds it and is one of its candidates from then on.</summary>
+        public void Hand(WorkTask task, Guid person, HistoryKind kind, string cause, string? note)
+        {
+            var value = person.ToString("D");
+            if (!task.Candidates.Any(candidate => candidate.Kind == CandidateKind.User && candidate.Value == value))
+            {
+                task.Candidates.Add(new TaskCandidate { Kind = CandidateKind.User, Value = value });
+            }
+
+            task.Status = WorkTaskStatus.Reserved;
+            task.Assignee = person;
+            task.AssignedAt = _context.Now;
+            task.Version++;
+            Line(kind, line =>
+            {
+                line.TaskId = task.Id;
+                line.Subject = person;
+                line.CommentText = note;
+            });
+            Tell(FactKind.TaskAssigned, fact => fact with { Task = task, Subject = person, Cause = cause });
+        }
+
         public static bool IsCandidate(WorkTask task, Actor actor)
         {
             var id = actor.Id.ToString("D");
@@ -1429,7 +1829,7 @@ public static class CaseEngine
             _ => true,
         };
 
-        private List<(CandidateKind Kind, string Value)> Candidates(ActorRule? rule)
+        private List<(CandidateKind Kind, string Value)> Candidates(ActorRule? rule, WorkTask? task = null)
         {
             var candidates = new List<(CandidateKind, string)>();
             if (rule is null)
@@ -1437,7 +1837,7 @@ public static class CaseEngine
                 return candidates;
             }
 
-            candidates.AddRange(People(rule).Select(person => (CandidateKind.User, person.ToString("D"))));
+            candidates.AddRange(People(rule, task).Select(person => (CandidateKind.User, person.ToString("D"))));
             candidates.AddRange(rule.Groups.OrEmpty().Select(group => (CandidateKind.Group, group.Qualified(_definition.Owner))));
             if (rule.Permission is { } permission)
             {
@@ -1447,26 +1847,29 @@ public static class CaseEngine
             return candidates;
         }
 
-        /// <summary>The people a rule names one by one: its users, the manager it asks for, and the starter.</summary>
-        private HashSet<Guid> People(ActorRule rule)
+        /// <summary>
+        /// The people a rule names one by one, in order: its users as written, the manager it asks for, the starter.
+        /// With a task, `holder` means the person who holds it, or its named candidates while nobody does.
+        /// </summary>
+        private List<Guid> People(ActorRule rule, WorkTask? task = null)
         {
-            var people = new HashSet<Guid>();
+            var people = new List<Guid>();
             var scope = Scope();
 
-            void Add(DataValue? value)
+            static void Add(List<Guid> into, DataValue? value)
             {
                 foreach (var item in value is DataList list ? list.Items : [value ?? DataValue.Null])
                 {
-                    if (item is DataText text && Guid.TryParse(text.Value, out var id))
+                    if (item is DataText text && Guid.TryParse(text.Value, out var id) && !into.Contains(id))
                     {
-                        people.Add(id);
+                        into.Add(id);
                     }
                 }
             }
 
             foreach (var user in rule.Users.OrEmpty())
             {
-                Add(user switch
+                Add(people, user switch
                 {
                     LiteralUser literal => DataValue.Of(literal.Subject),
                     ReferenceUser reference => RuleEvaluator.Read(reference.Path, scope),
@@ -1476,24 +1879,38 @@ public static class CaseEngine
 
             if (rule.ManagerOf is { } managerOf)
             {
-                var subjects = new HashSet<Guid>();
-                (people, subjects) = (subjects, people);
-                Add(managerOf.Of switch
+                var subjects = new List<Guid>();
+                Add(subjects, managerOf.Of switch
                 {
                     StarterSubject when Case.StartedBy is { } starter => DataValue.Of(starter.ToString("D")),
+                    HolderSubject when task?.Assignee is { } held => DataValue.Of(held.ToString("D")),
                     ReferenceSubject reference => RuleEvaluator.Read(reference.Path, scope),
                     _ => null,
                 });
-                (people, subjects) = (subjects, people);
                 var source = managerOf.EffectiveSource(_definition.Owner);
-                people.UnionWith(_context.Managers
+                var managers = _context.Managers
                     .Where(link => subjects.Contains(link.Subject) && link.Source == source && link.Relation == managerOf.EffectiveRelation)
-                    .Select(link => link.Manager));
+                    .Select(link => link.Manager);
+                foreach (var manager in managers.Where(manager => !people.Contains(manager)).ToList())
+                {
+                    people.Add(manager);
+                }
             }
 
-            if (rule.HasStarter && Case.StartedBy is { } person)
+            if (rule.HasStarter && Case.StartedBy is { } person && !people.Contains(person))
             {
                 people.Add(person);
+            }
+
+            if (rule.HasHolder && task is not null)
+            {
+                IEnumerable<Guid> holders = task.Assignee is { } holder
+                    ? [holder]
+                    : task.Candidates.Where(candidate => candidate.Kind == CandidateKind.User).Select(candidate => Guid.Parse(candidate.Value));
+                foreach (var one in holders.Where(one => !people.Contains(one)).ToList())
+                {
+                    people.Add(one);
+                }
             }
 
             return people;

@@ -21,6 +21,12 @@ public sealed record StartCaseRequest(string DefinitionKey, string? BusinessKey,
 
 public sealed record ActionRequest(string? Transition, JsonElement? Inputs, string? Comment, string? Reason);
 
+/// <summary>The person a held task is handed to.</summary>
+public sealed record DelegateRequest(Guid To, string? Comment);
+
+/// <summary>The person a task is given to, or none to give it back to its candidates, and the reason.</summary>
+public sealed record ReassignRequest(Guid? To, string? Reason);
+
 public sealed record CancelCaseRequest(string? Reason);
 
 public sealed record VariablesRequest(JsonElement? Variables);
@@ -126,6 +132,16 @@ public static class WorkflowEndpoints
             .WithIdempotency()
             .WithName("CompleteTask").WithSummary("Complete a task with one of its actions; the case moves on")
             .RequirePermission(WorkflowPermissions.TasksWork);
+        tasks.MapPost("/{id:guid}/delegate", async (Guid id, DelegateRequest request, TaskService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.DelegateAsync(id, user.RequiredUserId, request.To, request.Comment, ct)))
+            .WithIdempotency()
+            .WithName("DelegateTask").WithSummary("Hand a held task to another person")
+            .RequirePermission(WorkflowPermissions.TasksWork);
+        tasks.MapPost("/{id:guid}/reassign", async (Guid id, ReassignRequest request, TaskService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.ReassignAsync(id, user.RequiredUserId, request.To, request.Reason, ct)))
+            .WithIdempotency()
+            .WithName("ReassignTask").WithSummary("Give a task to a person, or back to its candidates; a reason is required")
+            .RequirePermission(WorkflowPermissions.TasksAdminister);
 
         var jobs = v1.MapGroup("/jobs").WithTags("Jobs");
         jobs.MapPost("/{id:guid}/complete", async (Guid id, CompleteJobRequest? request, JobService service, CancellationToken ct) =>

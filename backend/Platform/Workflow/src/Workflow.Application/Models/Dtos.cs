@@ -71,13 +71,14 @@ public sealed record TaskDto(
     int Priority,
     DateTime CreatedAtUtc,
     string? Outcome,
+    Guid? DelegatedBy,
     IReadOnlyList<ActionDto> Actions)
 {
     public static TaskDto Of(WorkTask task, IReadOnlyList<ActionDto>? actions = null)
     {
         ArgumentNullException.ThrowIfNull(task);
         return new(task.Id, task.CaseId, task.DefinitionKey, task.Step, task.TitleEn, task.TitleAr, task.Status.ToString(), task.Assignee,
-            task.QueueCode, task.DueAt, task.Priority, task.CreatedAt, task.Outcome, actions ?? []);
+            task.QueueCode, task.DueAt, task.Priority, task.CreatedAt, task.Outcome, task.DelegatedBy, actions ?? []);
     }
 }
 

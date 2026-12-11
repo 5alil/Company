@@ -53,6 +53,12 @@ public sealed class WorkTask
 
     public Guid? CompletedBy { get; internal set; }
 
+    /// <summary>What the person entered with a vote, as JSON; a vote that does not decide changes no variable.</summary>
+    public string? Inputs { get; internal set; }
+
+    /// <summary>The holder who handed the task to the person who holds it now.</summary>
+    public Guid? DelegatedBy { get; internal set; }
+
     public DateTime? CompletedAt { get; internal set; }
 
     public DateTime? DueAt { get; internal set; }
@@ -143,6 +149,10 @@ public enum HistoryKind
     TimerSkipped,
     ArrivalCounted,
     ArrivalDiscarded,
+    VoteRecorded,
+    TaskDelegated,
+    TaskReassigned,
+    TaskEscalated,
     CaseCancelled,
     CaseClosed,
 }
@@ -202,6 +212,9 @@ public enum TimerKind
 
     /// <summary>Marks a task overdue at its due time.</summary>
     TaskDue,
+
+    /// <summary>Fires one entry of a task's escalation chain; the reference is the index of the entry.</summary>
+    Escalation,
 }
 
 public enum TimerStatus

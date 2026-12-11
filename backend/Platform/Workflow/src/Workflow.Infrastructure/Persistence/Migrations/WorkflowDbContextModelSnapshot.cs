@@ -522,6 +522,10 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                         .HasColumnType("NVARCHAR2(200)")
                         .HasColumnName("DEF_KEY");
 
+                    b.Property<Guid?>("DelegatedBy")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("DELEGATED_BY");
+
                     b.Property<DateTime?>("DueAt")
                         .HasColumnType("TIMESTAMP(7)")
                         .HasColumnName("DUE_AT");
@@ -529,6 +533,10 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                     b.Property<bool>("HolderOnly")
                         .HasColumnType("BOOLEAN")
                         .HasColumnName("HOLDER_ONLY");
+
+                    b.Property<string>("Inputs")
+                        .HasColumnType("NVARCHAR2(2000)")
+                        .HasColumnName("INPUTS");
 
                     b.Property<string>("Outcome")
                         .HasMaxLength(100)
@@ -767,6 +775,11 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                     b.Property<int>("ParentStepVisit")
                         .HasColumnType("NUMBER(10)")
                         .HasColumnName("PARENT_STEP_VISIT");
+
+                    b.Property<string>("Participants")
+                        .IsRequired()
+                        .HasColumnType("NVARCHAR2(2000)")
+                        .HasColumnName("PARTICIPANTS");
 
                     b.Property<string>("PreviousStep")
                         .HasMaxLength(100)

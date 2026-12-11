@@ -58,6 +58,14 @@ public sealed class TaskService(IWorkflowStore store, CaseRunner runner)
         return RunAsync(taskId, subject, (context, work, actor) => CaseEngine.Complete(context, work, taskId, actor, action), cancellationToken);
     }
 
+    /// <summary>The holder hands the task to another person, who holds it from then on.</summary>
+    public Task<Result<TaskDto>> DelegateAsync(Guid taskId, Guid subject, Guid to, string? comment, CancellationToken cancellationToken) =>
+        RunAsync(taskId, subject, (context, work, actor) => CaseEngine.Delegate(context, work, taskId, actor, to, comment), cancellationToken);
+
+    /// <summary>An administrator gives the task to a person, or back to its candidates when no person is named.</summary>
+    public Task<Result<TaskDto>> ReassignAsync(Guid taskId, Guid administrator, Guid? to, string? reason, CancellationToken cancellationToken) =>
+        RunAsync(taskId, administrator, (context, work, actor) => CaseEngine.Reassign(context, work, taskId, actor, to, reason), cancellationToken);
+
     private async Task<Result<TaskDto>> RunAsync(Guid taskId, Guid subject, Func<EngineContext, CaseWork, Actor, Result> command, CancellationToken cancellationToken)
     {
         if (await store.CaseIdOfTaskAsync(taskId, cancellationToken) is not { } caseId)

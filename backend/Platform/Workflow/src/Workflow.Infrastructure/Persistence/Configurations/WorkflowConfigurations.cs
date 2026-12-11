@@ -99,6 +99,7 @@ internal sealed class WorkflowCaseConfiguration : IEntityTypeConfiguration<Workf
         builder.Property(c => c.BranchCode).HasMaxLength(Columns.Code);
         builder.Property(c => c.ParentStep).HasMaxLength(Columns.Code);
         builder.Property(c => c.Arrivals).IsRequired();
+        builder.Property(c => c.Participants).IsRequired();
         builder.Property(c => c.TreeKey).HasMaxLength(Columns.Slot);
         builder.HasIndex(c => c.RootCaseId).HasDatabaseName("IX_CASES_ROOT");
         builder.Property(c => c.Version).IsConcurrencyToken();
