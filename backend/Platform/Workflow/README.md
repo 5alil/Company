@@ -92,6 +92,13 @@ timer waits for is missing in the new version or is of another kind. What the ne
 is waiting in (a new timer, a new escalation entry, another deadline) begins at the next visit of that step.
 Reading needs `Workflow.Operations.Read`, planning and executing `Workflow.Operations.Manage`.
 
+## For the systems that use the service
+
+`docs/INTEGRATION-GUIDE.md` is the recipe. `docs/api/openapi.json` describes every HTTP endpoint and
+`docs/api/asyncapi.json` the five Kafka topics with every event and command; both are generated, and two tests
+fail when the service or the contracts move away from them (`WORKFLOW_WRITE_API_FILES=1 dotnet test` writes them
+again). A .NET system references `Workflow.Contracts` and `Platform.Workflow.Client`.
+
 ## Running on a cluster, and the test that proves it
 
 The service ships as one image (`deploy/Dockerfile`, build context `backend/`) on the shared chart
