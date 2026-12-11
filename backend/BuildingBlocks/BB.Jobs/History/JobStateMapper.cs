@@ -27,10 +27,12 @@ public static class JobStateMapper
         Map(state?.Name, state is SucceededState succeeded ? succeeded.Result : null);
 
     /// <summary>
-    /// The skipped marker, as the dispatcher returns it or as Hangfire stores it (the JSON string in the state data).
+    /// A skipped marker (lock held, or definition paused), as the dispatcher returns it or as Hangfire stores it (the
+    /// JSON string in the state data).
     /// </summary>
     private static bool IsSkipped(object? result) => result is string text
-        && (text == JobDispatcher.SkippedResult || text == "\"" + JobDispatcher.SkippedResult + "\"");
+        && (text is JobDispatcher.SkippedResult or JobDispatcher.PausedResult
+            || text == "\"" + JobDispatcher.SkippedResult + "\"" || text == "\"" + JobDispatcher.PausedResult + "\"");
 }
 
 /// <summary>Hangfire's state names as constants (Hangfire's own <c>StateName</c> fields are not constants).</summary>

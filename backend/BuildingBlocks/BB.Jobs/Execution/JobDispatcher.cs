@@ -29,6 +29,13 @@ public sealed partial class JobDispatcher
     /// <summary>The result of a run that did not run because another run held the definition's lock (state Skipped).</summary>
     public const string SkippedResult = "skipped: already running";
 
+    /// <summary>
+    /// The result of a scheduled occurrence created after its definition was paused (state Skipped): Hangfire still had
+    /// the recurring job, e.g. a pause whose Hangfire change was interrupted until the next sync (PR 9 review finding 6).
+    /// Occurrences queued before the pause still run, as the API promises.
+    /// </summary>
+    public const string PausedResult = "skipped: paused";
+
     private readonly IServiceProvider _services;
     private readonly JobDefinitionRegistry _registry;
     private readonly IJobHistoryStore _history;
@@ -92,6 +99,14 @@ public sealed partial class JobDispatcher
                 _options.History.ProgressInterval,
                 performContext is null ? null : (progress, ct) => WriteProgressAsync(runId, progress, ct),
                 token.Token);
+
+            if (trigger == JobTrigger.Recurring && definition.Kind == JobKind.Recurring
+                && performContext?.BackgroundJob is { } job && await CreatedWhilePausedAsync(definitionId, job.CreatedAt))
+            {
+                outcome = JobsMetrics.Outcomes.Skipped;
+                RunPaused(_logger);
+                return PausedResult;
+            }
 
             RunStarted(_logger, attempt, trigger);
             if (performContext is not null)
@@ -164,6 +179,29 @@ public sealed partial class JobDispatcher
 
     private Task InvokeAsync(JobRegistration registration, object input, JobContext context, CancellationToken cancellationToken) =>
         registration.InvokeAsync(_services.GetRequiredService(registration.JobType), input, context, cancellationToken);
+
+    /// <summary>
+    /// Whether the occurrence was created after its definition was paused (JOB_SCHEDULES); when the flag cannot be read
+    /// the run goes on (the registrar's sync is what keeps a paused schedule out of Hangfire).
+    /// </summary>
+    private async Task<bool> CreatedWhilePausedAsync(string definitionId, DateTime createdAt)
+    {
+        if (_services.GetService<IJobScheduleStore>() is not { } schedules)
+        {
+            return false;
+        }
+
+        try
+        {
+            return await schedules.PausedSinceAsync(definitionId, CancellationToken.None) is { } pausedAt
+                && DateTime.SpecifyKind(createdAt, DateTimeKind.Utc) >= pausedAt;
+        }
+        catch (Exception ex)
+        {
+            PausedCheckFailed(_logger, ex);
+            return false;
+        }
+    }
 
     private async Task RecordStartAsync(string runId, string traceId)
     {
@@ -245,6 +283,12 @@ public sealed partial class JobDispatcher
 
     [LoggerMessage(EventId = 4, Level = LogLevel.Information, Message = "Job run cancelled (deleted by an operator, or the server is stopping)")]
     private static partial void RunCancelled(ILogger logger);
+
+    [LoggerMessage(EventId = 6, Level = LogLevel.Information, Message = "Job run skipped: its recurring definition was paused before this occurrence was created")]
+    private static partial void RunPaused(ILogger logger);
+
+    [LoggerMessage(EventId = 7, Level = LogLevel.Warning, Message = "Could not read whether the job's definition is paused; the run goes on")]
+    private static partial void PausedCheckFailed(ILogger logger, Exception exception);
 
     [LoggerMessage(EventId = 5, Level = LogLevel.Warning, Message = "Could not save the {What} of the job run; the run goes on")]
     private static partial void HistoryNotUpdated(ILogger logger, Exception exception, string what);

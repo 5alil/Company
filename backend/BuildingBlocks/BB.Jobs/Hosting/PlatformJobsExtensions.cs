@@ -88,6 +88,10 @@ public static class PlatformJobsExtensions
         services.TryAddSingleton<IJobHistoryStore>(sp => sp.GetRequiredService<EfJobStore<TDbContext>>());
         services.TryAddSingleton<IJobScheduleStore>(sp => sp.GetRequiredService<EfJobStore<TDbContext>>());
         services.AddSingleton<JobFailureHandoff>();
+        services.AddSingleton<JobHistoryHooks>();
+        // Repairs a run whose history write failed in a committed Hangfire transaction; the purge uses it too (§7).
+        services.AddSingleton<JobHistoryReconciler>();
+        services.AddHostedService(sp => sp.GetRequiredService<JobHistoryReconciler>());
         services.AddSingleton<JobRunCreationFilter>();
         services.AddSingleton<DefinitionRetryFilter>();
         services.AddSingleton<JobHistoryStateFilter>();
@@ -133,6 +137,7 @@ public static class PlatformJobsExtensions
 
         // Scheduling.
         services.AddSingleton<IRecurringJobStore, HangfireRecurringJobStore>();
+        services.AddSingleton<RecurringJobSyncHooks>();
         services.AddSingleton<RecurringJobRegistrar>();
         services.AddHostedService(sp => sp.GetRequiredService<RecurringJobRegistrar>());
         services.AddSingleton<IRecurringJobSync>(sp => sp.GetRequiredService<RecurringJobRegistrar>());

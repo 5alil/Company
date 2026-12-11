@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Data.Common;
 using BB.Application.Jobs;
 using BB.Jobs.Definitions;
 using BB.Jobs.History;
@@ -37,7 +38,14 @@ internal sealed class FakeHistoryStore : IJobHistoryStore, IJobScheduleStore
 
     public HashSet<string> Locks { get; } = new(StringComparer.Ordinal);
 
+    public bool SharesHangfireDatabase => false;
+
     public void RecordState(JobStateChange change) => Changes.Enqueue(change);
+
+    public void RecordState(JobStateChange change, DbConnection connection, DbTransaction transaction) => Changes.Enqueue(change);
+
+    public JobRunRepair Repair(string runId, CommittedJob.Lookup lookup, CommittedJob? committed, DbConnection? connection, DbTransaction? transaction) =>
+        JobRunRepair.Unchanged;
 
     public Task RecordStartAsync(string runId, string traceId, CancellationToken cancellationToken) => Task.CompletedTask;
 
@@ -49,7 +57,18 @@ internal sealed class FakeHistoryStore : IJobHistoryStore, IJobScheduleStore
 
     public Task<int> PurgeBatchAsync(DateTime cutoffUtc, int batchSize, CancellationToken cancellationToken) => Task.FromResult(0);
 
-    public Task<IReadOnlySet<string>> GetPausedAsync(CancellationToken cancellationToken) => Task.FromResult<IReadOnlySet<string>>(Paused);
+    public Task<IReadOnlyList<string>> StaleRunsAsync(DateTime untouchedSinceUtc, string? afterRunId, int max, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<string>>([]);
+
+    public async Task<bool> SyncAsync(string definitionId, Func<bool, Task> apply, CancellationToken cancellationToken)
+    {
+        var paused = Paused.Contains(definitionId);
+        await apply(paused);
+        return paused;
+    }
+
+    public Task<DateTime?> PausedSinceAsync(string definitionId, CancellationToken cancellationToken) =>
+        Task.FromResult(Paused.Contains(definitionId) ? DateTime.MinValue : (DateTime?)null);
 
     public Task<IReadOnlyList<string>> FindMissingLocksAsync(IReadOnlyCollection<string> lockNames, CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<string>>([.. lockNames.Where(n => !Locks.Contains(n))]);

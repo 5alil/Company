@@ -650,6 +650,32 @@ public class OracleWriteOnlyTransaction : JobStorageTransaction
     }
 
     /// <summary>
+    /// Fork extension (README "Hangfire 1.8 features added", for BB.Jobs' run history, PR 9 review finding 7): queues a
+    /// command of the caller that runs in the commit's database transaction, after the commands queued before it, with
+    /// the JOB row of <paramref name="jobId"/> locked like every job the commit touches (so it sees that job's committed
+    /// state and no other state change of the job can commit meanwhile). If it throws, nothing of the transaction is
+    /// applied. A commit that is run again (deadlock) runs it again: it must be repeatable.
+    /// </summary>
+    /// <param name="jobId">The job the command belongs to (its row is locked first).</param>
+    /// <param name="description">For the trace log.</param>
+    /// <param name="execute">The command; <see cref="OracleCommitContext"/> holds the connection and the transaction.</param>
+    public void AddCommand(string jobId, string description, Action<OracleCommitContext> execute)
+    {
+        ArgumentNullException.ThrowIfNull(jobId);
+        ArgumentNullException.ThrowIfNull(execute);
+        TouchJob(jobId);
+        QueueCommand(description ?? "Command", (connection, transaction) => execute(new OracleCommitContext(this, connection, transaction)));
+    }
+
+    /// <summary>Writes a set item at once in a running commit (<see cref="OracleCommitContext.AddToSet"/>).</summary>
+    internal void AddToSetNow(OracleConnection connection, OracleTransaction transaction, string key, string value, double score)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentNullException.ThrowIfNull(value);
+        UpsertSetValue(connection, transaction, key, value, score);
+    }
+
+    /// <summary>
     /// Queues a command for execution during commit.
     /// </summary>
     private void QueueCommand(string description, Action<OracleConnection, OracleTransaction> execute)

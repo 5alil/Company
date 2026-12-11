@@ -125,6 +125,21 @@ public sealed class JobRun
         }
     }
 
+    /// <summary>
+    /// Brings the run to the state Hangfire committed (<see cref="JobHistoryReconciler"/>): the latest committed state,
+    /// the attempt count of Hangfire's <c>Jobs.Attempt</c> parameter (never counted up here), and the start and server
+    /// of the latest committed attempt.
+    /// </summary>
+    internal void Repair(JobStateChange current, int attempt, DateTime? startedAtUtc, string? serverName, DateTime nowUtc)
+    {
+        Apply(current with { Attempt = attempt }, nowUtc);
+        StartedAtUtc = startedAtUtc;
+        ServerName = Cut(serverName, JobRunConfiguration.ServerNameMaxLength);
+    }
+
+    internal static bool IsFinished(JobRunState state) =>
+        state is JobRunState.Succeeded or JobRunState.Skipped or JobRunState.Failed or JobRunState.Cancelled;
+
     internal static string? Cut(string? value, int maxLength) =>
         value is not null && value.Length > maxLength ? value[..maxLength] : value;
 

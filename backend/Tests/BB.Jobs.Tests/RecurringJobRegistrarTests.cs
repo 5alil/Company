@@ -93,7 +93,9 @@ public sealed class RecurringJobRegistrarTests
         new JobDefinitionRegistry("test", definitions.Select(JobRegistration.Create<WorkJob, WorkInput>), options),
         _hangfire,
         _schedules,
+        new RecurringJobSyncHooks(),
         Options.Create(options),
+        TimeProvider.System,
         NullLogger<RecurringJobRegistrar>.Instance);
 
     private static JobDefinition Recurring(string id, string cron, string? timeZone = null) =>

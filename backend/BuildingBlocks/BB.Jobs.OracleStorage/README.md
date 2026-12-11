@@ -79,6 +79,17 @@ All advertised through `JobStorage.HasFeature`:
   (`DeletedByDatesCount`, `HourlyDeletedJobs`), `Awaiting` and `Retries` in the statistics.
 - `LinearizableReads = true`.
 
+### Extension for BB.Jobs (PR 9 review, finding 7)
+
+Not a Hangfire feature and not part of any upstream API: `OracleWriteOnlyTransaction.AddCommand(jobId, description,
+execute)` queues a caller's command that runs in the commit's database transaction, after the commands queued before
+it, with the job's JOB row locked like every job the commit touches. `OracleCommitContext` gives it the connection, the
+transaction and `AddToSet` (a set item written at once, in the same commit). If it throws, nothing of the commit is
+applied; a commit run again after a deadlock runs it again. BB.Jobs writes the run history (JOB_RUNS, JOB_RUN_EVENTS)
+this way, so it commits exactly when Hangfire's state does, and repairs a run under its job's row lock. Test:
+`WriteOnlyTransactionTests.AddCommand_runs_in_the_commit_with_the_job_row_locked_and_commits_or_rolls_back_with_it`.
+Upstream has no equivalent; returning to the package (see the rule above) needs another way to couple the writes.
+
 ### Schema version 3
 
 `Install.sql` creates version 3; `OracleSchemaManager.EnsureSchemaCreated` upgrades 1.0.3 (version 1) and 1.0.4

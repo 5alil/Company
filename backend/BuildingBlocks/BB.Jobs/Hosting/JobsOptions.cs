@@ -128,12 +128,18 @@ public sealed class JobServerSettings
 
     /// <summary>Wait before the recurring-job registration is tried again after a failure (Oracle down at start).</summary>
     public TimeSpan RegistrationRetryDelay { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// How often every pod brings Hangfire's recurring jobs in line with JOB_SCHEDULES again after its start (PR 9 review
+    /// finding 6): a pause or resume whose Hangfire change was interrupted is applied by the next round.
+    /// </summary>
+    public TimeSpan ScheduleSyncInterval { get; set; } = TimeSpan.FromMinutes(1);
 }
 
 /// <summary><c>Jobs:History</c> (docs/BACKGROUND-JOBS-PLAN.md §7).</summary>
 public sealed class JobHistorySettings
 {
-    /// <summary>Runs older than this are deleted by <c>&lt;service&gt;.jobs.history-purge</c>.</summary>
+    /// <summary>Runs that finished longer ago than this are deleted by <c>&lt;service&gt;.jobs.history-purge</c>.</summary>
     public int Days { get; set; } = 90;
 
     /// <summary>A run's progress is written at most this often (and always at its end).</summary>
@@ -144,6 +150,15 @@ public sealed class JobHistorySettings
 
     /// <summary>Runs deleted per batch by the purge.</summary>
     public int PurgeBatchSize { get; set; } = 1000;
+
+    /// <summary>
+    /// How often every pod repairs the runs whose history write failed in a committed Hangfire transaction (PR 9 review
+    /// finding 7, <c>JobHistoryReconciler</c>).
+    /// </summary>
+    public TimeSpan ReconcileInterval { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Runs repaired per round.</summary>
+    public int ReconcileBatchSize { get; set; } = 100;
 }
 
 /// <summary>

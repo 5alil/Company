@@ -24,14 +24,16 @@ public sealed class JobsTestHost : IAsyncDisposable
     public const string ServiceName = "test";
 
     private readonly ITestOutputHelper? _output;
+    private readonly bool _ownsPrefix;
     private bool _started;
 
-    private JobsTestHost(IHost host, string prefix, CapturingLoggerProvider logs, ITestOutputHelper? output)
+    private JobsTestHost(IHost host, string prefix, CapturingLoggerProvider logs, ITestOutputHelper? output, bool ownsPrefix)
     {
         Host = host;
         Prefix = prefix;
         Logs = logs;
         _output = output;
+        _ownsPrefix = ownsPrefix;
     }
 
     public IHost Host { get; }
@@ -49,14 +51,16 @@ public sealed class JobsTestHost : IAsyncDisposable
     /// <param name="migrate">Create the Hangfire objects and the BB.Jobs tables first.</param>
     /// <param name="start">Start the worker (the Hangfire server, the registrar, the sampler).</param>
     /// <param name="output">Receives the worker's log (Information and above, and BB.Jobs' Debug lines) when the host is disposed.</param>
+    /// <param name="sharedPrefix">Another host's prefix: this host is a second replica on the same tables, which it does not drop.</param>
     public static async Task<JobsTestHost> CreateAsync(
         Action<JobsBuilder> configure,
         Dictionary<string, string?>? settings = null,
         bool migrate = true,
         bool start = true,
-        ITestOutputHelper? output = null)
+        ITestOutputHelper? output = null,
+        string? sharedPrefix = null)
     {
-        var prefix = OracleJobsDatabase.NewPrefix();
+        var prefix = sharedPrefix ?? OracleJobsDatabase.NewPrefix();
         var logs = new CapturingLoggerProvider();
         var builder = Microsoft.Extensions.Hosting.Host.CreateApplicationBuilder(
             new HostApplicationBuilderSettings { DisableDefaults = true, EnvironmentName = "Production" });
@@ -74,7 +78,7 @@ public sealed class JobsTestHost : IAsyncDisposable
         AddTestWorker(builder, prefix, configure);
 
         var host = builder.Build();
-        var testHost = new JobsTestHost(host, prefix, logs, output);
+        var testHost = new JobsTestHost(host, prefix, logs, output, ownsPrefix: sharedPrefix is null);
         try
         {
             if (migrate)
@@ -186,7 +190,11 @@ public sealed class JobsTestHost : IAsyncDisposable
         {
             Host.Dispose();
             HangfireLogs.Reset();
-            OracleJobsDatabase.Drop(Prefix);
+            if (_ownsPrefix)
+            {
+                OracleJobsDatabase.Drop(Prefix);
+            }
+
             WriteLog();
         }
     }

@@ -46,6 +46,7 @@ internal sealed class JobsOptionsValidator : IValidateOptions<JobsOptions>
         Positive(errors, server.ShutdownTimeout, $"{section}:Server:{nameof(JobServerSettings.ShutdownTimeout)}");
         Positive(errors, server.StatisticsInterval, $"{section}:Server:{nameof(JobServerSettings.StatisticsInterval)}");
         Positive(errors, server.RegistrationRetryDelay, $"{section}:Server:{nameof(JobServerSettings.RegistrationRetryDelay)}");
+        Positive(errors, server.ScheduleSyncInterval, $"{section}:Server:{nameof(JobServerSettings.ScheduleSyncInterval)}");
         if (server.StopTimeout < TimeSpan.Zero || server.StopTimeout > server.ShutdownTimeout)
         {
             errors.Add($"'{section}:Server:{nameof(JobServerSettings.StopTimeout)}' must be between 0 and ShutdownTimeout.");
@@ -59,6 +60,12 @@ internal sealed class JobsOptionsValidator : IValidateOptions<JobsOptions>
         if (history.PurgeBatchSize is < 1 or > 10_000)
         {
             errors.Add($"'{section}:History:{nameof(JobHistorySettings.PurgeBatchSize)}' must be between 1 and 10,000.");
+        }
+
+        Positive(errors, history.ReconcileInterval, $"{section}:History:{nameof(JobHistorySettings.ReconcileInterval)}");
+        if (history.ReconcileBatchSize is < 1 or > 1000)
+        {
+            errors.Add($"'{section}:History:{nameof(JobHistorySettings.ReconcileBatchSize)}' must be between 1 and 1,000.");
         }
 
         if (history.ProgressInterval < TimeSpan.Zero)

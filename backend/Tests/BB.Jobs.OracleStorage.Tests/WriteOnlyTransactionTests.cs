@@ -434,6 +434,67 @@ public sealed class WriteOnlyTransactionTests : IClassFixture<StorageFixture>
     }
 
     [OracleFact]
+    public void AddCommand_runs_in_the_commit_with_the_job_row_locked_and_commits_or_rolls_back_with_it()
+    {
+        var id = NewJob();
+        var set = Key("command");
+
+        // The command sees Hangfire's own writes of the commit, writes in the same transaction, adds a set item from
+        // inside, and the job's row is locked while it runs.
+        bool? lockedWhileRunning = null;
+        Commit(t =>
+        {
+            t.SetJobState(id, new EnqueuedState("default"));
+            ((OracleWriteOnlyTransaction)t).AddCommand(id, "test command", commit =>
+            {
+                Assert.Equal("Enqueued", commit.Connection.ExecuteScalar<string>(
+                    $"SELECT STATE_NAME FROM {P}JOB WHERE ID = :pId", new { pId = long.Parse(id) }, commit.Transaction));
+                commit.AddToSet(set, "from-command", 7);
+                lockedWhileRunning = IsJobRowLocked(id);
+            });
+        });
+
+        Assert.True(lockedWhileRunning);
+        using (var connection = Connect())
+        {
+            Assert.Equal("Enqueued", connection.GetJobData(id)!.State);
+            Assert.Equal("from-command", connection.GetFirstByLowestScoreFromSet(set, 7, 7));
+        }
+
+        // A command that throws rolls back the whole commit, Hangfire's writes included.
+        var failed = Assert.Throws<InvalidOperationException>(() => Commit(t =>
+        {
+            t.SetJobState(id, new SucceededState(null, 1, 1));
+            ((OracleWriteOnlyTransaction)t).AddCommand(id, "failing command", commit =>
+            {
+                commit.AddToSet(set, "rolled-back");
+                throw new InvalidOperationException("the command failed");
+            });
+            t.AddToSet(set, "after-the-command");
+        }));
+        Assert.Equal("the command failed", failed.Message);
+        using var check = Connect();
+        Assert.Equal("Enqueued", check.GetJobData(id)!.State);
+        Assert.Equal(["from-command"], check.GetAllItemsFromSet(set));
+    }
+
+    /// <summary>Whether another session finds the job's row locked (NOWAIT).</summary>
+    private bool IsJobRowLocked(string id)
+    {
+        using var other = OracleTestDatabase.Open();
+        using var transaction = other.BeginTransaction();
+        try
+        {
+            other.Query<long>($"SELECT ID FROM {P}JOB WHERE ID = :pId FOR UPDATE NOWAIT", new { pId = long.Parse(id) }, transaction).AsList();
+            return false;
+        }
+        catch (OracleException ex) when (ex.Number == 54)
+        {
+            return true;
+        }
+    }
+
+    [OracleFact]
     public void Commit_twice_is_rejected()
     {
         using var connection = Connect();

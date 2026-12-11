@@ -323,11 +323,11 @@ public static partial class JobManagementEndpoints
             HttpContext http,
             JobDefinitionRegistry registry,
             IJobManagementStore store,
-            IRecurringJobSync sync,
+            RecurringJobRegistrar recurringJobs,
             TimeProvider time,
             ILogger<JobManagementApi> logger,
             CancellationToken cancellationToken) =>
-            SetPausedAsync(id, paused: true, http, registry, store, sync, time, logger, cancellationToken);
+            SetPausedAsync(id, paused: true, http, registry, store, recurringJobs, time, logger, cancellationToken);
 
         public Task<Results<NoContent, ProblemHttpResult>> Resume(
             [Description("The worker's service name, e.g. `sales`.")] string service,
@@ -335,11 +335,11 @@ public static partial class JobManagementEndpoints
             HttpContext http,
             JobDefinitionRegistry registry,
             IJobManagementStore store,
-            IRecurringJobSync sync,
+            RecurringJobRegistrar recurringJobs,
             TimeProvider time,
             ILogger<JobManagementApi> logger,
             CancellationToken cancellationToken) =>
-            SetPausedAsync(id, paused: false, http, registry, store, sync, time, logger, cancellationToken);
+            SetPausedAsync(id, paused: false, http, registry, store, recurringJobs, time, logger, cancellationToken);
 
         public async Task<Results<Ok<PagedResult<JobRunDto>>, ProblemHttpResult>> ListRuns(
             [Description("The worker's service name, e.g. `sales`.")] string service,
@@ -489,7 +489,7 @@ public static partial class JobManagementEndpoints
             HttpContext http,
             JobDefinitionRegistry registry,
             IJobManagementStore store,
-            IRecurringJobSync sync,
+            RecurringJobRegistrar recurringJobs,
             TimeProvider time,
             ILogger logger,
             CancellationToken cancellationToken)
@@ -508,14 +508,15 @@ public static partial class JobManagementEndpoints
                 return Problem(StatusCodes.Status409Conflict, "Conflict", reason, "jobs.definition.not-recurring");
             }
 
-            // JOB_SCHEDULES and the audit entry in one transaction, then Hangfire's recurring jobs follow at once.
+            // JOB_SCHEDULES, the audit entry and Hangfire's recurring job in one transaction under the definition's row
+            // lock, which every pod's sync also takes (PR 9 review finding 6).
             await store.SetPausedAsync(id, paused, userId, time.GetUtcNow().UtcDateTime, before => new JobAuditEntry(
                 ScheduleEntity, id, definition.Name, AuditOperations.Updated,
                 before == paused
                     ? [Fact("Action", action), Fact("Outcome", "NoChange"), Fact("Definition", id)]
                     : [Fact("Action", action), Fact("Outcome", "Accepted"), Fact("Definition", id), new AuditPropertyChange("Paused", Bool(before), Bool(paused))]),
+                isPaused => recurringJobs.Apply(definition, isPaused),
                 cancellationToken);
-            await sync.SyncAsync(cancellationToken);
             Accepted(logger, action, id, userId, null);
             return TypedResults.NoContent();
         }

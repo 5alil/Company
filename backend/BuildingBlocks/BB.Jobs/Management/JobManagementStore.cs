@@ -44,10 +44,14 @@ internal interface IJobManagementStore
     Task<IReadOnlyList<JobRunEvent>> EventsAsync(string runId, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Sets the paused flag of <paramref name="definitionId"/> and records <paramref name="audit"/> in the same transaction
-    /// (the JOB_SCHEDULES row and the outbox row commit together). Returns the flag as it was before.
+    /// Sets the paused flag of <paramref name="definitionId"/> and records <paramref name="audit"/> in one transaction
+    /// that holds the definition's JOB_SCHEDULES row lock (<see cref="JobScheduleRows"/>): the flag is read under the
+    /// lock, <paramref name="apply"/> changes Hangfire before the commit, and the row, the outbox row and (unless the
+    /// commit fails) Hangfire's recurring job change together. A sync of another pod waits for the lock and then reads
+    /// the new flag. Returns the flag as it was before.
     /// </summary>
-    Task<bool> SetPausedAsync(string definitionId, bool paused, string? changedBy, DateTime nowUtc, Func<bool, JobAuditEntry> audit, CancellationToken cancellationToken);
+    Task<bool> SetPausedAsync(
+        string definitionId, bool paused, string? changedBy, DateTime nowUtc, Func<bool, JobAuditEntry> audit, Action<bool> apply, CancellationToken cancellationToken);
 
     /// <summary>Records an audit entry on its own (its own transaction).</summary>
     Task AuditAsync(JobAuditEntry entry, CancellationToken cancellationToken);
@@ -140,21 +144,22 @@ internal sealed class EfJobManagementStore<TDbContext>(TDbContext db, IServicePr
         await db.Set<JobRunEvent>().AsNoTracking().Where(e => e.RunId == runId).OrderBy(e => e.Id).ToListAsync(cancellationToken);
 
     public async Task<bool> SetPausedAsync(
-        string definitionId, bool paused, string? changedBy, DateTime nowUtc, Func<bool, JobAuditEntry> audit, CancellationToken cancellationToken)
+        string definitionId, bool paused, string? changedBy, DateTime nowUtc, Func<bool, JobAuditEntry> audit, Action<bool> apply, CancellationToken cancellationToken)
     {
-        var schedule = await db.Set<JobSchedule>().SingleOrDefaultAsync(s => s.DefinitionId == definitionId, cancellationToken);
-        var before = schedule?.Paused ?? false;
-        if (schedule is null)
-        {
-            db.Add(new JobSchedule(definitionId, paused, changedBy, nowUtc));
-        }
-        else if (schedule.Paused != paused)
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var schedule = await JobScheduleRows.LockAsync(db, definitionId, nowUtc, cancellationToken);
+        var before = schedule.Paused;
+        if (before != paused)
         {
             schedule.Change(paused, changedBy, nowUtc);
         }
 
         Record(audit(before));
         await db.SaveChangesAsync(cancellationToken);
+
+        // Hangfire follows the decision while the row is still locked; if this fails, nothing commits.
+        apply(paused);
+        await transaction.CommitAsync(cancellationToken);
         return before;
     }
 
