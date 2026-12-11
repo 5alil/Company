@@ -54,6 +54,28 @@ const DOCUMENT = {
   ],
 };
 
+// A second process, for what an administrator sets and for a move between versions: its task comes from a push queue,
+// its deadline from a setting counted on a working calendar, and its one task step changes its code between versions.
+const INTAKE = 'qa.intake';
+const intake = (step, run) => ({
+  schemaVersion: 1,
+  key: INTAKE,
+  owner: 'qa',
+  name: { en: `QA intake ${run}`, ar: 'استلام الاختبار' },
+  calendar: 'qaweek',
+  queues: [{ code: 'DESK', name: { en: 'Desk', ar: 'مكتب' }, audience: { groups: [GROUP] }, distribution: 'roundRobin', capacityPerPerson: 500 }],
+  steps: [
+    { code: 'START', kind: 'start', name: { en: 'Start', ar: 'البداية' } },
+    { code: step, kind: 'task', name: { en: 'Look', ar: 'نظر' },
+      task: { title: { en: `Look at the delivery (${step})`, ar: 'النظر في التسليم' }, queue: 'DESK', sla: { setting: 'intake.sla' }, businessTime: true } },
+    { code: 'DONE', kind: 'end', name: { en: 'Done', ar: 'تم' }, outcome: 'DONE' },
+  ],
+  transitions: [
+    { code: 'BEGIN', from: 'START', to: step, trigger: 'automatic', order: 1 },
+    { code: 'FINISH', from: step, to: 'DONE', trigger: 'manual', order: 1, name: { en: 'Finish', ar: 'إنهاء' } },
+  ],
+});
+
 let token = null;
 let passed = 0;
 
@@ -146,6 +168,18 @@ function check(started, name) {
   ok(r.status === 200 && theCase(started.id).step === 'PAY', name, brief(r));
 }
 
+/** Imports a document and publishes it; answers the number of the version. */
+function publish(document, name) {
+  let r = wf('POST', '/v1/definitions', { document }, uuid());
+  if (r.status !== 200) stop(`${name}: import ${brief(r)}`);
+  const errors = r.json().findings.filter((f) => f.severity === 'Error');
+  if (errors.length) stop(`${name}: ${JSON.stringify(errors).slice(0, 600)}`);
+  const definition = r.json().definition;
+  r = wf('POST', `/v1/definitions/${definition.id}/publish`, undefined, uuid());
+  if (r.status !== 200) stop(`${name}: publish ${brief(r)}`);
+  return definition.version;
+}
+
 /** A worker takes the job of this case, at this attempt, with a lease. */
 function takeJob(caseId, attempt, seconds) {
   return waitFor(() => {
@@ -182,7 +216,7 @@ export default function () {
   // ---- the caller as a person of the directory, and what earlier runs left open
   r = wf('PUT', `/v1/directory/qa/people/${me}`, { displayName: 'QA admin', groups: [{ code: GROUP }] });
   ok(r.status === 200, 'directory: the caller is a person with a group', brief(r));
-  for (const open of wf('GET', '/v1/cases?take=200').json().filter((c) => c.definitionKey === KEY && c.closedAtUtc === null)) {
+  for (const open of wf('GET', '/v1/cases?take=200').json().filter((c) => (c.definitionKey === KEY || c.definitionKey === INTAKE) && c.closedAtUtc === null)) {
     wf('POST', `/v1/cases/${open.id}/cancel`, { reason: 'left by an earlier test run' }, uuid());
   }
 
@@ -260,13 +294,72 @@ export default function () {
   now = theCase(d.id);
   ok(r.status === 200 && now.status === 'Completed' && now.outcome === 'REFUSED', 'D: the error code took its own transition', `${brief(r)} outcome ${now.outcome}`);
 
+  // ---- E: a setting, a working calendar, a push queue, and a running case that follows its definition to a new version
+  const days = {};
+  for (const day of ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday']) days[day] = ['08:00-16:00'];
+  r = wf('PUT', '/v1/calendars/qa/qaweek', { timeZone: 'Asia/Riyadh', week: days, days: {} });
+  ok(r.status === 200, 'E: a working calendar is written', brief(r));
+  r = wf('PUT', '/v1/settings/qa/intake.sla', { value: 'PT4H' });
+  ok(r.status === 200, 'E: a setting is written', brief(r));
+  r = wf('GET', '/v1/settings?owner=qa');
+  ok(r.status === 200 && r.json().some((setting) => setting.key === 'intake.sla' && setting.value === 'PT4H'), 'E: the setting is listed with its value', brief(r));
+
+  const from = publish(intake('REVIEW', run), 'E: first version');
+  r = wf('POST', '/v1/cases', { definitionKey: INTAKE, businessKey: `${run}-E`, variables: {} }, uuid());
+  if (r.status !== 201) stop(`E: start ${brief(r)}`);
+  const e = r.json().case;
+  ok(e.step === 'REVIEW' && e.tasks.length === 1 && e.tasks[0].assignee === me && e.tasks[0].status === 'Reserved',
+    'E: the push queue gave the task to a person at once (round robin)', JSON.stringify(e.tasks).slice(0, 400));
+  const dueInHours = (new Date(e.tasks[0].dueAtUtc).getTime() - Date.now()) / 3600000;
+  ok(Boolean(e.tasks[0].dueAtUtc) && dueInHours >= 3.9 && dueInHours <= 24 * 4,
+    `E: the deadline is four working hours ahead on the calendar (due ${e.tasks[0].dueAtUtc})`, String(dueInHours));
+  r = wf('GET', '/v1/queues');
+  ok(r.status === 200 && r.json().some((queue) => queue.definitionKey === INTAKE && queue.code === 'DESK' && queue.distribution === 'RoundRobin' && queue.held >= 1),
+    'E: the queue is listed with what is held', brief(r));
+  r = wf('GET', `/v1/tasks/administer?definitionKey=${INTAKE}&queue=DESK&take=20`);
+  ok(r.status === 200 && r.json().some((task) => task.caseId === e.id), 'E: an administrator sees the open tasks of the queue', brief(r));
+
+  const to = publish(intake('CHECK', run), 'E: second version');
+  ok(to === from + 1, `E: a second version is published (${from} then ${to})`);
+  r = wf('POST', '/v1/migrations', { definitionKey: INTAKE, fromVersion: from, toVersion: to }, uuid());
+  ok(r.status === 200 && r.json().checked === 1 && r.json().movable === 0 && r.json().refusals[0].reason.indexOf('REVIEW') >= 0,
+    'E: a plan without a step map is checked and says why the case cannot move', brief(r));
+  r = wf('POST', '/v1/migrations', { definitionKey: INTAKE, fromVersion: from, toVersion: to, stepMap: { REVIEW: 'CHECK' } }, uuid());
+  ok(r.status === 200 && r.json().status === 'Planned' && r.json().checked === 1 && r.json().movable === 1, 'E: with the step map the plan says the case can move', brief(r));
+  const plan = r.json().id;
+  r = wf('POST', `/v1/migrations/${plan}/execute`, undefined, uuid());
+  ok(r.status === 200 && r.json().status === 'Running', 'E: the plan is handed to the migration round', brief(r));
+  const moved = waitFor(() => {
+    wf('POST', '/v1/operations/rounds/migrations/run', undefined, uuid());
+    const seen = theCase(e.id);
+    return seen.definitionVersion === to && seen.step === 'CHECK' ? seen : null;
+  }, 120, 2);
+  ok(moved && moved.tasks.length === 1 && moved.tasks[0].id === e.tasks[0].id && moved.tasks[0].assignee === me && moved.tasks[0].step === 'CHECK',
+    'E: the running case is on the new version, in its step under the new code, and its task kept its holder', JSON.stringify(moved).slice(0, 400));
+  r = wf('GET', `/v1/cases/${e.id}/history`);
+  ok(r.status === 200 && r.json().some((line) => line.kind === 'VersionChanged'), 'E: the history of the case says so', brief(r));
+  const finished = waitFor(() => {
+    wf('POST', '/v1/operations/rounds/migrations/run', undefined, uuid());
+    const seen = wf('GET', `/v1/migrations/${plan}`);
+    return seen.status === 200 && seen.json().status === 'Completed' ? seen.json() : null;
+  }, 120, 2);
+  ok(finished && finished.moved === 1 && finished.refused === 0, 'E: the plan is completed: one case tree moved, none refused', JSON.stringify(finished).slice(0, 300));
+  r = wf('POST', `/v1/tasks/${e.tasks[0].id}/complete`, { transition: 'FINISH' }, uuid());
+  now = theCase(e.id);
+  ok(r.status === 200 && now.status === 'Completed' && now.outcome === 'DONE', 'E: the case finishes by the rules of the new version', `${brief(r)} status ${now.status}`);
+
   // ---- operations
   r = wf('GET', '/v1/operations/rounds');
-  ok(r.status === 200 && r.json().length === 2, 'operations: the two background rounds are listed', brief(r));
+  ok(r.status === 200 && ['timers', 'messages', 'distribution', 'migrations', 'retention'].every((name) => r.json().some((round) => round.name === name)),
+    'operations: the five background rounds are listed', brief(r));
+  for (const name of ['distribution', 'retention']) {
+    const ran = wf('POST', `/v1/operations/rounds/${name}/run`, undefined, uuid());
+    ok(ran.status === 200 && ran.json().name === name, `operations: the ${name} round runs on request`, brief(ran));
+  }
   r = wf('POST', '/v1/operations/rounds/timers/run', undefined, uuid());
   ok(r.status === 200 && r.json().name === 'timers', 'operations: a round runs on request (the door for a scheduler outside)', brief(r));
   r = wf('GET', '/v1/incidents');
   ok(r.status === 200 && Array.isArray(r.json()), `operations: incidents are listed (${r.status === 200 ? r.json().length : '?'} open)`, brief(r));
 
-  console.log(`PASSED  ${passed} checks, run ${run}, cases ${a.id} ${b.id} ${c.id} ${d.id}`);
+  console.log(`PASSED  ${passed} checks, run ${run}, cases ${a.id} ${b.id} ${c.id} ${d.id} ${e.id}`);
 }
