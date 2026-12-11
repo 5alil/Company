@@ -35,7 +35,7 @@ Last update: 2026-12-11, branch `feature/workflow`.
 | 22 | Run on real Oracle, Kafka, identity server | ✅ | 2026-12-11, see the README of the service |
 | 23 | Tests over real HTTP and real Kafka | ✅ | `deploy/qa`: 56 checks over HTTP, commands over Kafka; run by hand against a cluster, not in the build |
 | 24 | Voting (several people on one step) | ✅ | |
-| 25 | Escalation (notify, reassign, move) | ✅ | Calendar time only, see 28 |
+| 25 | Escalation (notify, reassign, move) | ✅ | Offsets count working hours where the step uses business time, see 28 |
 | 26 | Delegate and reassign | ✅ | |
 | 27 | Automatic distribution, retain, queue endpoints | ✅ | `roundRobin`, `shortestQueue`, `capacityPerPerson`, round `distribution`, `GET /v1/queues`, `GET /v1/tasks/administer`. The limit is soft across pods; a person who is away is not skipped |
 | 28 | Business calendars (working hours) | ✅ | `PUT /v1/calendars/{owner}/{code}`; task deadlines, escalation offsets, timer transitions and suspend/resume count working hours |
