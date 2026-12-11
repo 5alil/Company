@@ -91,6 +91,7 @@ public static class PlatformJobsExtensions
         services.AddSingleton<JobRunCreationFilter>();
         services.AddSingleton<DefinitionRetryFilter>();
         services.AddSingleton<JobHistoryStateFilter>();
+        services.AddSingleton<JobSubmissionStateFilter>();
         // Registered before AddHangfire, whose own registration (the static GlobalJobFilters) is then skipped.
         services.AddSingleton<IJobFilterProvider, PlatformJobFilterProvider>();
         services.AddScoped(sp => new JobDispatcher(
@@ -141,6 +142,13 @@ public static class PlatformJobsExtensions
         // actions on the service's DbContext. Strict numbers: the OpenAPI document types integers as `integer` only, for
         // the generated TS client (as every API of the platform does).
         services.TryAddScoped<IJobManagementStore, EfJobManagementStore<TDbContext>>();
+        // Operator actions that create or change runs: JOB_SUBMISSIONS, dispatched once, audited once, and finished by
+        // the reconciler when their request stopped half way (§8, §11).
+        services.TryAddSingleton<IJobSubmissionStore, EfJobSubmissionStore<TDbContext>>();
+        services.AddSingleton<JobSubmissionHooks>();
+        services.AddSingleton<JobSubmissionProcessor>();
+        services.AddSingleton<JobSubmissionReconciler>();
+        services.AddHostedService(sp => sp.GetRequiredService<JobSubmissionReconciler>());
         services.ConfigureHttpJsonOptions(json => json.SerializerOptions.NumberHandling = JsonNumberHandling.Strict);
 
         // Metrics and readiness.

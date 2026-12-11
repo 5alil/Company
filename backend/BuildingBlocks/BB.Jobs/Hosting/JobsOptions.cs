@@ -23,6 +23,9 @@ public sealed class JobsOptions
     /// <summary><c>Jobs:Diagnostics</c>: the <c>&lt;service&gt;.diagnostics.fail</c> job (never in Production).</summary>
     public JobDiagnosticsSettings Diagnostics { get; set; } = new();
 
+    /// <summary>The operator actions of the management API (JOB_SUBMISSIONS, docs/BACKGROUND-JOBS-PLAN.md §8).</summary>
+    public JobSubmissionSettings Submissions { get; set; } = new();
+
     /// <summary>
     /// <c>Jobs:Definitions:&lt;id&gt;:Cron</c> / <c>:TimeZone</c>: per-environment schedule of a recurring definition.
     /// An id the worker does not define stops it at start.
@@ -141,6 +144,29 @@ public sealed class JobHistorySettings
 
     /// <summary>Runs deleted per batch by the purge.</summary>
     public int PurgeBatchSize { get; set; } = 1000;
+}
+
+/// <summary>
+/// <c>Jobs:Submissions</c> (docs/BACKGROUND-JOBS-PLAN.md §8, §11): the reconciler that finishes an operator action whose
+/// request stopped half way (the pod died after Hangfire took the job, the audit write failed), and the retention of the
+/// finished JOB_SUBMISSIONS rows.
+/// </summary>
+public sealed class JobSubmissionSettings
+{
+    /// <summary>How often every worker pod looks for unfinished submissions.</summary>
+    public TimeSpan ReconcileInterval { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>A submission younger than this is left to its own request (which finishes it within milliseconds).</summary>
+    public TimeSpan ReconcileAfter { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>Submissions finished per round.</summary>
+    public int ReconcileBatchSize { get; set; } = 50;
+
+    /// <summary>
+    /// A finished submission is kept this long, so a replay of its Idempotency-Key gets its answer back (at least the
+    /// 24 h of the HTTP idempotency store).
+    /// </summary>
+    public TimeSpan Retention { get; set; } = TimeSpan.FromDays(7);
 }
 
 /// <summary>

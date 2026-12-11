@@ -1,5 +1,5 @@
 using System.ComponentModel;
-using System.Globalization;
+using System.Diagnostics;
 using System.Security.Claims;
 using System.Text.Json;
 using Audit.Contracts.Events;
@@ -92,7 +92,8 @@ public static partial class JobManagementEndpoints
             .WithSummary("Run a job now or at a time")
             .WithDescription("Validates `input` against the definition's input fields (errors keyed `input.<field>`). Without `runAtUtc` "
                 + "the run is queued now; with it, the run waits until then (at most a year ahead). 202 with the run id and its status "
-                + "URL. 409: the definition cannot be run by hand. The same Idempotency-Key returns the same run.")
+                + "URL. 409: the definition cannot be run by hand. The same Idempotency-Key returns the same run, also after a lost "
+                + "response or a worker restart (the action is recorded before it is dispatched, and dispatched once).")
             .Produces<JobRunAcceptedDto>(StatusCodes.Status202Accepted)
             .ProducesValidationProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status409Conflict)
@@ -196,9 +197,6 @@ public static partial class JobManagementEndpoints
     [LoggerMessage(EventId = 2, Level = LogLevel.Information, Message = "Job {Action} of {DefinitionId} rejected for user {UserId}: {Reason}")]
     private static partial void Rejected(ILogger logger, string action, string definitionId, string? userId, string reason);
 
-    [LoggerMessage(EventId = 3, Level = LogLevel.Error, Message = "The job {Action} of run {RunId} was done but its audit entry could not be written")]
-    private static partial void AuditFailed(ILogger logger, Exception exception, string action, string runId);
-
     /// <summary>The handlers, bound to one worker's service and permission.</summary>
     private sealed class JobManagementApi(string serviceName, string managePermission)
     {
@@ -272,7 +270,7 @@ public static partial class JobManagementEndpoints
             StartJobRunRequest request,
             HttpContext http,
             JobDefinitionRegistry registry,
-            IJobScheduler scheduler,
+            JobSubmissionProcessor processor,
             IJobManagementStore store,
             TimeProvider time,
             ILogger<JobManagementApi> logger,
@@ -314,25 +312,9 @@ public static partial class JobManagementEndpoints
                 return ValidationProblem(errors, "jobs.input.invalid");
             }
 
-            var runRequest = new JobRunRequest(RequestedBy: userId);
-            var runId = request.RunAtUtc is { } at
-                ? scheduler.Schedule(id, at, input, runRequest)
-                : scheduler.Enqueue(id, input, runRequest);
-            Accepted(logger, action, id, userId, runId);
-
-            List<AuditPropertyChange> changes =
-            [
-                Fact("Action", action), Fact("Outcome", "Accepted"), Fact("Definition", id),
-                Fact("Trigger", (request.RunAtUtc is null ? JobTrigger.Manual : JobTrigger.Scheduled).ToString()),
-            ];
-            if (request.RunAtUtc is { } scheduledFor)
-            {
-                changes.Add(Fact("RunAtUtc", scheduledFor.UtcDateTime.ToString("O", CultureInfo.InvariantCulture)));
-            }
-
-            changes.Add(Fact("Input", input is null ? "{}" : JsonSerializer.Serialize(input, registration.InputType, JobInput.SerializerOptions)));
-            await AuditDoneAsync(store, logger, action, runId, new JobAuditEntry(RunEntity, runId, id, AuditOperations.Created, changes), cancellationToken);
-            return AcceptedRun(http, runId);
+            var outcome = await processor.SubmitAsync(
+                Submission(http, JobSubmissionAction.StartRun, id, id, userId, JobSubmissionProcessor.SerializeStart(request)), cancellationToken);
+            return ToResult(http, outcome);
         }
 
         public Task<Results<NoContent, ProblemHttpResult>> Pause(
@@ -465,40 +447,30 @@ public static partial class JobManagementEndpoints
             [Description("The worker's service name, e.g. `sales`.")] string service,
             [Description("Run id.")] string runId,
             HttpContext http,
-            IJobScheduler scheduler,
+            JobSubmissionProcessor processor,
             IJobManagementStore store,
-            TimeProvider time,
-            ILogger<JobManagementApi> logger,
             CancellationToken cancellationToken) =>
-            ChangeRunAsync(
-                "Retry", runId, IsRetryable, JobRunState.Queued, "Only Failed or Cancelled runs can be retried.", "jobs.run.not-retryable",
-                (id, user) => scheduler.Retry(id, user), http, store, time, logger, cancellationToken);
+            ChangeRunAsync(JobSubmissionAction.Retry, runId, http, processor, store, cancellationToken);
 
         public Task<Results<Accepted<JobRunAcceptedDto>, ProblemHttpResult>> Cancel(
             [Description("The worker's service name, e.g. `sales`.")] string service,
             [Description("Run id.")] string runId,
             HttpContext http,
-            IJobScheduler scheduler,
+            JobSubmissionProcessor processor,
             IJobManagementStore store,
-            TimeProvider time,
-            ILogger<JobManagementApi> logger,
             CancellationToken cancellationToken) =>
-            ChangeRunAsync(
-                "Cancel", runId, IsCancellable, JobRunState.Cancelled, "Only Scheduled, Queued or Running runs can be cancelled.", "jobs.run.not-cancellable",
-                (id, user) => scheduler.Cancel(id, user), http, store, time, logger, cancellationToken);
+            ChangeRunAsync(JobSubmissionAction.Cancel, runId, http, processor, store, cancellationToken);
 
+        /// <summary>
+        /// Retry and cancel: recorded as a submission and decided under its lock (the run's state rules, then Hangfire),
+        /// so a replay of the key never retries twice (docs/BACKGROUND-JOBS-PLAN.md §8).
+        /// </summary>
         private async Task<Results<Accepted<JobRunAcceptedDto>, ProblemHttpResult>> ChangeRunAsync(
-            string action,
+            JobSubmissionAction action,
             string runId,
-            Func<JobRunState, bool> allowed,
-            JobRunState next,
-            string notAllowed,
-            string code,
-            Func<string, string?, bool> change,
             HttpContext http,
+            JobSubmissionProcessor processor,
             IJobManagementStore store,
-            TimeProvider time,
-            ILogger logger,
             CancellationToken cancellationToken)
         {
             var run = await store.FindRunAsync(runId, cancellationToken);
@@ -507,34 +479,8 @@ public static partial class JobManagementEndpoints
                 return RunNotFound(runId);
             }
 
-            var userId = UserId(http.User);
-            var state = JobRunStates.Effective(run, time.GetUtcNow().UtcDateTime);
-            string? reason = null;
-            if (!allowed(state))
-            {
-                reason = $"The run is {state}. {notAllowed}";
-            }
-            else if (!change(runId, userId))
-            {
-                // JOB_RUNS said yes, Hangfire (the source of truth) said no: the run moved on meanwhile, or Hangfire no
-                // longer has it (it keeps finished jobs for Jobs:Storage:JobExpiration).
-                reason = $"The run is no longer in a state that allows this (or the job engine no longer has it). {notAllowed}";
-            }
-
-            if (reason is not null)
-            {
-                await RejectAsync(store, logger, action, RunEntity, runId, run.DefinitionId, run.DefinitionId, userId, reason, cancellationToken,
-                    Fact("State", state.ToString()));
-                return Problem(StatusCodes.Status409Conflict, "Conflict", reason, code);
-            }
-
-            Accepted(logger, action, run.DefinitionId, userId, runId);
-            await AuditDoneAsync(store, logger, action, runId, new JobAuditEntry(RunEntity, runId, run.DefinitionId, AuditOperations.Updated,
-            [
-                Fact("Action", action), Fact("Outcome", "Accepted"), Fact("Definition", run.DefinitionId),
-                new AuditPropertyChange("State", state.ToString(), next.ToString()),
-            ]), cancellationToken);
-            return AcceptedRun(http, runId);
+            var outcome = await processor.SubmitAsync(Submission(http, action, runId, run.DefinitionId, UserId(http.User), null), cancellationToken);
+            return ToResult(http, outcome);
         }
 
         private async Task<Results<NoContent, ProblemHttpResult>> SetPausedAsync(
@@ -650,25 +596,27 @@ public static partial class JobManagementEndpoints
                 [Fact("Action", action), Fact("Outcome", "Rejected"), Fact("Definition", definitionId), Fact("Reason", reason), .. more]), cancellationToken);
         }
 
-        /// <summary>
-        /// The action happened in Hangfire (its own transaction): its audit entry follows. Should that write fail, the
-        /// operator still gets the 202 (a 5xx would make the client retry the action under the same key and run it
-        /// twice); the failure is logged with an error id.
-        /// </summary>
-        private static async Task AuditDoneAsync(IJobManagementStore store, ILogger logger, string action, string runId, JobAuditEntry entry, CancellationToken cancellationToken)
+        /// <summary>The action as a submission: the caller, the request's key and trace id, and what it is on.</summary>
+        private static JobSubmissionRequest Submission(HttpContext http, JobSubmissionAction action, string target, string definitionId, string? userId, string? requestJson) =>
+            new(
+                action,
+                target,
+                definitionId,
+                userId ?? "anonymous",
+                http.RequestServices.GetRequiredService<AuditRecorder>().CurrentActor().Name,
+                // Present: WithIdempotency(required: true) refuses the request without it.
+                http.Request.Headers[IdempotencyEndpointExtensions.HeaderName].ToString(),
+                requestJson,
+                Activity.Current?.TraceId.ToHexString());
+
+        private Results<Accepted<JobRunAcceptedDto>, ProblemHttpResult> ToResult(HttpContext http, JobSubmissionOutcome outcome) => outcome switch
         {
-            try
-            {
-                await store.AuditAsync(entry, CancellationToken.None);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-            {
-                using (logger.BeginScope(new Dictionary<string, object> { [LogFields.ErrorId] = ErrorId.New().Value }))
-                {
-                    AuditFailed(logger, ex, action, runId);
-                }
-            }
-        }
+            JobSubmissionOutcome.Accepted accepted => AcceptedRun(http, accepted.RunId),
+            JobSubmissionOutcome.Rejected rejected => Problem(
+                rejected.Status, rejected.Status == StatusCodes.Status404NotFound ? "Not found" : "Conflict", rejected.Detail, rejected.Code),
+            JobSubmissionOutcome.KeyReused => IdempotencyProblems.KeyReused(),
+            _ => IdempotencyProblems.InProgress(http.Response),
+        };
 
         private Accepted<JobRunAcceptedDto> AcceptedRun(HttpContext http, string runId)
         {

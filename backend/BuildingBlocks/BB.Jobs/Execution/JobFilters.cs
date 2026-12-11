@@ -107,13 +107,15 @@ internal sealed class PlatformJobFilterProvider : IJobFilterProvider
     private readonly JobFilterCollection _filters = [];
     private readonly JobFilterAttributeFilterProvider _attributes = new();
 
-    public PlatformJobFilterProvider(JobRunCreationFilter creation, DefinitionRetryFilter retry, JobHistoryStateFilter history)
+    public PlatformJobFilterProvider(JobRunCreationFilter creation, DefinitionRetryFilter retry, JobHistoryStateFilter history, Management.JobSubmissionStateFilter submissions)
     {
         _filters.Add(new CaptureCultureAttribute());
         _filters.Add(new StatisticsHistoryAttribute());
         _filters.Add(new ContinuationsSupportAttribute());
         _filters.Add(creation);
         _filters.Add(retry);
+        // Marks an operator action as accepted in Hangfire's own transaction (docs/BACKGROUND-JOBS-PLAN.md §8).
+        _filters.Add(submissions, int.MaxValue - 1);
         // Last: it records the state the others settled on.
         _filters.Add(history, int.MaxValue);
     }

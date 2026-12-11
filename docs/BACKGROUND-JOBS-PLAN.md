@@ -261,11 +261,13 @@ Rules:
 
 ### Tables (service schema, EF migrations of the service)
 
-`JOB_RUNS`: `RUN_ID` (PK, varchar2 64), `DEFINITION_ID`, `TRIGGER`, `STATE`, `OPERATION_ID`, `INPUT_JSON` (≤ 4,000 chars, never secrets), `REQUESTED_BY` (user ID or null), `CREATED_AT_UTC`, `SCHEDULED_FOR_UTC`, `STARTED_AT_UTC`, `FINISHED_AT_UTC`, `ATTEMPT`, `SERVER_NAME`, `PROGRESS_STEP`, `PROGRESS_DONE`, `PROGRESS_TOTAL`, `PROGRESS_AT_UTC`, `ERROR_ID`, `ERROR_MESSAGE` (sanitized, ≤ 1,000), `TRACE_ID`, `UPDATED_AT_UTC`. Indexes: `(DEFINITION_ID, CREATED_AT_UTC)`, `(STATE, CREATED_AT_UTC)`.
+`JOB_RUNS`: `RUN_ID` (PK, varchar2 64), `DEFINITION_ID`, `TRIGGER`, `STATE`, `OPERATION_ID`, `INPUT_JSON` (≤ 4,000 chars, never secrets), `REQUESTED_BY` (user ID or null), `CREATED_AT_UTC`, `SCHEDULED_FOR_UTC`, `STARTED_AT_UTC`, `FINISHED_AT_UTC`, `ATTEMPT`, `SERVER_NAME`, `PROGRESS_STEP`, `PROGRESS_DONE`, `PROGRESS_TOTAL`, `PROGRESS_AT_UTC`, `ERROR_ID`, `ERROR_MESSAGE` (sanitized, ≤ 1,000), `TRACE_ID`, `UPDATED_AT_UTC`. Indexes: `(DEFINITION_ID, CREATED_AT_UTC)`, `(STATE, CREATED_AT_UTC)`, `(OPERATION_ID)` (PR 9 review R2: an interrupted submission looks its run up by operation ID).
 
 `JOB_RUN_EVENTS`: `ID`, `RUN_ID`, `AT_UTC`, `STATE`, `ATTEMPT`, `REASON`, `ERROR_ID`. One row per state change (the attempt history in the UI).
 
 `JOB_SCHEDULES`: `DEFINITION_ID` (PK), `PAUSED`, `CHANGED_BY`, `CHANGED_AT_UTC`.
+
+`JOB_SUBMISSIONS` (PR 9 review R2, §8): `ID` (PK, GUID: the key of the Hangfire marker and the audit entry's ID), `CALLER`, `CALLER_NAME`, `ACTION` (`StartRun` / `Retry` / `Cancel`), `REQUEST_KEY_HASH` (SHA-256 of the `Idempotency-Key`), `FINGERPRINT` (SHA-256 of action, target and body), `TARGET` (definition ID or run ID), `DEFINITION_ID`, `OPERATION_ID` (chosen before dispatch), `REQUEST_JSON` (a start's input and run-at time), `TRACE_ID`, `STATE` (`Pending` / `Accepted` / `Rejected`), `RUN_ID`, `RESULT_STATUS` / `RESULT_CODE` / `RESULT_DETAIL` (a rejection), `CREATED_AT_UTC`, `COMPLETED_AT_UTC`. Unique `(CALLER, ACTION, REQUEST_KEY_HASH)`; index `(STATE, CREATED_AT_UTC)`. Finished rows are deleted after `Jobs:Submissions:Retention` (7 days).
 
 Writes come from `JobHistoryStateFilter` after Hangfire applies a state. It is not in Hangfire's transaction, but both live in the same database, so an Oracle outage stops both; a failed history write is logged with an error id and retried once.
 
@@ -286,7 +288,7 @@ All routes are under **`/jobs/{service}`** in the worker (the BFF forwards `/api
 | `GET /jobs/{service}/summary` | View | Counts: running, queued, scheduled, failed (current), succeeded and failed in the last 24 h; live Hangfire servers; `observedAtUtc` |
 | `GET /jobs/{service}/definitions` | View | Every definition: ID, names, description, kind, cron, time zone, paused, next run, last run (ID, state, finished at), input fields (name, type, default, required), and the actions the caller may take |
 | `GET /jobs/{service}/definitions/{id}` | View | One definition with the same fields |
-| `POST /jobs/{service}/definitions/{id}/runs` | Manage | Body `{ input?, runAtUtc? }`. Validates the input against the definition. **202** `{ runId, statusUrl }`. Requires `Idempotency-Key` (same key → same run) |
+| `POST /jobs/{service}/definitions/{id}/runs` | Manage | Body `{ input?, runAtUtc? }`. Validates the input against the definition. **202** `{ runId, statusUrl }`. Requires `Idempotency-Key` (same key → same run, also after a lost response or a worker restart: see "Operator actions" below) |
 | `POST /jobs/{service}/definitions/{id}/pause` / `resume` | Manage | Recurring only (409 otherwise). 204 |
 | `GET /jobs/{service}/runs` | View | Paging (`page`, `pageSize` ≤ 100) and filters `definitionId`, `state` (multi), `fromUtc`, `toUtc`, `trigger`. Newest first |
 | `GET /jobs/{service}/runs/{runId}` | View | Run row + events (attempt history) + progress + `errorId` / sanitized message / `traceId`. Never a stack trace |
@@ -294,6 +296,19 @@ All routes are under **`/jobs/{service}`** in the worker (the BFF forwards `/api
 | `POST /jobs/{service}/runs/{runId}/cancel` | Manage | Scheduled, Queued or Running (409 otherwise). A running job gets its token cancelled and stops at its next check. 202 |
 
 Not in v1: change a cron, delete history, bulk actions (§15).
+
+### Operator actions: recorded before dispatch, dispatched once (PR 9 review R2)
+
+Run, run at, retry and cancel go through `JobSubmissionProcessor`. The HTTP idempotency filter (BB.Web) alone was not enough: it saves the response after the handler, so a pod that died after Hangfire took the job left nothing, and a replay after the claim expired created a second run with a new operation ID.
+
+1. **Record.** After the 404 and input checks, the action is committed to `JOB_SUBMISSIONS` (§7) with the caller, action, target, request fingerprint, trace ID and, for a start, the operation ID the run will get. Same caller + action + key with another fingerprint: **422** `idempotency.key-reused`. Already finished: its answer again (202 with the same run ID, or the same 409/404).
+2. **Lock.** The row is locked (`SELECT … FOR UPDATE NOWAIT` in its own transaction). Busy (another request, or the reconciler of another pod): **409** `idempotency.in-progress` with `Retry-After: 1`, the same answer the HTTP filter gives.
+3. **Reconcile, then dispatch.** Before creating anything, an earlier attempt is looked for: Hangfire's marker hash `bb-jobs:submission:{id}` (written by `JobSubmissionStateFilter` in the transaction that commits the job's state, so it exists exactly when Hangfire accepted the action; expires after 30 days), then for a start a `JOB_RUNS` row with the submission's operation ID that Hangfire still has (or that already ran). Found: that run, nothing dispatched. Not found: the action is handed to Hangfire inside the marker's scope (retry and cancel re-check the run's state rules first).
+4. **Complete.** The row moves to `Accepted` (run ID) or `Rejected` (status, code, reason) **in the same transaction as its audit entry** (§11), and commits. If that commit fails after Hangfire accepted the action, the operator still gets the 202 and the row stays pending.
+
+A pending submission is finished by the replay of its key or by `JobSubmissionReconciler` (a hosted service on every worker pod, every `Jobs:Submissions:ReconcileInterval` = 30 s, rows older than `ReconcileAfter` = 10 s, `ReconcileBatchSize` = 50), the same way: the row lock and the marker mean nothing is dispatched twice. A recorded action that never reached Hangfire is carried out by the reconciler (the operator asked for it). Pause and resume need none of this: their `JOB_SCHEDULES` change and audit entry already commit together.
+
+Known edge: the row lock lives in the request's Oracle session. If that session's connection were lost while the request still ran (not a pod death, which ends the session), another pod could take the lock before the first dispatch and, finding no marker yet, dispatch a second time. Hangfire's own transaction cannot hold our row lock, so this window cannot be closed without moving the marker check into the storage.
 
 ---
 
@@ -347,7 +362,8 @@ Clusters: `sales-worker` → `http://sales-worker:8080/` (Development: `http://l
 - Permissions per service, declared by the API (D13): `Sales.Jobs.View` ("View background jobs" / "عرض المهام الخلفية"), `Sales.Jobs.Manage` ("Manage background jobs" / "إدارة المهام الخلفية"); same for Inventory.
 - The worker authenticates every request (`AddPlatformAuthentication`) and checks the permission per endpoint; `VerifyEveryEndpointRequiresAPermission()` runs at start.
 - The worker is reachable only inside the cluster (no ingress); the browser reaches it only through `Web.Bff`.
-- Operator actions (run, run at, pause, resume, retry, cancel) are audited through `Platform.Audit.Client` (actor, service, definition, run ID, action, outcome), in the same outbox transaction as the `JOB_SCHEDULES` change where there is one.
+- Operator actions (run, run at, pause, resume, retry, cancel) are audited through `Platform.Audit.Client` (actor, service, definition, run ID, action, outcome), in the same outbox transaction as the `JOB_SCHEDULES` change where there is one. Since PR 9 review R2, run, run at, retry and cancel record actor, action, target and correlation ID in `JOB_SUBMISSIONS` **before** dispatch, and their audit entry is written in the transaction that completes the submission (§8 "Operator actions"), under the submission's ID (`AuditRecorder.Record(..., entryId, actor, correlationId)`), with the operator as actor and the request's trace ID even when the reconciler writes it later. So an accepted action has exactly one audit entry: a failed audit write leaves the submission pending, and the replay or the reconciler completes it without dispatching again. Delivery to the Audit service is the outbox (at least once) and Audit stores a record under its entry ID, so a redelivery never makes a second record. Rejections found before the submission (unknown definition or run, invalid input, manual run disabled) are audited at once, as before.
+- The worker's in-progress answer (`409`, `codes: ["idempotency.in-progress"]`, `Retry-After`) is not a refusal: the React actions keep their `Idempotency-Key`, wait `Retry-After` and send the same request again (§10, `idempotentActionOptions` in `shared/api/idempotency.ts`); any other 4xx ends the action and the next press gets a new key.
 - Job input is validated against the definition (type, range) before anything is enqueued. Inputs and error messages shown to users never contain secrets or stack traces; full details are in the logs under the error id.
 - Jobs run without a user. When a run was started by an operator, `REQUESTED_BY` is recorded; the job's business writes are attributed to a system actor `job:<definitionId>` (audit `ActorType = System`).
 
@@ -1469,6 +1485,16 @@ Seen during the checks (also in §15):
   (also failed once alone, then passed twice), `BB.Caching.Tests.RedisDownTests.Memory_still_caches_hits` and
   `BB.Observability.Tests.ElasticsearchUnavailableTests` (the known J5 timing flake).
 
+#### As built (PR 9 review R2, 2026-12-11)
+
+Findings 2, 8 and 5 of `docs/PR-9-BACKGROUND-JOBS-REVIEW.md`.
+
+- **Durable submissions (finding 2).** `JOB_SUBMISSIONS` (`BB.Jobs/Management/JobSubmission.cs`, applied by `ApplyJobHistory()`), migration `AddJobSubmissions` in Sales and Inventory (also adds `IX_JOB_RUNS_OPERATION`); `EfJobSubmissionStore` (record, `FOR UPDATE NOWAIT` lock, complete), `JobSubmissionMarker` + `JobSubmissionStateFilter` (the Hangfire hash written in the job's state transaction), `JobSubmissionProcessor` (§8 steps), `JobSubmissionReconciler` (hosted, `Jobs:Submissions`). `StartRun`, `Retry` and `Cancel` use the processor; `AuditDoneAsync` is gone. Retry and cancel are submissions too: a retry creates work, and a replayed cancel or retry should get its first answer, not a 409 about the state it caused.
+- **Audit intent (finding 8).** The submission row is the intent; the entry is written with the completion, under the submission's ID. `AuditRecorder.Record` takes an optional `entryId`, `actor` and `correlationId`; `AuditRecorder.CurrentActor()` is public.
+- **In-progress code (finding 5).** `BB.Web` `IdempotencyProblems`: `idempotency.in-progress` (409, `Retry-After: 1`) and `idempotency.key-reused` (422), used by the HTTP filter and by the processor. Frontend: `ApiError.retryAfterMs`, `isIdempotencyInProgress`, `idempotentActionOptions` (up to 5 in-progress retries after `Retry-After`, then the error with the key kept) in `useDefinitionActions` and `useRunActionMutation`. orval `jobs` client regenerated (only the start route's description changed).
+- **Tests.** `JobSubmissionRecoveryTests` (Oracle, real Hangfire server; a hook throws at the boundary and the HTTP claim is kept as a dead pod leaves it, 2 s claim timeout): start interrupted after Hangfire accepted → 409 in progress, then the replay gets the same run, one `JOB_RUNS` row, one execution, one audit entry, and 422 for another body both from the HTTP store and, after it forgot the key, from the submission; start interrupted before dispatch → the reconciler runs it once, the replay gets that run, the audit entry has the operator and the request's trace ID; retry interrupted after dispatch → replay is 202, attempt 2, no third attempt; audit write broken after an accepted run → 202, nothing audited, restored → one reconciler round writes exactly one entry, the run is not reapplied. Three of the four fail (duplicate run, or 409) with the marker and operation-ID lookup turned off. `BB.Web.Tests` check the codes and `Retry-After`; Vitest: lost answer → in-progress 409 → 202 with one key, a new key after success, a new key after a business 409, the key kept when the retries run out.
+- Applied to the local SALES and INVENTORY schemas with each worker's `--migrate`; `Sales.Worker` then ran its reconciler rounds against the table without errors.
+
 ---
 
 ## 15. Still open
@@ -1484,6 +1510,7 @@ Seen during the checks (also in §15):
 | Realtime instead of polling | Workers write a "jobs changed" realtime message through the outbox; React invalidates queries (CACHING-REALTIME-PLAN §6). After J7 |
 | Platform jobs | `AuditRetentionJob`, `SnapshotReconciler` could move to the same model (an `Audit.Worker`) later |
 | Payments.Worker | When Payments has its first job |
+| Submission lock and a lost DB connection | §8 "Operator actions", known edge: a request whose Oracle session dies while the request goes on could let another pod dispatch the same submission. Closing it needs the marker check inside the Hangfire storage transaction |
 | Pause/resume across pods | Pause/resume saves the flag and then syncs Hangfire on the pod that took the request. Two operators pausing and resuming at the same moment on two pods can leave Hangfire out of step with the flag until the next sync, at the next pod start. The pause flag in `JOB_SCHEDULES` is always right, but meanwhile a paused job could still fire on schedule (the dispatcher does not check the flag). A distributed lock around the sync, or a paused check in the dispatcher, would close it |
 | All input errors in one reply | `JobInputSchema.Read` reports in stages: shape (unknown/null/missing fields), then the first JSON type error, then DataAnnotations ranges. The J7 form checks the same rules first; a per-field type check before deserializing would list everything at once |
 | Run details after an operator retry | Retrying a run that used all its automatic retries shows "Attempt 4 of 3" (seen in J8). Show the operator attempts apart (e.g. "Attempt 4 (retry by operator)") or the max as attempts so far |

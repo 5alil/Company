@@ -423,7 +423,7 @@ export const getStartJobRunUrl = (service: string,
 }
 
 /**
- * Validates `input` against the definition's input fields (errors keyed `input.<field>`). Without `runAtUtc` the run is queued now; with it, the run waits until then (at most a year ahead). 202 with the run id and its status URL. 409: the definition cannot be run by hand. The same Idempotency-Key returns the same run.
+ * Validates `input` against the definition's input fields (errors keyed `input.<field>`). Without `runAtUtc` the run is queued now; with it, the run waits until then (at most a year ahead). 202 with the run id and its status URL. 409: the definition cannot be run by hand. The same Idempotency-Key returns the same run, also after a lost response or a worker restart (the action is recorded before it is dispatched, and dispatched once).
  * @summary Run a job now or at a time
  */
 export const startJobRun = async (service: string,
@@ -478,7 +478,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type StartJobRunMutationVariables = {service: string;id: string;data: StartJobRunRequest}
 
     /**
- * Validates `input` against the definition's input fields (errors keyed `input.<field>`). Without `runAtUtc` the run is queued now; with it, the run waits until then (at most a year ahead). 202 with the run id and its status URL. 409: the definition cannot be run by hand. The same Idempotency-Key returns the same run.
+ * Validates `input` against the definition's input fields (errors keyed `input.<field>`). Without `runAtUtc` the run is queued now; with it, the run waits until then (at most a year ahead). 202 with the run id and its status URL. 409: the definition cannot be run by hand. The same Idempotency-Key returns the same run, also after a lost response or a worker restart (the action is recorded before it is dispatched, and dispatched once).
  * @summary Run a job now or at a time
  */
 export const useStartJobRun = <TError = HttpValidationProblemDetails | ProblemDetails,

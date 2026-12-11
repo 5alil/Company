@@ -47,6 +47,8 @@ public sealed class JobRunConfiguration : IEntityTypeConfiguration<JobRun>
         // The management API lists runs by definition or by state, newest first (§8).
         builder.HasIndex(r => new { r.DefinitionId, r.CreatedAtUtc }).HasDatabaseName("IX_JOB_RUNS_DEFINITION");
         builder.HasIndex(r => new { r.State, r.CreatedAtUtc }).HasDatabaseName("IX_JOB_RUNS_STATE");
+        // An interrupted submission looks its run up by the operation id it chose before dispatch (§8).
+        builder.HasIndex(r => r.OperationId).HasDatabaseName("IX_JOB_RUNS_OPERATION");
     }
 
     internal static DateTime Utc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
@@ -95,7 +97,7 @@ public sealed class JobScheduleConfiguration : IEntityTypeConfiguration<JobSched
 public static class JobHistoryModelBuilderExtensions
 {
     /// <summary>
-    /// Applies JOB_RUNS, JOB_RUN_EVENTS and JOB_SCHEDULES to the service's DbContext (in <c>OnModelCreating</c>), so its
+    /// Applies JOB_RUNS, JOB_RUN_EVENTS, JOB_SCHEDULES and JOB_SUBMISSIONS to the service's DbContext (in <c>OnModelCreating</c>), so its
     /// next EF migration creates them. The worker's overlap locks also need JOB_LOCK rows:
     /// <c>modelBuilder.ApplyConfiguration(new JobLockConfiguration(PlatformJobs.LockNames(...)))</c>.
     /// </summary>
@@ -104,6 +106,7 @@ public static class JobHistoryModelBuilderExtensions
         modelBuilder.ApplyConfiguration(new JobRunConfiguration());
         modelBuilder.ApplyConfiguration(new JobRunEventConfiguration());
         modelBuilder.ApplyConfiguration(new JobScheduleConfiguration());
+        modelBuilder.ApplyConfiguration(new Management.JobSubmissionConfiguration());
         return modelBuilder;
     }
 }

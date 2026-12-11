@@ -36,13 +36,22 @@ public sealed class AuditRecorder(
     /// <param name="entityLabel">A readable name, e.g. the job definition id.</param>
     /// <param name="operation">One of <see cref="AuditOperations"/>.</param>
     /// <param name="changes">The facts: property → new value (old value for a state that changed).</param>
+    /// <param name="entryId">
+    /// The entry's id; null: a new one. Give a stable one when the entry may be recorded later than its action (by a
+    /// reconciler): Audit stores a record under its entry id, so the entry stays one even if it is ever sent twice.
+    /// </param>
+    /// <param name="actor">Who acted; null: <see cref="CurrentActor"/>. Give it when the entry is recorded outside the request.</param>
+    /// <param name="correlationId">The request's trace id; null: the current one.</param>
     public AuditEntryRecorded Record(
         DbContext context,
         string entityType,
         string entityId,
         string? entityLabel,
         string operation,
-        IReadOnlyList<AuditPropertyChange> changes)
+        IReadOnlyList<AuditPropertyChange> changes,
+        Guid? entryId = null,
+        AuditActor? actor = null,
+        string? correlationId = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentException.ThrowIfNullOrWhiteSpace(entityType);
@@ -55,17 +64,20 @@ public sealed class AuditRecorder(
 
         var service = options.Value.ServiceName;
         var entry = new AuditEntryRecorded(
-            Guid.NewGuid(),
+            entryId ?? Guid.NewGuid(),
             service,
             entityType,
             entityId,
             ChangeExtractor.Cut(entityLabel, ChangeExtractor.MaxLabelLength),
             operation,
             [.. changes.Select(c => new AuditPropertyChange(c.Property, ChangeExtractor.Cut(c.OldValue, MaxValueLength), ChangeExtractor.Cut(c.NewValue, MaxValueLength)))],
-            AuditContext.CurrentActor(services, service),
-            AuditContext.CurrentCorrelationId(),
+            actor ?? AuditContext.CurrentActor(services, service),
+            correlationId ?? AuditContext.CurrentCorrelationId(),
             timeProvider.GetUtcNow().UtcDateTime);
         writer.Write(context, entry);
         return entry;
     }
+
+    /// <summary>The signed-in user of the request (display name copied), or the service as a system actor.</summary>
+    public AuditActor CurrentActor() => AuditContext.CurrentActor(services, options.Value.ServiceName);
 }

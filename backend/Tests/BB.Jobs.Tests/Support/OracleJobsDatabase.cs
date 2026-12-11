@@ -100,7 +100,8 @@ public sealed class TestJobsDbContext(DbContextOptions<TestJobsDbContext> option
 {
     public static readonly string[] Tables =
     [
-        JobRunConfiguration.TableName, JobRunEventConfiguration.TableName, JobScheduleConfiguration.TableName, JobLockConfiguration.TableName,
+        JobRunConfiguration.TableName, JobRunEventConfiguration.TableName, JobScheduleConfiguration.TableName, Management.JobSubmissionConfiguration.TableName,
+        JobLockConfiguration.TableName,
         OutboxTable, IdempotencyRecordConfiguration.TableName,
     ];
 

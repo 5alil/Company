@@ -57,7 +57,9 @@ public sealed class JobsApiTestHost : IAsyncDisposable
 
     public JobRecorder Recorder => Services.GetRequiredService<JobRecorder>();
 
-    public static async Task<JobsApiTestHost> CreateAsync(Action<JobsBuilder> configure, ITestOutputHelper? output = null, Dictionary<string, string?>? settings = null)
+    /// <param name="services">Changes to the worker's services after its own registrations (test doubles).</param>
+    public static async Task<JobsApiTestHost> CreateAsync(
+        Action<JobsBuilder> configure, ITestOutputHelper? output = null, Dictionary<string, string?>? settings = null, Action<IServiceCollection>? services = null)
     {
         var prefix = OracleJobsDatabase.NewPrefix();
         var logs = new CapturingLoggerProvider();
@@ -87,6 +89,7 @@ public sealed class JobsApiTestHost : IAsyncDisposable
         builder.Services.AddSingleton<TestPermissions>();
         builder.Services.AddSingleton<IPermissionChecker>(sp => sp.GetRequiredService<TestPermissions>());
         builder.Services.AddSingleton<IAuthorizationHandler, TestPermissionHandler>();
+        services?.Invoke(builder.Services);
 
         var app = builder.Build();
         app.UseExceptionHandler();

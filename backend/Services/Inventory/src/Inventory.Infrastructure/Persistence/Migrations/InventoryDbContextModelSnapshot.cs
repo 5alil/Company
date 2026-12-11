@@ -211,6 +211,9 @@ namespace Inventory.Infrastructure.Persistence.Migrations
                     b.HasKey("RunId")
                         .HasName("PK_JOB_RUNS");
 
+                    b.HasIndex("OperationId")
+                        .HasDatabaseName("IX_JOB_RUNS_OPERATION");
+
                     b.HasIndex("DefinitionId", "CreatedAtUtc")
                         .HasDatabaseName("IX_JOB_RUNS_DEFINITION");
 
@@ -296,6 +299,121 @@ namespace Inventory.Infrastructure.Persistence.Migrations
                         .HasName("PK_JOB_SCHEDULES");
 
                     b.ToTable("JOB_SCHEDULES", "INVENTORY");
+                });
+
+            modelBuilder.Entity("BB.Jobs.Management.JobSubmission", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("ID");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .IsUnicode(false)
+                        .HasColumnType("VARCHAR2(20)")
+                        .HasColumnName("ACTION");
+
+                    b.Property<string>("Caller")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("NVARCHAR2(200)")
+                        .HasColumnName("CALLER");
+
+                    b.Property<string>("CallerName")
+                        .HasMaxLength(200)
+                        .HasColumnType("NVARCHAR2(200)")
+                        .HasColumnName("CALLER_NAME");
+
+                    b.Property<DateTime?>("CompletedAtUtc")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("COMPLETED_AT_UTC");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("CREATED_AT_UTC");
+
+                    b.Property<string>("DefinitionId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .IsUnicode(false)
+                        .HasColumnType("VARCHAR2(100)")
+                        .HasColumnName("DEFINITION_ID");
+
+                    b.Property<string>("Fingerprint")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .IsUnicode(false)
+                        .HasColumnType("VARCHAR2(64)")
+                        .HasColumnName("FINGERPRINT");
+
+                    b.Property<Guid>("OperationId")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("OPERATION_ID");
+
+                    b.Property<string>("RequestJson")
+                        .HasColumnType("NCLOB")
+                        .HasColumnName("REQUEST_JSON");
+
+                    b.Property<string>("RequestKeyHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .IsUnicode(false)
+                        .HasColumnType("VARCHAR2(64)")
+                        .HasColumnName("REQUEST_KEY_HASH");
+
+                    b.Property<string>("ResultCode")
+                        .HasMaxLength(100)
+                        .IsUnicode(false)
+                        .HasColumnType("VARCHAR2(100)")
+                        .HasColumnName("RESULT_CODE");
+
+                    b.Property<string>("ResultDetail")
+                        .HasMaxLength(1000)
+                        .HasColumnType("NVARCHAR2(1000)")
+                        .HasColumnName("RESULT_DETAIL");
+
+                    b.Property<int?>("ResultStatus")
+                        .HasColumnType("NUMBER(10)")
+                        .HasColumnName("RESULT_STATUS");
+
+                    b.Property<string>("RunId")
+                        .HasMaxLength(64)
+                        .IsUnicode(false)
+                        .HasColumnType("VARCHAR2(64)")
+                        .HasColumnName("RUN_ID");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .IsUnicode(false)
+                        .HasColumnType("VARCHAR2(20)")
+                        .HasColumnName("STATE");
+
+                    b.Property<string>("Target")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .IsUnicode(false)
+                        .HasColumnType("VARCHAR2(100)")
+                        .HasColumnName("TARGET");
+
+                    b.Property<string>("TraceId")
+                        .HasMaxLength(32)
+                        .IsUnicode(false)
+                        .HasColumnType("VARCHAR2(32)")
+                        .HasColumnName("TRACE_ID");
+
+                    b.HasKey("Id")
+                        .HasName("PK_JOB_SUBMISSIONS");
+
+                    b.HasIndex("State", "CreatedAtUtc")
+                        .HasDatabaseName("IX_JOB_SUBMISSIONS_STATE");
+
+                    b.HasIndex("Caller", "Action", "RequestKeyHash")
+                        .IsUnique()
+                        .HasDatabaseName("UX_JOB_SUBMISSIONS_KEY");
+
+                    b.ToTable("JOB_SUBMISSIONS", "INVENTORY");
                 });
 
             modelBuilder.Entity("BB.Messaging.Outbox.OutboxLock", b =>

@@ -66,6 +66,24 @@ internal sealed class JobsOptionsValidator : IValidateOptions<JobsOptions>
             errors.Add($"'{section}:History:{nameof(JobHistorySettings.ProgressInterval)}' must not be negative.");
         }
 
+        var submissions = options.Submissions;
+        Positive(errors, submissions.ReconcileInterval, $"{section}:Submissions:{nameof(JobSubmissionSettings.ReconcileInterval)}");
+        if (submissions.ReconcileAfter < TimeSpan.Zero)
+        {
+            errors.Add($"'{section}:Submissions:{nameof(JobSubmissionSettings.ReconcileAfter)}' must not be negative.");
+        }
+
+        if (submissions.ReconcileBatchSize is < 1 or > 1000)
+        {
+            errors.Add($"'{section}:Submissions:{nameof(JobSubmissionSettings.ReconcileBatchSize)}' must be between 1 and 1,000.");
+        }
+
+        // A replay of an Idempotency-Key must find its submission at least as long as the HTTP store keeps the key.
+        if (submissions.Retention < TimeSpan.FromDays(1))
+        {
+            errors.Add($"'{section}:Submissions:{nameof(JobSubmissionSettings.Retention)}' must be at least one day.");
+        }
+
         return errors.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(errors);
     }
 

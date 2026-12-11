@@ -21,7 +21,9 @@ namespace BB.Web.Idempotency;
 /// <list type="bullet">
 /// <item>The key is scoped to the user and the path: two users, or two paths, never share one.</item>
 /// <item>The same key with a different request (body, route values) → 422.</item>
-/// <item>The same key while the first request still runs → 409, try again shortly.</item>
+/// <item>The same key while the first request still runs → 409 with <c>Retry-After</c> and the code
+/// <see cref="IdempotencyProblems.InProgressCode"/>: send the same request with the same key again after the delay
+/// (a client must keep its key for that answer).</item>
 /// <item>5xx and exceptions are not kept: a retry runs again. Everything else (201, 400, 409 …) is.</item>
 /// <item>No header → the endpoint runs as before (the key is optional), unless the endpoint requires one
 /// (<c>WithIdempotency(required: true)</c>, e.g. the job management API): then 400.</item>
@@ -60,8 +62,9 @@ public static class IdempotencyEndpointExtensions
                 In = ParameterLocation.Header,
                 Required = required,
                 Description = (required ? "Required. " : string.Empty) + "One value per submit (a UUID), the same when that submit is retried. The first response is "
-                    + "kept for 24 h and returned again for the same key (`Idempotent-Replayed: true`). 409: a request with "
-                    + "this key is still running. 422: the key was used with a different request.",
+                    + "kept for 24 h and returned again for the same key (`Idempotent-Replayed: true`). 409 with code "
+                    + "`idempotency.in-progress` and `Retry-After`: a request with this key is still running; send it again, with "
+                    + "the same key, after that many seconds. 422 (`idempotency.key-reused`): the key was used with a different request.",
                 Schema = new OpenApiSchema { Type = JsonSchemaType.String, MaxLength = MaxKeyLength },
             });
             return Task.CompletedTask;
@@ -128,16 +131,9 @@ public static class IdempotencyEndpointExtensions
             case IdempotencyClaimStatus.Completed:
                 return new ReplayResult(claim.Response!);
             case IdempotencyClaimStatus.InProgress:
-                http.Response.Headers.RetryAfter = "1";
-                return TypedResults.Problem(
-                    statusCode: StatusCodes.Status409Conflict,
-                    title: "A request with this Idempotency-Key is still running.",
-                    detail: "Send it again in a moment to get its response.");
+                return IdempotencyProblems.InProgress(http.Response);
             case IdempotencyClaimStatus.Mismatch:
-                return TypedResults.Problem(
-                    statusCode: StatusCodes.Status422UnprocessableEntity,
-                    title: "This Idempotency-Key was used with a different request.",
-                    detail: "Use a new key for a new request.");
+                return IdempotencyProblems.KeyReused();
         }
 
         object? result;
@@ -248,4 +244,42 @@ public static class IdempotencyEndpointExtensions
             await http.Body.WriteAsync(response.Body, httpContext.RequestAborted);
         }
     }
+}
+
+/// <summary>
+/// The two answers of an <c>Idempotency-Key</c> that cannot run now, with stable problem codes (in <c>codes</c>, as
+/// every BB.Web problem carries them), so a client can tell them from the endpoint's own 409 / 422.
+/// </summary>
+public static class IdempotencyProblems
+{
+    /// <summary>409: a request with the key is still running. Keep the key and send the request again after <c>Retry-After</c>.</summary>
+    public const string InProgressCode = "idempotency.in-progress";
+
+    /// <summary>422: the key was used with a different request. Use a new key for a new request.</summary>
+    public const string KeyReusedCode = "idempotency.key-reused";
+
+    /// <summary>Seconds of the in-progress answer's <c>Retry-After</c>.</summary>
+    public const int RetryAfterSeconds = 1;
+
+    /// <summary>409 <see cref="InProgressCode"/>; sets <c>Retry-After</c> on <paramref name="response"/>.</summary>
+    public static ProblemHttpResult InProgress(HttpResponse response)
+    {
+        ArgumentNullException.ThrowIfNull(response);
+        response.Headers.RetryAfter = RetryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return Problem(
+            StatusCodes.Status409Conflict,
+            "A request with this Idempotency-Key is still running.",
+            "Send it again, with the same Idempotency-Key, after the Retry-After delay to get its response.",
+            InProgressCode);
+    }
+
+    /// <summary>422 <see cref="KeyReusedCode"/>.</summary>
+    public static ProblemHttpResult KeyReused() => Problem(
+        StatusCodes.Status422UnprocessableEntity,
+        "This Idempotency-Key was used with a different request.",
+        "Use a new key for a new request.",
+        KeyReusedCode);
+
+    private static ProblemHttpResult Problem(int status, string title, string detail, string code) =>
+        TypedResults.Problem(new ProblemDetails { Status = status, Title = title, Detail = detail, Extensions = { ["codes"] = new[] { code } } });
 }
