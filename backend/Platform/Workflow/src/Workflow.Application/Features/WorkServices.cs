@@ -6,13 +6,46 @@ using Workflow.Application.Ports;
 using Workflow.Domain;
 using Workflow.Domain.Data;
 using Workflow.Domain.Definitions;
+using Workflow.Domain.Definitions.Model;
 using Workflow.Domain.Engine;
 
 namespace Workflow.Application.Features;
 
 /// <summary>What a person does with tasks: list, open, claim, release, complete.</summary>
-public sealed class TaskService(IWorkflowStore store, CaseRunner runner)
+public sealed class TaskService(IWorkflowStore store, CaseRunner runner, DefinitionCache definitions)
 {
+    /// <summary>The distribution round gives a waiting task of a push queue to the next free person; false when nobody is.</summary>
+    public async Task<bool> AllocateAsync(Guid taskId, CancellationToken cancellationToken)
+    {
+        if (await store.CaseIdOfTaskAsync(taskId, cancellationToken) is not { } caseId)
+        {
+            return false;
+        }
+
+        var result = await runner.RunAsync(caseId, null, null, (context, work) => CaseEngine.Allocate(context, work, taskId), cancellationToken);
+        return result.IsSuccess && result.Value.Work.Tasks.Any(task => task.Id == taskId && task.Assignee is not null);
+    }
+
+    /// <summary>For who administers tasks: the open tasks, of every definition, of one, or of one of its queues.</summary>
+    public async Task<IReadOnlyList<TaskDto>> OpenAsync(string? definitionKey, string? queueCode, int take, CancellationToken cancellationToken) =>
+        [.. (await store.ListOpenTasksAsync(definitionKey, queueCode, Math.Clamp(take, 1, 200), cancellationToken)).Select(task => TaskDto.Of(task))];
+
+    /// <summary>The queues of the published definitions, with what waits in each and what is held.</summary>
+    public async Task<IReadOnlyList<QueueDto>> QueuesAsync(CancellationToken cancellationToken)
+    {
+        var counts = (await store.QueueCountsAsync(cancellationToken)).ToDictionary(row => (row.DefinitionKey, row.QueueCode), row => (row.Ready, row.Held));
+        return [.. (await store.ListDefinitionsAsync(cancellationToken))
+            .Where(definition => definition.Status == DefinitionStatus.Published)
+            .OrderBy(definition => definition.Key, StringComparer.Ordinal).ThenBy(definition => definition.Scope, StringComparer.Ordinal)
+            .SelectMany(definition => definitions.Compile(definition).Document.Queues.OrEmpty().Select(queue =>
+            {
+                var (ready, held) = counts.GetValueOrDefault((definition.Key, queue.Code));
+                return new QueueDto(
+                    definition.Key, definition.Scope, queue.Code, queue.Name.En, queue.Name.Ar,
+                    queue.EffectiveDistribution.ToString(), queue.CapacityPerPerson, ready, held);
+            }))];
+    }
+
     public async Task<IReadOnlyList<TaskDto>> ListAsync(TaskView view, Guid subject, int take, CancellationToken cancellationToken)
     {
         var actor = await runner.ActorAsync(subject, cancellationToken);

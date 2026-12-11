@@ -18,6 +18,7 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
     public const string Timers = "timers";
     public const string Messages = "messages";
     public const string Retention = WorkflowJobs.Retention;
+    public const string Distribution = "distribution";
 
     /// <summary>How many closed trees one pass deletes; the next pass takes the next ones.</summary>
     private const int RetentionTrees = 200;
@@ -28,6 +29,7 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
     [
         new(Timers, options.Workers.TimerPollSeconds, "Fires the timers that are due: timer transitions, task deadlines, escalation entries, job timeouts and job retries."),
         new(Messages, options.Messages.PendingPassSeconds, "Drops the kept messages that expired, and gives the ones kept for a business key to the case that opened for it."),
+        new(Distribution, options.Distribution.PassSeconds, "Gives the waiting tasks of push queues to the people who are free, the most urgent first."),
         new(Retention, 3600, "Deletes what the Retention settings no longer keep: closed cases with all their rows, technical rows, resolved incidents. One pod at a time."),
     ];
 
@@ -36,6 +38,7 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
         Timers => await FireDueTimersAsync(cancellationToken),
         Messages => await OfferKeptMessagesAsync(cancellationToken),
         Retention => await SweepAsync(cancellationToken),
+        Distribution => await DistributeAsync(cancellationToken),
         _ => null,
     };
 
@@ -129,6 +132,35 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
         }
 
         return adopted;
+    }
+
+    /// <summary>
+    /// Gives the tasks of push queues that have nobody to the people who are free now. Each task in its own unit of
+    /// work: of two pods that try the same task, the row version of its case lets one through. Answers how many
+    /// tasks found their person.
+    /// </summary>
+    public async Task<int> DistributeAsync(CancellationToken cancellationToken)
+    {
+        var waiting = await InScopeAsync(store => store.TasksAwaitingAllocationAsync(options.Distribution.BatchPerQueue, cancellationToken));
+        var given = 0;
+        foreach (var (taskId, caseId) in waiting)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                await using var unit = scopes.CreateAsyncScope();
+                if (await unit.ServiceProvider.GetRequiredService<TaskService>().AllocateAsync(taskId, cancellationToken))
+                {
+                    given++;
+                }
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                logger.LogDebug("Case {CaseId} changed meanwhile; task {TaskId} waits for the next distribution round", caseId, taskId);
+            }
+        }
+
+        return given;
     }
 
     /// <summary>

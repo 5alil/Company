@@ -59,12 +59,19 @@ public sealed class CompiledDefinition
             .SelectMany(rule => rule.Groups.OrEmpty())
             .Select(group => group.Qualified(document.Owner))
             .Distinct(StringComparer.Ordinal)];
+        LoadedQueues = [.. document.Queues.OrEmpty().Where(queue => queue.IsPush || queue.CapacityPerPerson is not null).Select(queue => queue.Code)];
         UsesBusinessTime = document.Steps.Any(step => step.Task is { EffectiveBusinessTime: true })
             || document.Transitions.Any(transition => transition.EffectiveBusinessTime);
     }
 
-    /// <summary>The groups (`source:CODE`) whose people a notify effect or an escalation entry names one by one.</summary>
+    /// <summary>
+    /// The groups (`source:CODE`) whose people the engine has to know one by one: the recipients of a notify effect
+    /// or an escalation entry, and the people a push queue distributes its tasks among.
+    /// </summary>
     public IReadOnlyList<string> RecipientGroups { get; }
+
+    /// <summary>The queues whose loads the engine reads: the ones that distribute, and the ones that limit what a person holds.</summary>
+    public IReadOnlyList<string> LoadedQueues { get; }
 
     /// <summary>True when a deadline of the definition is counted in working hours.</summary>
     public bool UsesBusinessTime { get; }
@@ -90,6 +97,23 @@ public sealed class CompiledDefinition
         foreach (var notify in document.Transitions.SelectMany(transition => transition.Effects.OrEmpty()).OfType<NotifyEffect>())
         {
             yield return notify.To;
+        }
+
+        foreach (var queue in document.Queues.OrEmpty().Where(queue => queue.IsPush))
+        {
+            yield return queue.Audience;
+            foreach (var block in document.Steps.Select(step => step.Task).Where(task => task is not null && task.Queue == queue.Code))
+            {
+                if (block!.Actors is { } actors)
+                {
+                    yield return actors;
+                }
+
+                if (block.Fallback is { } fallback)
+                {
+                    yield return fallback;
+                }
+            }
         }
     }
 

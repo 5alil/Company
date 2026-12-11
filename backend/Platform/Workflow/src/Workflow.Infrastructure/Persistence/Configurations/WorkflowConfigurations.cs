@@ -179,6 +179,7 @@ internal sealed class WorkTaskConfiguration : IEntityTypeConfiguration<WorkTask>
         builder.HasIndex(t => t.CaseId).HasDatabaseName("IX_TASKS_CASE");
         builder.HasIndex(t => new { t.Assignee, t.Status }).HasDatabaseName("IX_TASKS_ASSIGNEE");
         builder.HasIndex(t => new { t.Status, t.Priority, t.CreatedAt }).HasDatabaseName("IX_TASKS_STATUS");
+        builder.HasIndex(t => new { t.DefinitionKey, t.QueueCode, t.Assignee }).HasDatabaseName("IX_TASKS_QUEUE");
         Columns.Conventions(builder, (nameof(WorkTask.DefinitionKey), "DEF_KEY"), (nameof(WorkTask.Version), "ROW_VERSION"));
 
         builder.OwnsMany(t => t.Candidates, candidate =>

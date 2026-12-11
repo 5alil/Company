@@ -113,6 +113,18 @@ public interface IWorkflowStore
 
     Task<IReadOnlyList<WorkTask>> ListTasksAsync(TaskView view, Actor actor, int take, CancellationToken cancellationToken);
 
+    /// <summary>What each person has of one queue: the tasks they hold, and when one of its tasks was last given to them.</summary>
+    Task<IReadOnlyDictionary<Guid, QueueLoad>> QueueLoadsAsync(string definitionKey, string queueCode, CancellationToken cancellationToken);
+
+    /// <summary>The tasks of push queues that have nobody yet, in running cases: the most urgent first.</summary>
+    Task<IReadOnlyList<(Guid TaskId, Guid CaseId)>> TasksAwaitingAllocationAsync(int take, CancellationToken cancellationToken);
+
+    /// <summary>The open tasks, the most urgent first: every one, or those of one definition, or of one of its queues.</summary>
+    Task<IReadOnlyList<WorkTask>> ListOpenTasksAsync(string? definitionKey, string? queueCode, int take, CancellationToken cancellationToken);
+
+    /// <summary>How many tasks wait in each queue and how many are held, by definition key and queue code.</summary>
+    Task<IReadOnlyList<(string DefinitionKey, string QueueCode, int Ready, int Held)>> QueueCountsAsync(CancellationToken cancellationToken);
+
     /// <summary>The groups (`source:CODE`) of a person.</summary>
     Task<IReadOnlySet<string>> GroupsOfAsync(Guid subject, CancellationToken cancellationToken);
 

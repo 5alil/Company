@@ -87,6 +87,13 @@ public sealed class EngineContext
     /// <summary>The calendar of a definition of the tree, by definition id; a definition without one counts every hour.</summary>
     public IReadOnlyDictionary<Guid, WorkCalendar> Calendars { get; init; } = new Dictionary<Guid, WorkCalendar>();
 
+    /// <summary>
+    /// What each person has of the queues that distribute or limit their tasks, by <see cref="Distribution.QueueKey"/>,
+    /// as the store knew it when the command began.
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyDictionary<Guid, QueueLoad>> Workload { get; init; } =
+        new Dictionary<string, IReadOnlyDictionary<Guid, QueueLoad>>();
+
     /// <summary>The people of the groups (`source:CODE`) that a rule of the tree has to list one by one.</summary>
     public IReadOnlyDictionary<string, IReadOnlyList<Guid>> Members { get; init; } = new Dictionary<string, IReadOnlyList<Guid>>();
 }
@@ -404,31 +411,15 @@ public static class EngineSupport
     {
         ArgumentNullException.ThrowIfNull(document);
         var findings = new List<ValidationFinding>();
-        void NotYet(DefinitionPath path, string what) =>
-            findings.Add(ValidationFinding.Error(ValidationCodes.WF001, path, what + " is not supported by this version of the engine yet."));
-
-        for (var i = 0; i < document.Steps.Count; i++)
-        {
-            var step = document.Steps[i];
-            var path = DefinitionPath.Root.Property("steps").Index(i);
-            if (step.Task is { Assignment: TaskAssignment.Distribute or TaskAssignment.Retain })
-            {
-                NotYet(path.Property("task").Property("assignment"), "This assignment");
-            }
-        }
-
-        for (var i = 0; i < document.Transitions.Count; i++)
-        {
-            // Every transition form is run by this build.
-            _ = document.Transitions[i];
-        }
-
         var queues = document.Queues.OrEmpty();
         for (var i = 0; i < queues.Count; i++)
         {
-            if (queues[i].IsPush)
+            if (queues[i].ReturnAfterAbsence is not null)
             {
-                NotYet(DefinitionPath.Root.Property("queues").Index(i).Property("distribution"), "Automatic distribution");
+                findings.Add(ValidationFinding.Warning(
+                    ValidationCodes.WF001,
+                    DefinitionPath.Root.Property("queues").Index(i).Property("returnAfterAbsence"),
+                    "This version of the engine does not take a task back from a person who is away: 'returnAfterAbsence' is read and not acted on."));
             }
         }
 

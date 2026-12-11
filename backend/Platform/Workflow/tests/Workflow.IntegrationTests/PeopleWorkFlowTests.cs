@@ -221,7 +221,7 @@ public sealed class PeopleWorkFlowTests : IAsyncLifetime
         var operations = new Func<IServiceProvider, OperationsService>(services => services.GetRequiredService<OperationsService>());
 
         // The rounds are named, so another service can plan them; the pods need not start them themselves.
-        Assert.Equal(["timers", "messages", "retention"], (await In(services => Task.FromResult(operations(services).Rounds()))).Select(round => round.Name));
+        Assert.Equal(["timers", "messages", "distribution", "retention"], (await In(services => Task.FromResult(operations(services).Rounds()))).Select(round => round.Name));
         Assert.Same(_app.Services.GetRequiredService<IBackgroundRounds>(), Rounds());
 
         Assert.Equal(0, (await In(services => operations(services).RunRoundAsync("timers", default))).Value.Handled);

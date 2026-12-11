@@ -51,6 +51,9 @@ public sealed class WorkTask
     /// <summary>True: a candidate must claim the task before acting on it.</summary>
     public bool HolderOnly { get; internal set; }
 
+    /// <summary>True while a task of a push queue has nobody: the distribution round gives it to the next free person.</summary>
+    public bool AwaitsAllocation { get; internal set; }
+
     /// <summary>The code of the transition the task was completed with.</summary>
     public string? Outcome { get; internal set; }
 

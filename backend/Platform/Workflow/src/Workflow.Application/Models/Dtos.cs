@@ -163,6 +163,18 @@ public sealed record HistoryDto(
 }
 
 /// <summary>A background round of the service and how often it is meant to run.</summary>
+/// <summary>A queue of a published definition, with what waits in it and what is held.</summary>
+public sealed record QueueDto(
+    string DefinitionKey,
+    string Scope,
+    string Code,
+    string NameEn,
+    string NameAr,
+    string Distribution,
+    int? CapacityPerPerson,
+    int Ready,
+    int Held);
+
 public sealed record RoundDto(string Name, int EverySeconds, string Summary);
 
 /// <summary>What one run of a background round handled.</summary>

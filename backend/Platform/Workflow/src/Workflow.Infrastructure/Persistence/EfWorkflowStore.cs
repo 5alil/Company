@@ -315,6 +315,52 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyDictionary<Guid, QueueLoad>> QueueLoadsAsync(string definitionKey, string queueCode, CancellationToken cancellationToken)
+    {
+        var rows = await db.Tasks.AsNoTracking()
+            .Where(task => task.DefinitionKey == definitionKey && task.QueueCode == queueCode && task.Assignee != null)
+            .GroupBy(task => task.Assignee)
+            .Select(group => new
+            {
+                Person = group.Key,
+                Held = group.Count(task => task.Status == WorkTaskStatus.Reserved),
+                Last = group.Max(task => task.AssignedAt),
+            })
+            .ToListAsync(cancellationToken);
+        return rows.ToDictionary(row => row.Person!.Value, row => new QueueLoad(row.Held, row.Last));
+    }
+
+    public async Task<IReadOnlyList<(Guid TaskId, Guid CaseId)>> TasksAwaitingAllocationAsync(int take, CancellationToken cancellationToken) =>
+        [.. (await db.Tasks.AsNoTracking()
+            .Where(task => task.AwaitsAllocation && task.Status == WorkTaskStatus.Ready
+                && db.Cases.Any(@case => @case.Id == task.CaseId && @case.Status == CaseStatus.Running))
+            .OrderByDescending(task => task.Priority).ThenBy(task => task.CreatedAt)
+            .Take(take)
+            .Select(task => new { task.Id, task.CaseId })
+            .ToListAsync(cancellationToken)).Select(row => (row.Id, row.CaseId))];
+
+    public async Task<IReadOnlyList<WorkTask>> ListOpenTasksAsync(string? definitionKey, string? queueCode, int take, CancellationToken cancellationToken) =>
+        await db.Tasks.AsNoTracking()
+            .Where(task => (task.Status == WorkTaskStatus.Ready || task.Status == WorkTaskStatus.Reserved || task.Status == WorkTaskStatus.Suspended)
+                && (definitionKey == null || task.DefinitionKey == definitionKey)
+                && (queueCode == null || task.QueueCode == queueCode))
+            .OrderByDescending(task => task.Priority).ThenBy(task => task.CreatedAt)
+            .Take(take)
+            .ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<(string DefinitionKey, string QueueCode, int Ready, int Held)>> QueueCountsAsync(CancellationToken cancellationToken) =>
+        [.. (await db.Tasks.AsNoTracking()
+            .Where(task => task.QueueCode != null && (task.Status == WorkTaskStatus.Ready || task.Status == WorkTaskStatus.Reserved))
+            .GroupBy(task => new { task.DefinitionKey, task.QueueCode })
+            .Select(group => new
+            {
+                group.Key.DefinitionKey,
+                group.Key.QueueCode,
+                Ready = group.Count(task => task.Status == WorkTaskStatus.Ready),
+                Held = group.Count(task => task.Status == WorkTaskStatus.Reserved),
+            })
+            .ToListAsync(cancellationToken)).Select(row => (row.DefinitionKey, row.QueueCode!, row.Ready, row.Held))];
+
     public async Task<IReadOnlySet<string>> GroupsOfAsync(Guid subject, CancellationToken cancellationToken) =>
         (await db.Memberships.AsNoTracking().Where(membership => membership.Subject == subject).ToListAsync(cancellationToken))
             .Select(membership => membership.Qualified)

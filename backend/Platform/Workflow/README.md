@@ -54,6 +54,25 @@ reports with `/v1/jobs/{id}/complete` or `/fail`. A worker that runs under Hangf
   root is closed), applied requests, handled commands and sent events older than `MessagingDays`, and resolved
   incidents older than `IncidentDays`.
 
+## Who gets a task
+
+- **Offer** (the default): the candidates see the task and one of them claims it.
+- **A push queue** (`"distribution": "roundRobin"` or `"shortestQueue"`, with `capacityPerPerson`): the task is given
+  at once to one person of the queue's audience (or of the step's `actors`). Round robin takes who waited longest
+  since their last task of the queue; shortest queue takes who holds the fewest. Nobody free leaves the task
+  `Ready`: the round `distribution` gives it out when someone is. A claim beyond the limit answers
+  `Workflow.Task.CapacityReached`.
+- **Retain** (`"assignment": "retain"`, with `retainFrom`): the task goes to the last person who acted in that step,
+  in the case or in another of its tree; without `retainFrom`, to the last person who acted in the case.
+- **Direct** and **starter**: the one person the rule yields, or the case's starter.
+- `GET /v1/queues` lists the queues of the published definitions with what waits and what is held;
+  `GET /v1/tasks/administer?definitionKey=&queue=` lists the open tasks. Both need `Workflow.Tasks.Administer`.
+
+Limits of this version, on purpose stated: the loads are read from the tasks when a command begins, so two commands
+on two cases at the same moment can give one person a task above `capacityPerPerson` (the limit is exact on one
+pod's command, soft across pods); a person who is away is not skipped, and `returnAfterAbsence` is read and not
+acted on (publishing says so with a warning).
+
 ## Running on a cluster, and the test that proves it
 
 The service ships as one image (`deploy/Dockerfile`, build context `backend/`) on the shared chart

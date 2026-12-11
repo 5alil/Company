@@ -147,6 +147,19 @@ public sealed class CaseRunner(
         var members = await store.MembersOfAsync(
             [.. tree.Values.SelectMany(compiled => compiled.RecipientGroups).Distinct(StringComparer.Ordinal)], cancellationToken);
 
+        var workload = new Dictionary<string, IReadOnlyDictionary<Guid, QueueLoad>>(StringComparer.Ordinal);
+        foreach (var compiled in tree.Values)
+        {
+            foreach (var queue in compiled.LoadedQueues)
+            {
+                var key = Distribution.QueueKey(compiled.Key, queue);
+                if (!workload.ContainsKey(key))
+                {
+                    workload[key] = await store.QueueLoadsAsync(compiled.Key, queue, cancellationToken);
+                }
+            }
+        }
+
         return new EngineContext
         {
             Definition = main,
@@ -166,6 +179,7 @@ public sealed class CaseRunner(
             Settings = settings,
             Calendars = calendars,
             Members = members,
+            Workload = workload,
         };
     }
 

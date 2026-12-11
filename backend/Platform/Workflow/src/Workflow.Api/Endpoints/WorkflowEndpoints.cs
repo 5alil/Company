@@ -178,6 +178,20 @@ public static class WorkflowEndpoints
             .WithName("ReassignTask").WithSummary("Give a task to a person, or back to its candidates; a reason is required")
             .RequirePermission(WorkflowPermissions.TasksAdminister);
 
+        tasks.MapGet("/administer", async (
+                [Description("Only the tasks of this definition.")] string? definitionKey,
+                [Description("Only the tasks of this queue of the definition.")] string? queue,
+                [Description("Rows to return, 1-200. Default 50.")] int? take,
+                TaskService service, CancellationToken ct) =>
+                TypedResults.Ok(await service.OpenAsync(definitionKey, queue, take ?? 50, ct)))
+            .WithName("ListOpenTasks").WithSummary("Every open task, the most urgent first: for who administers tasks")
+            .RequirePermission(WorkflowPermissions.TasksAdminister);
+
+        v1.MapGet("/queues", async (TaskService service, CancellationToken ct) => TypedResults.Ok(await service.QueuesAsync(ct)))
+            .WithTags("Tasks")
+            .WithName("ListQueues").WithSummary("The queues of the published definitions, with what waits in each and what is held")
+            .RequirePermission(WorkflowPermissions.TasksAdminister);
+
         var operations = v1.MapGroup("/operations").WithTags("Operations");
         operations.MapGet("/rounds", (OperationsService service) => TypedResults.Ok(service.Rounds()))
             .WithName("ListRounds").WithSummary("The background rounds of the service and how often each is meant to run")

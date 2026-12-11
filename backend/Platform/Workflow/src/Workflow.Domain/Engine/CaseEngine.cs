@@ -108,7 +108,33 @@ public static class CaseEngine
                 return WorkflowErrors.Task.NotCandidate;
             }
 
+            if (!run.Admits(task, actor.Id))
+            {
+                return WorkflowErrors.Task.CapacityReached;
+            }
+
             run.Assign(task, actor.Id, HistoryKind.TaskClaimed, "Claimed");
+            return Result.Success();
+        });
+
+    /// <summary>
+    /// The distribution round gives a waiting task of a push queue to the next free person. Nobody free is no
+    /// error: the task waits for the next round.
+    /// </summary>
+    public static Result Allocate(EngineContext context, CaseWork work, Guid taskId) =>
+        new Run(context, work, null).Working(run =>
+        {
+            var task = run.TaskOf(taskId);
+            if (task is null)
+            {
+                return WorkflowErrors.Task.NotFound;
+            }
+
+            if (task is { IsOpen: true, Assignee: null, AwaitsAllocation: true })
+            {
+                run.Distribute(task);
+            }
+
             return Result.Success();
         });
 
@@ -855,6 +881,9 @@ public static class CaseEngine
         private OrderedMap<DataValue> _arrivals;
         private DataValue? _message;
 
+        /// <summary>The entry of the actor ledger that names the last person who acted in the case, whatever the step.</summary>
+        private const string LastActor = "~last";
+
         /// <summary>The task whose action moves the case right now: `holder` in a notify effect means its holder.</summary>
         private WorkTask? _acted;
         private bool _entering;
@@ -1446,20 +1475,98 @@ public static class CaseEngine
             }
 
             var task = AddTask(step, block, candidates);
-            Guid? holder = block.Assignment switch
+            var assignment = block.EffectiveAssignment(queue is { IsPush: true });
+            Guid? holder = assignment switch
             {
                 TaskAssignment.Starter => Case.StartedBy,
                 TaskAssignment.Direct when candidates is [(CandidateKind.User, var only)] => Guid.Parse(only),
+                // The person who did the earlier work gets this one too, unless the queue says they hold enough.
+                TaskAssignment.Retain when Retained(block) is { } last && Admits(task, last) => last,
                 _ => null,
             };
             if (holder is { } single)
             {
-                Assign(task, single, HistoryKind.TaskAllocated, "Allocated");
+                Assign(task, single, HistoryKind.TaskAllocated, assignment == TaskAssignment.Retain ? "Retained" : "Allocated");
+            }
+            else if (queue is { IsPush: true } && assignment is TaskAssignment.Distribute or TaskAssignment.Retain)
+            {
+                // Nobody free leaves the task Ready: the distribution round gives it out when someone is.
+                task.AwaitsAllocation = true;
+                Distribute(task);
             }
             else if (candidates.Count == 0)
             {
                 Raise(IncidentKind.NobodyResolved, null, task.Id, null);
             }
+        }
+
+        /// <summary>Gives a waiting task to the person its queue's strategy picks; false when nobody is free.</summary>
+        public bool Distribute(WorkTask task)
+        {
+            if (_definition.FindStep(task.Step)?.Task is not { } block || _definition.FindQueue(task.QueueCode) is not { IsPush: true } queue)
+            {
+                return false;
+            }
+
+            var people = People(block.Actors ?? queue.Audience, task, members: true);
+            if (people.Count == 0 && block.Fallback is { } fallback)
+            {
+                people = People(fallback, task, members: true);
+            }
+
+            if (Distribution.Choose(queue.EffectiveDistribution, people, Loads(queue.Code), queue.CapacityPerPerson) is not { } chosen)
+            {
+                return false;
+            }
+
+            Assign(task, chosen, HistoryKind.TaskAllocated, "Distributed");
+            return true;
+        }
+
+        /// <summary>False when the task's queue limits what a person holds and this person holds that many.</summary>
+        public bool Admits(WorkTask task, Guid person) =>
+            _definition.FindQueue(task.QueueCode) is not { CapacityPerPerson: { } limit } queue
+            || Loads(queue.Code).GetValueOrDefault(person).Held < limit;
+
+        /// <summary>
+        /// What each person has of a queue: what the store knew when the command began, and what this command has
+        /// given out since, in this case and in the others of its tree.
+        /// </summary>
+        private Dictionary<Guid, QueueLoad> Loads(string queueCode)
+        {
+            var loads = _context.Workload.GetValueOrDefault(Distribution.QueueKey(Case.DefinitionKey, queueCode)) is { } stored
+                ? new Dictionary<Guid, QueueLoad>(stored)
+                : [];
+            foreach (var given in _work.Root.Tree()
+                .SelectMany(member => member.Tasks)
+                .Where(task => task.QueueCode == queueCode && task.DefinitionKey == Case.DefinitionKey
+                    && task.Status == WorkTaskStatus.Reserved && task.AssignedAt == _context.Now && task.Assignee is not null))
+            {
+                var before = loads.GetValueOrDefault(given.Assignee!.Value);
+                loads[given.Assignee.Value] = new QueueLoad(before.Held + 1, _context.Now);
+            }
+
+            return loads;
+        }
+
+        /// <summary>
+        /// The person a <c>retain</c> task goes to: the last one who acted in the step it names, in this case or in
+        /// another of its tree; with no step named, the last one who acted in this case or in the root.
+        /// </summary>
+        private Guid? Retained(TaskBlock block)
+        {
+            var key = block.RetainFrom ?? LastActor;
+            foreach (var member in new[] { _work }.Concat(_work.Root.Tree().Where(other => other != _work)))
+            {
+                if (DataValue.Parse(member.Case.StepActors).Find(key)?.AsList() is { Count: > 0 } people
+                    && people[^1] is DataText text
+                    && Guid.TryParse(text.Value, out var person))
+                {
+                    return person;
+                }
+            }
+
+            return null;
         }
 
         /// <summary>One task of the step with its candidates, its due time and the timers of its escalation chain.</summary>
@@ -1513,6 +1620,7 @@ public static class CaseEngine
 
         public void Assign(WorkTask task, Guid person, HistoryKind kind, string cause)
         {
+            task.AwaitsAllocation = false;
             task.Status = WorkTaskStatus.Reserved;
             task.Assignee = person;
             task.AssignedAt = _context.Now;
@@ -2416,8 +2524,9 @@ public static class CaseEngine
         public void Remember(Actor actor)
         {
             var ledger = DataValue.Parse(Case.StepActors).AsMap() ?? OrderedMap<DataValue>.Empty;
-            var people = (ledger.Find(Case.Step)?.AsList()).OrEmpty().Append(DataValue.Of(actor.Id.ToString("D"))).Distinct().TakeLast(50);
-            Case.StepActors = new DataMap(ledger.Set(Case.Step, DataValue.ListOf(people))).ToJson();
+            var id = DataValue.Of(actor.Id.ToString("D"));
+            var people = (ledger.Find(Case.Step)?.AsList()).OrEmpty().Where(known => known != id).Append(id).TakeLast(50);
+            Case.StepActors = new DataMap(ledger.Set(Case.Step, DataValue.ListOf(people)).Set(LastActor, DataValue.ListOf([id]))).ToJson();
         }
 
         private static bool Fits(FormField field, DataValue value) => value switch

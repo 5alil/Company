@@ -37,7 +37,7 @@ Last update: 2026-12-11, branch `feature/workflow`.
 | 24 | Voting (several people on one step) | ✅ | |
 | 25 | Escalation (notify, reassign, move) | ✅ | Calendar time only, see 28 |
 | 26 | Delegate and reassign | ✅ | |
-| 27 | Automatic distribution, retain, queue endpoints | ❌ | |
+| 27 | Automatic distribution, retain, queue endpoints | ✅ | `roundRobin`, `shortestQueue`, `capacityPerPerson`, round `distribution`, `GET /v1/queues`, `GET /v1/tasks/administer`. The limit is soft across pods; a person who is away is not skipped |
 | 28 | Business calendars (working hours) | ✅ | `PUT /v1/calendars/{owner}/{code}`; task deadlines, escalation offsets, timer transitions and suspend/resume count working hours |
 | 29 | Durations from settings, settings endpoints | ✅ | `PUT /v1/settings/{owner}/{key}?scope=`; also `settings.<key>` in conditions |
 | 30 | Notify effect on actions | ✅ | A group among the recipients is sent as its people, one by one |
