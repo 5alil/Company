@@ -113,10 +113,11 @@ in the cluster before it is installed:
 
 `deploy/qa/` holds the test that runs against such a cluster, over real HTTP, Oracle and Kafka:
 
-- `workflow.js` (k6, 52 checks): sign-in through the gateway, permissions arriving over Kafka, a definition imported and
+- `workflow.js` (k6, 56 checks): sign-in through the gateway, permissions arriving over Kafka, a definition imported and
   published, then cases through a task, a job with a retry, a message, a timer, a suspension and a business failure,
   with idempotent repeats; then a setting, a working calendar, a push queue that gives its task out, and a running
-  case that follows its definition to a new version. It starts no pod of its own: it runs in a pod that already has a test account in its
+  case that follows its definition to a new version; at the end the service is reached through the gateway under
+  `/api/workflow`. It starts no pod of its own: it runs in a pod that already has a test account in its
   environment (`QA_USER`, `QA_PASSWORD`).
 - `kafka-commands.sh`: sends `StartCase` and `CancelCase` on `workflow.commands.v1` as a client system does, with a Kafka
   user of its own that may only write that topic.
@@ -129,3 +130,8 @@ a case, the one that named no case was answered with `CommandRejected`.
 Second run, the same day, image `v4`: the two later migrations applied on Oracle (eleven text columns went from
 `NVARCHAR2(2000)` to `NCLOB` with their rows; the tables of settings, calendars and migration plans were added), and
 all 52 checks passed on two pods.
+
+Third run, the same day: the gateway (`web-bff`, image `v4` built from this branch) routes `/api/workflow` to the
+service; all 56 checks passed, four of them through the gateway (a read, a case, a write with its idempotency key, a
+call without a token refused with 401). The cluster needs one setting for it, the address of the service for the
+gateway: `ReverseProxy__Clusters__workflow__Destinations__primary__Address`.

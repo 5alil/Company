@@ -361,5 +361,17 @@ export default function () {
   r = wf('GET', '/v1/incidents');
   ok(r.status === 200 && Array.isArray(r.json()), `operations: incidents are listed (${r.status === 200 ? r.json().length : '?'} open)`, brief(r));
 
+  // ---- through the gateway: the same service under /api/workflow, as a screen reaches it
+  r = edge('GET', '/api/workflow/v1/definitions');
+  const direct = wf('GET', '/v1/definitions');
+  ok(r.status === 200 && direct.status === 200 && r.body === direct.body,
+    'gateway: /api/workflow answers what the service answers', brief(r));
+  r = edge('GET', `/api/workflow/v1/cases/${e.id}`);
+  ok(r.status === 200 && r.json().id === e.id && r.json().status === 'Completed', 'gateway: a case is read through the gateway', brief(r));
+  r = call(EDGE, 'POST', '/api/workflow/v1/operations/rounds/timers/run', undefined, uuid());
+  ok(r.status === 200 && r.json().name === 'timers', 'gateway: a write with its idempotency key passes through', brief(r));
+  r = http.get(`${EDGE}/api/workflow/v1/definitions`, { redirects: 0 });
+  ok(r.status === 401, 'gateway: a call without a token is refused with 401', `answered ${r.status}`);
+
   console.log(`PASSED  ${passed} checks, run ${run}, cases ${a.id} ${b.id} ${c.id} ${d.id} ${e.id}`);
 }
