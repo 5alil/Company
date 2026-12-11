@@ -26,7 +26,7 @@ Last update: 2026-12-11, branch `feature/workflow`.
 | 13 | Timers and the background worker | ✅ | |
 | 14 | Messages: apply, keep, refuse, start a case, no duplicates | ✅ | |
 | 15 | Parallel branches: join all, end early | ✅ | |
-| 16 | Parallel branches: join any, count, none | ⚠️ | Coded, no test |
+| 16 | Parallel branches: join any, count, none | ✅ | |
 | 17 | Sub-cases (call another definition) | ✅ | |
 | 18 | Events for child cases, in order | ✅ | |
 | 19 | Directory: people, groups, managers | ✅ | |
