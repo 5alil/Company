@@ -45,7 +45,7 @@ Last update: 2026-12-11, branch `feature/workflow`.
 | 32 | Suspend, resume, move a case | ✅ | API only, no Kafka command |
 | 33 | Job retries, leases, timeouts | ✅ | |
 | 34 | Deadlock transition | ✅ | |
-| 35 | Move running cases to a new version | ❌ | |
+| 35 | Move running cases to a new version | ✅ | `POST /v1/migrations` (plan and check), `/execute`, `/cancel`, `GET`; round `migrations`; event `CaseVersionChanged`. A case moves where it stands; what cannot move is refused with the reason |
 | 36 | Read rules per case | ✅ | Case, history, task and the list; anything else answers 404. The list knows the starter, the tasks, and the groups and permission of `access` |
 | 37 | Audit of definition changes | ✅ | Definitions, settings and calendars, through the platform's audit topic |
 | 38 | Retention cleanup | ✅ | Round `retention`, hourly, one pod at a time; closed cases, technical rows, resolved incidents |

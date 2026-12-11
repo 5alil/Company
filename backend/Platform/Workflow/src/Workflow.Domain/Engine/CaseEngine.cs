@@ -490,6 +490,116 @@ public static class CaseEngine
             return Result.Success();
         });
 
+    /// <summary>The open cases of a tree that a version move takes along: the ones on the version it moves from.</summary>
+    private static List<CaseWork> Moving(CaseWork work, VersionMove move) =>
+        [.. work.Root.Tree().Where(member => member.Case.IsOpen && member.Case.DefinitionId == move.FromDefinitionId)];
+
+    /// <summary>
+    /// Why the tree of a case cannot follow a version move as it stands; empty when it can. A case moves when its
+    /// step, the steps of its open tasks and jobs, its queues and the transitions its timers wait for all exist in
+    /// the other version, each of the same kind.
+    /// </summary>
+    public static IReadOnlyList<string> VersionMoveProblems(EngineContext context, CaseWork work, VersionMove move)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(work);
+        ArgumentNullException.ThrowIfNull(move);
+        var target = move.Target.Compiled;
+        var problems = new List<string>();
+        var moving = Moving(work, move);
+        if (moving.Count == 0)
+        {
+            problems.Add("No open case of the tree is on the version the plan moves.");
+        }
+
+        foreach (var member in moving)
+        {
+            var source = context.Of(member.Case).Compiled;
+            var step = move.StepOf(member.Case.Step);
+            if (target.FindStep(step) is not { } to)
+            {
+                problems.Add($"Step '{step}' is not in version {move.Target.Version}.");
+                continue;
+            }
+
+            if (source.FindStep(member.Case.Step) is { } from && from.Kind != to.Kind)
+            {
+                problems.Add($"Step '{member.Case.Step}' is a {from.Kind} and step '{step}' of version {move.Target.Version} is a {to.Kind}.");
+            }
+
+            if (member.Case is { BranchCode: { } branch, ParentStep: { } fork }
+                && member.Parent is { } parent
+                && parent.Case.DefinitionId == member.Case.DefinitionId
+                && !(target.FindStep(move.StepOf(fork))?.Branches.OrEmpty().Any(known => known.Code == branch) ?? false))
+            {
+                problems.Add($"Branch '{branch}' of step '{move.StepOf(fork)}' is not in version {move.Target.Version}.");
+            }
+
+            foreach (var task in member.Tasks.Where(task => task.IsOpen))
+            {
+                if (target.FindStep(move.StepOf(task.Step))?.Task is null)
+                {
+                    problems.Add($"The open task of step '{task.Step}' has no task step to belong to in version {move.Target.Version}.");
+                }
+                else if (task.QueueCode is { } queue && target.FindQueue(queue) is null)
+                {
+                    problems.Add($"Queue '{queue}' of an open task is not in version {move.Target.Version}.");
+                }
+            }
+
+            foreach (var job in member.Jobs.Where(job => job.IsOpen))
+            {
+                if (target.FindStep(move.StepOf(job.Step))?.Job?.Type != job.JobType)
+                {
+                    problems.Add($"The open job '{job.JobType}' of step '{job.Step}' has no job step of its type in version {move.Target.Version}.");
+                }
+            }
+
+            foreach (var timer in member.Timers.Where(timer => timer.Status is TimerStatus.Pending or TimerStatus.Held))
+            {
+                if (timer.Kind == TimerKind.Transition
+                    && !target.ExitsOf(step).Any(exit => exit.Code == timer.Ref && exit.Trigger == TransitionTrigger.Timer))
+                {
+                    problems.Add($"The timer of transition '{timer.Ref}' has no timer transition to follow from step '{step}' in version {move.Target.Version}.");
+                }
+                else if (timer.Kind == TimerKind.Escalation
+                    && member.Tasks.FirstOrDefault(task => task.Id == timer.TaskId) is { } escalated
+                    && int.TryParse(timer.Ref, NumberStyles.None, CultureInfo.InvariantCulture, out var entry)
+                    && (target.FindStep(move.StepOf(escalated.Step))?.Task?.Escalation.OrEmpty().Count ?? 0) <= entry)
+                {
+                    problems.Add($"The escalation that waits on the task of step '{escalated.Step}' is not in version {move.Target.Version}.");
+                }
+            }
+        }
+
+        return problems;
+    }
+
+    /// <summary>
+    /// Moves the open cases of a tree that are on one version of a definition to another version of it. The cases
+    /// stay where they are: nothing is entered again, no task changes hands, a timer that runs keeps its due time.
+    /// What the other version adds to the step a case waits in begins at the next visit of that step.
+    /// </summary>
+    public static Result ChangeVersion(EngineContext context, CaseWork work, VersionMove move, Actor? actor)
+    {
+        var problems = VersionMoveProblems(context, work, move);
+        if (problems.Count > 0)
+        {
+            return Result.Failure(WorkflowErrors.Migration.NotMovable with { Message = string.Join(" ", problems) });
+        }
+
+        var moving = Moving(work, move);
+        return new Run(context, moving[0], actor).Guarded(run =>
+        {
+            foreach (var member in moving)
+            {
+                run.For(member).Repin(move);
+            }
+
+            return Result.Success();
+        });
+    }
+
     /// <summary>
     /// Writes down a data error that refused a trigger. Nothing of the trigger was kept, so the incident is recorded
     /// on the case as it was read again.
@@ -2308,6 +2418,54 @@ public static class CaseEngine
             }
 
             return seen;
+        }
+
+        /// <summary>Pins the case to the other version, with the codes its steps have there.</summary>
+        public void Repin(VersionMove move)
+        {
+            var (fromVersion, fromStep) = (Case.DefinitionVersion, Case.Step);
+            Case.DefinitionId = move.Target.Id;
+            Case.DefinitionVersion = move.Target.Version;
+            Case.Step = move.StepOf(Case.Step);
+            Case.PreviousStep = Case.PreviousStep is { } previous ? move.StepOf(previous) : null;
+            foreach (var task in _work.Tasks.Where(task => task.IsOpen && move.StepOf(task.Step) != task.Step))
+            {
+                task.Step = move.StepOf(task.Step);
+                task.Version++;
+            }
+
+            foreach (var job in _work.Jobs.Where(job => job.IsOpen && move.StepOf(job.Step) != job.Step))
+            {
+                job.Step = move.StepOf(job.Step);
+                job.Version++;
+            }
+
+            // A child names the step of this case it hangs from: a branch its fork, a called case its call step.
+            foreach (var child in _work.Children.Where(child => child.Case.ParentStep is { } hung && move.StepOf(hung) != hung))
+            {
+                For(child);
+                child.Case.ParentStep = move.StepOf(child.Case.ParentStep!);
+            }
+
+            if (DataValue.Parse(Case.StepActors).AsMap() is { Count: > 0 } ledger)
+            {
+                var renamed = OrderedMap<DataValue>.Empty;
+                foreach (var (step, people) in ledger)
+                {
+                    renamed = renamed.Set(move.StepOf(step), people);
+                }
+
+                Case.StepActors = new DataMap(renamed).ToJson();
+            }
+
+            Line(HistoryKind.VersionChanged, line =>
+            {
+                line.FromStep = fromStep;
+                line.ToStep = Case.Step;
+                line.RefId = move.PlanId;
+                line.CommentText = $"Version {fromVersion} to version {Case.DefinitionVersion}";
+            });
+            Tell(FactKind.CaseVersionChanged, fact => fact with { FromVersion = fromVersion, Subject = move.PlanId });
         }
 
         public void Jump(string to, string reason)

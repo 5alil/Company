@@ -113,6 +113,27 @@ public interface IWorkflowStore
 
     Task<IReadOnlyList<WorkTask>> ListTasksAsync(TaskView view, Actor actor, int take, CancellationToken cancellationToken);
 
+    void Add(MigrationPlan plan);
+
+    void Add(MigrationRefusal refusal);
+
+    /// <summary>A migration plan, tracked.</summary>
+    Task<MigrationPlan?> FindMigrationAsync(Guid id, CancellationToken cancellationToken);
+
+    /// <summary>The migration plans, the newest first.</summary>
+    Task<IReadOnlyList<MigrationPlan>> ListMigrationsAsync(int take, CancellationToken cancellationToken);
+
+    Task<IReadOnlyList<MigrationRefusal>> ListMigrationRefusalsAsync(Guid planId, int take, CancellationToken cancellationToken);
+
+    /// <summary>The plans the migration round works on.</summary>
+    Task<IReadOnlyList<Guid>> RunningMigrationsAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The roots of the trees that have an open case on a version of a definition; with a plan, without the trees
+    /// that plan refused.
+    /// </summary>
+    Task<IReadOnlyList<Guid>> TreesToMoveAsync(Guid fromDefinitionId, Guid? planId, int take, CancellationToken cancellationToken);
+
     /// <summary>What each person has of one queue: the tasks they hold, and when one of its tasks was last given to them.</summary>
     Task<IReadOnlyDictionary<Guid, QueueLoad>> QueueLoadsAsync(string definitionKey, string queueCode, CancellationToken cancellationToken);
 

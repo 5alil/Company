@@ -23,6 +23,7 @@ public static class DependencyInjection
         services.AddScoped<OperationsService>();
         services.AddScoped<DirectoryService>();
         services.AddScoped<AdministrationService>();
+        services.AddScoped<MigrationService>();
         return services;
     }
 }

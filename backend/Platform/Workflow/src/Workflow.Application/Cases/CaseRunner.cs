@@ -406,6 +406,10 @@ public static class FactPublisher
                     outbox.Enqueue(WorkflowTopics.Cases, key, new CaseSuspended(c.Id, c.RootCaseId, c.ParentCaseId, c.BranchCode, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
                         c.CommandKey, fact.Seq, fact.At, fact.Reason ?? string.Empty));
                     break;
+                case FactKind.CaseVersionChanged:
+                    outbox.Enqueue(WorkflowTopics.Cases, key, new CaseVersionChanged(c.Id, c.RootCaseId, c.ParentCaseId, c.BranchCode, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
+                        c.CommandKey, fact.Seq, fact.At, fact.FromVersion ?? c.DefinitionVersion, c.DefinitionVersion, fact.Subject ?? Guid.Empty));
+                    break;
                 case FactKind.CaseResumed:
                     outbox.Enqueue(WorkflowTopics.Cases, key, new CaseResumed(c.Id, c.RootCaseId, c.ParentCaseId, c.BranchCode, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
                         c.CommandKey, fact.Seq, fact.At));

@@ -199,6 +199,7 @@ public enum HistoryKind
     JobOutcomeDeferred,
     CaseCancelled,
     CaseClosed,
+    VersionChanged,
 }
 
 /// <summary>One line of the case's record. Append-only; ordered by <see cref="Seq"/>, never by time.</summary>

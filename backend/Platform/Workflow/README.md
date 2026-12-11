@@ -73,6 +73,25 @@ on two cases at the same moment can give one person a task above `capacityPerPer
 pod's command, soft across pods); a person who is away is not skipped, and `returnAfterAbsence` is read and not
 acted on (publishing says so with a warning).
 
+## Moving running cases to a new version
+
+A case stays on the version it started on. To take the running ones along to another version of the same definition:
+
+1. `POST /v1/migrations` with `definitionKey`, `fromVersion`, `toVersion` and, for the steps whose code changed,
+   `stepMap` (`{ "REVIEW": "CHECK" }`). Nothing moves: the answer says how many case trees were checked (the first
+   500), how many can move, and why the others cannot.
+2. `POST /v1/migrations/{id}/execute` hands the plan to the round `migrations`, which moves a batch of trees a pass
+   (`Workflow:Workers:MigrationBatch`, every `MigrationPassSeconds`), one pod at a time, each tree in its own
+   transaction. `GET /v1/migrations/{id}` shows how far it came and the trees it refused; `/cancel` stops it.
+
+A case moves where it stands: its step (under its new code), its open tasks with their holders, its jobs and its
+timers stay, a history line `VersionChanged` and the event `CaseVersionChanged` say so, and from then on the case
+follows the rules of the new version. A tree moves whole (a case with its branches) or not at all. It is refused,
+and stays on its version, when its step, the step of an open task or job, a queue, a branch or the transition a
+timer waits for is missing in the new version or is of another kind. What the new version adds to the step a case
+is waiting in (a new timer, a new escalation entry, another deadline) begins at the next visit of that step.
+Reading needs `Workflow.Operations.Read`, planning and executing `Workflow.Operations.Manage`.
+
 ## Running on a cluster, and the test that proves it
 
 The service ships as one image (`deploy/Dockerfile`, build context `backend/`) on the shared chart

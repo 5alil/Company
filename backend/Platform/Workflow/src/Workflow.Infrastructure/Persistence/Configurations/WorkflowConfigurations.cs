@@ -108,6 +108,33 @@ internal sealed class SettingConfiguration : IEntityTypeConfiguration<Setting>
     }
 }
 
+internal sealed class MigrationPlanConfiguration : IEntityTypeConfiguration<MigrationPlan>
+{
+    public void Configure(EntityTypeBuilder<MigrationPlan> builder)
+    {
+        builder.ToTable("MIGRATION_PLANS");
+        builder.HasKey(p => p.Id).HasName("PK_MIGRATION_PLANS");
+        builder.Property(p => p.DefinitionKey).HasMaxLength(Columns.Key).IsRequired().IsNotAudited();
+        builder.Property(p => p.Scope).HasMaxLength(Columns.Code).IsRequired();
+        builder.Property(p => p.StepMap).IsRequired();
+        builder.Property(p => p.RowVersion).IsConcurrencyToken();
+        builder.HasIndex(p => p.Status).HasDatabaseName("IX_MIGRATION_PLANS_STATUS");
+        builder.IsAuditable(label: p => p.DefinitionKey);
+        Columns.Conventions(builder, (nameof(MigrationPlan.DefinitionKey), "DEF_KEY"), (nameof(MigrationPlan.Checked), "CHECKED_TREES"));
+    }
+}
+
+internal sealed class MigrationRefusalConfiguration : IEntityTypeConfiguration<MigrationRefusal>
+{
+    public void Configure(EntityTypeBuilder<MigrationRefusal> builder)
+    {
+        builder.ToTable("MIGRATION_REFUSALS");
+        builder.HasKey(r => new { r.PlanId, r.RootCaseId }).HasName("PK_MIGRATION_REFUSALS");
+        builder.Property(r => r.Reason).HasMaxLength(MigrationRefusal.ReasonLength).IsRequired();
+        Columns.Conventions(builder);
+    }
+}
+
 internal sealed class CalendarRecordConfiguration : IEntityTypeConfiguration<CalendarRecord>
 {
     public void Configure(EntityTypeBuilder<CalendarRecord> builder)

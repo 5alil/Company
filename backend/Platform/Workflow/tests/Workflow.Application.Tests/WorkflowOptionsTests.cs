@@ -26,6 +26,7 @@ public class WorkflowOptionsTests
         ["Workers:TimerMaxBackoffSeconds"] = "900",
         ["Workers:RoundBudgetSeconds"] = "30",
         ["Workers:MigrationPassSeconds"] = "60",
+        ["Workers:MigrationBatch"] = "100",
         ["Jobs:DefaultLeaseSeconds"] = "300",
         ["Jobs:DefaultRetries"] = "3",
         ["Jobs:DefaultBackoff"] = "PT1M",

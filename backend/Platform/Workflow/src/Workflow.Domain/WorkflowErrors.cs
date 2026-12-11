@@ -22,7 +22,7 @@ public static class WorkflowErrors
     public static ValueList<Error> All { get; } =
     [
         Action.InputsInvalid, Case.VariablesInvalid, Case.BusinessKeyRequired, Definition.Invalid, Message.PayloadInvalid,
-        Message.Unknown, Job.ResultInvalid,
+        Message.Unknown, Job.ResultInvalid, Migration.Invalid,
         Action.NotPermitted, Task.NotCandidate, Task.NotHolder, Case.StartNotPermitted,
         Case.NotFound, Task.NotFound, Definition.NotFound, Job.NotFound, Incident.NotFound, Migration.NotFound,
         Person.NotFound, Calendar.NotFound, Queue.NotFound,
@@ -31,6 +31,7 @@ public static class WorkflowErrors
         Task.ClaimedByOther, Task.CapacityReached, Task.Closed,
         Definition.NotDraft, Definition.NotPublished, Definition.PublishConflict, Definition.OwnerMismatch,
         Job.LeaseLost, Job.StaleAttempt, Message.NotAwaited, Incident.StillFailing, Migration.AlreadyRunning,
+        Migration.Closed, Migration.NotMovable,
         Client.Unknown, Client.NotOwner,
     ];
 
@@ -119,6 +120,9 @@ public static class WorkflowErrors
     {
         public static readonly Error NotFound = Error.NotFound("Workflow.Migration.NotFound", "The migration plan was not found.");
         public static readonly Error AlreadyRunning = Error.Conflict("Workflow.Migration.AlreadyRunning", "The migration plan is already running.");
+        public static readonly Error Invalid = Error.Validation("Workflow.Migration.Invalid", "The migration plan is not valid.");
+        public static readonly Error Closed = Error.Conflict("Workflow.Migration.Closed", "The migration plan is finished.");
+        public static readonly Error NotMovable = Error.Conflict("Workflow.Migration.NotMovable", "The case cannot move to the other version as it stands.");
     }
 
     /// <summary>A person of the directory.</summary>

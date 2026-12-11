@@ -96,6 +96,10 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                         new
                         {
                             Name = "retention"
+                        },
+                        new
+                        {
+                            Name = "migrations"
                         });
                 });
 
@@ -275,6 +279,133 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                     b
                         .HasAnnotation("Platform:Audit:Auditable", true)
                         .HasAnnotation("Platform:Audit:Label", "Code");
+                });
+
+            modelBuilder.Entity("Workflow.Domain.Administration.MigrationPlan", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("ID");
+
+                    b.Property<int>("Checked")
+                        .HasColumnType("NUMBER(10)")
+                        .HasColumnName("CHECKED_TREES");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("CREATED_AT");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("CREATED_BY");
+
+                    b.Property<string>("DefinitionKey")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("NVARCHAR2(200)")
+                        .HasColumnName("DEF_KEY")
+                        .HasAnnotation("Platform:Audit:NotAudited", true);
+
+                    b.Property<DateTime?>("FinishedAt")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("FINISHED_AT");
+
+                    b.Property<Guid>("FromDefinitionId")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("FROM_DEFINITION_ID");
+
+                    b.Property<int>("FromVersion")
+                        .HasColumnType("NUMBER(10)")
+                        .HasColumnName("FROM_VERSION");
+
+                    b.Property<int>("Movable")
+                        .HasColumnType("NUMBER(10)")
+                        .HasColumnName("MOVABLE");
+
+                    b.Property<int>("Moved")
+                        .HasColumnType("NUMBER(10)")
+                        .HasColumnName("MOVED");
+
+                    b.Property<int>("Refused")
+                        .HasColumnType("NUMBER(10)")
+                        .HasColumnName("REFUSED");
+
+                    b.Property<long>("RowVersion")
+                        .IsConcurrencyToken()
+                        .HasColumnType("NUMBER(19)")
+                        .HasColumnName("ROW_VERSION");
+
+                    b.Property<string>("Scope")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("NVARCHAR2(100)")
+                        .HasColumnName("SCOPE");
+
+                    b.Property<DateTime?>("StartedAt")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("STARTED_AT");
+
+                    b.Property<Guid?>("StartedBy")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("STARTED_BY");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("NVARCHAR2(30)")
+                        .HasColumnName("STATUS");
+
+                    b.Property<string>("StepMap")
+                        .IsRequired()
+                        .HasColumnType("NCLOB")
+                        .HasColumnName("STEP_MAP");
+
+                    b.Property<Guid>("ToDefinitionId")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("TO_DEFINITION_ID");
+
+                    b.Property<int>("ToVersion")
+                        .HasColumnType("NUMBER(10)")
+                        .HasColumnName("TO_VERSION");
+
+                    b.HasKey("Id")
+                        .HasName("PK_MIGRATION_PLANS");
+
+                    b.HasIndex("Status")
+                        .HasDatabaseName("IX_MIGRATION_PLANS_STATUS");
+
+                    b.ToTable("MIGRATION_PLANS", "WORKFLOW");
+
+                    b
+                        .HasAnnotation("Platform:Audit:Auditable", true)
+                        .HasAnnotation("Platform:Audit:Label", "DefinitionKey");
+                });
+
+            modelBuilder.Entity("Workflow.Domain.Administration.MigrationRefusal", b =>
+                {
+                    b.Property<Guid>("PlanId")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("PLAN_ID");
+
+                    b.Property<Guid>("RootCaseId")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("ROOT_CASE_ID");
+
+                    b.Property<DateTime>("At")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("AT");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("NVARCHAR2(1000)")
+                        .HasColumnName("REASON");
+
+                    b.HasKey("PlanId", "RootCaseId")
+                        .HasName("PK_MIGRATION_REFUSALS");
+
+                    b.ToTable("MIGRATION_REFUSALS", "WORKFLOW");
                 });
 
             modelBuilder.Entity("Workflow.Domain.Administration.Setting", b =>
@@ -711,6 +842,10 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                         .HasColumnType("RAW(16)")
                         .HasColumnName("ASSIGNEE");
 
+                    b.Property<bool>("AwaitsAllocation")
+                        .HasColumnType("BOOLEAN")
+                        .HasColumnName("AWAITS_ALLOCATION");
+
                     b.Property<Guid>("CaseId")
                         .HasColumnType("RAW(16)")
                         .HasColumnName("CASE_ID");
@@ -809,6 +944,9 @@ namespace Workflow.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("Assignee", "Status")
                         .HasDatabaseName("IX_TASKS_ASSIGNEE");
+
+                    b.HasIndex("DefinitionKey", "QueueCode", "Assignee")
+                        .HasDatabaseName("IX_TASKS_QUEUE");
 
                     b.HasIndex("Status", "Priority", "CreatedAt")
                         .HasDatabaseName("IX_TASKS_STATUS");

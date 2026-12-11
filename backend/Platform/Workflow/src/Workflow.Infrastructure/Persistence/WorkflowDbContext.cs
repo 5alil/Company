@@ -25,6 +25,10 @@ public sealed class WorkflowDbContext(DbContextOptions<WorkflowDbContext> option
 
     public DbSet<CalendarRecord> Calendars => Set<CalendarRecord>();
 
+    public DbSet<MigrationPlan> MigrationPlans => Set<MigrationPlan>();
+
+    public DbSet<MigrationRefusal> MigrationRefusals => Set<MigrationRefusal>();
+
     public DbSet<WorkflowCase> Cases => Set<WorkflowCase>();
 
     public DbSet<WorkTask> Tasks => Set<WorkTask>();
@@ -63,6 +67,6 @@ public sealed class WorkflowDbContext(DbContextOptions<WorkflowDbContext> option
         modelBuilder.ApplyConfiguration(new InboxMessageConfiguration());
 
         // JOB_LOCK: one row for each job that must run on one pod at a time (WorkflowJobs).
-        modelBuilder.ApplyConfiguration(new JobLockConfiguration(WorkflowJobs.Retention));
+        modelBuilder.ApplyConfiguration(new JobLockConfiguration(WorkflowJobs.Retention, WorkflowJobs.Migrations));
     }
 }

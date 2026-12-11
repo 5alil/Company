@@ -315,6 +315,37 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
             .ToListAsync(cancellationToken);
     }
 
+    public void Add(MigrationPlan plan) => db.MigrationPlans.Add(plan);
+
+    public void Add(MigrationRefusal refusal) => db.MigrationRefusals.Add(refusal);
+
+    public Task<MigrationPlan?> FindMigrationAsync(Guid id, CancellationToken cancellationToken) =>
+        db.MigrationPlans.FirstOrDefaultAsync(plan => plan.Id == id, cancellationToken);
+
+    public async Task<IReadOnlyList<MigrationPlan>> ListMigrationsAsync(int take, CancellationToken cancellationToken) =>
+        await db.MigrationPlans.AsNoTracking().OrderByDescending(plan => plan.CreatedAt).Take(take).ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<MigrationRefusal>> ListMigrationRefusalsAsync(Guid planId, int take, CancellationToken cancellationToken) =>
+        await db.MigrationRefusals.AsNoTracking().Where(refusal => refusal.PlanId == planId).OrderBy(refusal => refusal.At).Take(take).ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<Guid>> RunningMigrationsAsync(CancellationToken cancellationToken) =>
+        await db.MigrationPlans.AsNoTracking()
+            .Where(plan => plan.Status == MigrationStatus.Running)
+            .OrderBy(plan => plan.StartedAt)
+            .Select(plan => plan.Id)
+            .ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<Guid>> TreesToMoveAsync(Guid fromDefinitionId, Guid? planId, int take, CancellationToken cancellationToken) =>
+        await db.Cases.AsNoTracking()
+            .Where(@case => @case.DefinitionId == fromDefinitionId
+                && (@case.Status == CaseStatus.Running || @case.Status == CaseStatus.Suspended)
+                && (planId == null || !db.MigrationRefusals.Any(refusal => refusal.PlanId == planId && refusal.RootCaseId == @case.RootCaseId)))
+            .Select(@case => @case.RootCaseId)
+            .Distinct()
+            .OrderBy(root => root)
+            .Take(take)
+            .ToListAsync(cancellationToken);
+
     public async Task<IReadOnlyDictionary<Guid, QueueLoad>> QueueLoadsAsync(string definitionKey, string queueCode, CancellationToken cancellationToken)
     {
         var rows = await db.Tasks.AsNoTracking()

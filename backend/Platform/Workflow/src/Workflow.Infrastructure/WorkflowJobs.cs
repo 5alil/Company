@@ -9,4 +9,7 @@ public static class WorkflowJobs
 {
     /// <summary>The daily sweep that deletes what the <c>Workflow:Retention</c> settings no longer keep.</summary>
     public const string Retention = "retention";
+
+    /// <summary>The round that moves the cases of the running migration plans; one pod at a time.</summary>
+    public const string Migrations = "migrations";
 }

@@ -55,6 +55,10 @@ public sealed record PersonManagerRequest(string Relation, Guid Subject);
 
 public sealed record SettingRequest(JsonElement? Value);
 
+/// <summary>Which running cases to move: the ones of a definition on one version, to another version of it.</summary>
+/// <param name="StepMap">The steps whose code changed: the code in the version the cases leave, to the code in the version they go to.</param>
+public sealed record MigrationRequest(string DefinitionKey, string? Scope, int FromVersion, int ToVersion, Dictionary<string, string>? StepMap);
+
 /// <summary>A calendar as it is written: an IANA time zone, the week (a day's name to its HH:mm-HH:mm intervals), the days that differ.</summary>
 public sealed record CalendarRequest(string? TimeZone, Dictionary<string, string[]>? Week, Dictionary<string, string[]>? Days);
 
@@ -201,6 +205,30 @@ public static class WorkflowEndpoints
             .WithIdempotency()
             .WithName("RunRound").WithSummary("Run one background round now")
             .WithDescription("For a scheduler outside the service, when the pods do not start the rounds themselves (Workflow:Workers:Enabled = false). Safe to call on several pods at once.")
+            .RequirePermission(WorkflowPermissions.OperationsManage);
+
+        var migrations = v1.MapGroup("/migrations").WithTags("Operations");
+        migrations.MapGet("/", async (int? take, MigrationService service, CancellationToken ct) => TypedResults.Ok(await service.ListAsync(take ?? 50, ct)))
+            .WithName("ListMigrations").WithSummary("The plans that move running cases to another version, the newest first")
+            .RequirePermission(WorkflowPermissions.OperationsRead);
+        migrations.MapGet("/{id:guid}", async (Guid id, MigrationService service, CancellationToken ct) => Ok(await service.GetAsync(id, ct)))
+            .WithName("GetMigration").WithSummary("A plan: how far it came, and the cases it refused with the reason")
+            .RequirePermission(WorkflowPermissions.OperationsRead);
+        migrations.MapPost("/", async (MigrationRequest request, MigrationService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.PlanAsync(
+                    new MigrationInput(request.DefinitionKey, request.Scope, request.FromVersion, request.ToVersion, request.StepMap), user.UserId, ct)))
+            .WithIdempotency()
+            .WithName("PlanMigration").WithSummary("Plan the move of the running cases of one version to another, and check it against the cases as they stand")
+            .WithDescription("Nothing moves yet. The answer says how many case trees were checked, how many can move, and why the others cannot.")
+            .RequirePermission(WorkflowPermissions.OperationsManage);
+        migrations.MapPost("/{id:guid}/execute", async (Guid id, MigrationService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.ExecuteAsync(id, user.UserId, ct)))
+            .WithIdempotency()
+            .WithName("ExecuteMigration").WithSummary("Hand the cases of a plan to the migration round, which moves them a batch at a time")
+            .RequirePermission(WorkflowPermissions.OperationsManage);
+        migrations.MapPost("/{id:guid}/cancel", async (Guid id, MigrationService service, CancellationToken ct) => Ok(await service.CancelAsync(id, ct)))
+            .WithIdempotency()
+            .WithName("CancelMigration").WithSummary("Stop a plan; the cases it moved stay moved")
             .RequirePermission(WorkflowPermissions.OperationsManage);
 
         var incidents = v1.MapGroup("/incidents").WithTags("Operations");

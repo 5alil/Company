@@ -143,6 +143,7 @@ public enum FactKind
     IncidentResolved,
     JobCreated,
     JobCancelled,
+    CaseVersionChanged,
 }
 
 /// <summary>Something that happened to the case and that other systems are told about.</summary>
@@ -182,6 +183,9 @@ public sealed record EngineFact(FactKind Kind, long Seq, DateTime At)
     public string? Outcome { get; init; }
 
     public string? Reason { get; init; }
+
+    /// <summary>For a version change: the version the case left.</summary>
+    public int? FromVersion { get; init; }
 
     public string? Cause { get; init; }
 

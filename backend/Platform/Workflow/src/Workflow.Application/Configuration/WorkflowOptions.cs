@@ -84,6 +84,7 @@ public sealed partial class WorkflowOptions
         AtLeast(Workers.TimerMaxBackoffSeconds, 1, nameof(Workers), nameof(Workers.TimerMaxBackoffSeconds));
         AtLeast(Workers.RoundBudgetSeconds, 1, nameof(Workers), nameof(Workers.RoundBudgetSeconds));
         AtLeast(Workers.MigrationPassSeconds, 1, nameof(Workers), nameof(Workers.MigrationPassSeconds));
+        AtLeast(Workers.MigrationBatch, 1, nameof(Workers), nameof(Workers.MigrationBatch));
 
         AtLeast(Jobs.DefaultLeaseSeconds, 1, nameof(Jobs), nameof(Jobs.DefaultLeaseSeconds));
         AtLeast(Jobs.DefaultRetries, 0, nameof(Jobs), nameof(Jobs.DefaultRetries));
@@ -190,6 +191,9 @@ public sealed class WorkflowWorkerOptions
 
     /// <summary>Seconds between two looks for a running migration plan whose lease ran out, to continue it. At least 1.</summary>
     public int MigrationPassSeconds { get; set; } = 60;
+
+    /// <summary>How many case trees one pass of a migration plan moves. At least 1.</summary>
+    public int MigrationBatch { get; set; } = 100;
 }
 
 /// <summary><c>Workflow:Jobs</c>: what applies to a job when its step says nothing, and the watchdog of all jobs.</summary>

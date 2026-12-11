@@ -72,7 +72,7 @@ public sealed class PlatformTablesTests : IDisposable
 
         var rows = await db.Set<JobLock>().Select(l => l.Name).ToListAsync();
 
-        Assert.Equal(new[] { WorkflowJobs.Retention }, rows);
+        Assert.Equal(new[] { WorkflowJobs.Migrations, WorkflowJobs.Retention }, rows.Order());
     }
 
     [Fact]

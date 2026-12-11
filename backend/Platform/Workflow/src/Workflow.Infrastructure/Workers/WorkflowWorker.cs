@@ -19,6 +19,7 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
     public const string Messages = "messages";
     public const string Retention = WorkflowJobs.Retention;
     public const string Distribution = "distribution";
+    public const string Migrations = WorkflowJobs.Migrations;
 
     /// <summary>How many closed trees one pass deletes; the next pass takes the next ones.</summary>
     private const int RetentionTrees = 200;
@@ -30,6 +31,7 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
         new(Timers, options.Workers.TimerPollSeconds, "Fires the timers that are due: timer transitions, task deadlines, escalation entries, job timeouts and job retries."),
         new(Messages, options.Messages.PendingPassSeconds, "Drops the kept messages that expired, and gives the ones kept for a business key to the case that opened for it."),
         new(Distribution, options.Distribution.PassSeconds, "Gives the waiting tasks of push queues to the people who are free, the most urgent first."),
+        new(Migrations, options.Workers.MigrationPassSeconds, "Moves the cases of the running migration plans to their new version, a batch a pass. One pod at a time."),
         new(Retention, 3600, "Deletes what the Retention settings no longer keep: closed cases with all their rows, technical rows, resolved incidents. One pod at a time."),
     ];
 
@@ -39,6 +41,7 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
         Messages => await OfferKeptMessagesAsync(cancellationToken),
         Retention => await SweepAsync(cancellationToken),
         Distribution => await DistributeAsync(cancellationToken),
+        Migrations => await MigrateAsync(cancellationToken),
         _ => null,
     };
 
@@ -161,6 +164,64 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
         }
 
         return given;
+    }
+
+    /// <summary>
+    /// Moves a batch of case trees for every running migration plan, each tree in its own unit of work. One pod
+    /// does it at a time; a tree that changed meanwhile waits for the next pass. Answers how many trees moved.
+    /// </summary>
+    public async Task<int> MigrateAsync(CancellationToken cancellationToken)
+    {
+        var total = 0;
+        await using var scope = scopes.CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<IJobLock>().RunAsync(
+            WorkflowJobs.Migrations,
+            TimeSpan.Zero,
+            async token =>
+            {
+                foreach (var planId in await InScopeAsync(store => store.RunningMigrationsAsync(token)))
+                {
+                    total += await MovePlanAsync(planId, token);
+                }
+            },
+            cancellationToken);
+        return total;
+    }
+
+    private async Task<int> MovePlanAsync(Guid planId, CancellationToken cancellationToken)
+    {
+        var from = await InScopeAsync(async store => (await store.FindMigrationAsync(planId, cancellationToken))?.FromDefinitionId);
+        if (from is not { } source)
+        {
+            return 0;
+        }
+
+        var trees = await InScopeAsync(store => store.TreesToMoveAsync(source, planId, options.Workers.MigrationBatch, cancellationToken));
+        var (moved, refused) = (0, 0);
+        foreach (var root in trees)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                await using var unit = scopes.CreateAsyncScope();
+                var outcome = await unit.ServiceProvider.GetRequiredService<MigrationService>().MoveTreeAsync(planId, root, cancellationToken);
+                moved += outcome == MoveOutcome.Moved ? 1 : 0;
+                refused += outcome == MoveOutcome.Refused ? 1 : 0;
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                logger.LogDebug("Case tree {RootCaseId} changed meanwhile; plan {PlanId} takes it at the next pass", root, planId);
+            }
+        }
+
+        await using var last = scopes.CreateAsyncScope();
+        await last.ServiceProvider.GetRequiredService<MigrationService>().RecordPassAsync(planId, moved, refused, trees.Count == 0, cancellationToken);
+        if (moved + refused > 0)
+        {
+            logger.LogInformation("Migration plan {PlanId}: {Moved} case trees moved, {Refused} refused", planId, moved, refused);
+        }
+
+        return moved;
     }
 
     /// <summary>
