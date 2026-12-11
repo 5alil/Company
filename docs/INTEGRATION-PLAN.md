@@ -1,0 +1,585 @@
+# Integration Service Plan
+
+| | |
+|---|---|
+| Status | **Planned** (2026-12-11). I0 (this plan) done; I1–I9 not started |
+| Date | 2026-12-11 |
+| Branch | `feature/integration-service` (from `main` @ `11043fd`) |
+| Scope | A platform **Integration service** that owns every conversation with third parties: outbound **sync** calls (the caller waits for the answer), outbound **async** requests (the caller continues, the result comes back as an event), inbound **webhooks** and inbound **sync queries** from partners. Business services use it only through a client package (`Platform.Integration.Client`). Connections are managed (enable, disable, settings, secrets, test, logs, replay) from React through `Web.Bff` |
+| Target | Kubernetes, **several pods** of every deployable |
+| Related | [AUTH-PLAN.md](AUTH-PLAN.md) (client registry, `client_credentials` "later"), [PLATFORM-CHALLENGES.md](PLATFORM-CHALLENGES.md) (service-to-service authentication "not built yet"), [LOGGING-PLAN.md](LOGGING-PLAN.md), [METRICS.md](METRICS.md), [EVENT-COMPATIBILITY.md](EVENT-COMPATIBILITY.md), [AUDIT-PLAN.md](AUDIT-PLAN.md), [CACHING-REALTIME-PLAN.md](CACHING-REALTIME-PLAN.md), [BACKGROUND-JOBS-PLAN.md](BACKGROUND-JOBS-PLAN.md) (PR #9, not on `main` yet) |
+
+The plan in one paragraph: a new platform service, **Integration** (`backend/Platform/Integration`), holds one
+**connector** per third party (an adapter written in code), and the configured **connection** of each connector in this
+environment (enabled flag, settings, encrypted secrets, timeouts, retry and circuit-breaker policy). Business services
+never call a third party and never hold its credentials. They speak to **capabilities**, vendor-neutral contracts such
+as `party-verification.verify` or `crm.upsert-customer`, through `Platform.Integration.Client`. A **sync** call goes over
+HTTP to `Integration.Api`, which runs the connector and returns a typed `IntegrationResult<T>`; the caller waits and
+stops when the outcome is not `Success`. An **async** request is written to the caller's outbox in the same transaction
+as its business change, and `Integration.Worker` executes it with retries, a dead-letter state and replay, and sends the
+result back as an event. Partners call us through **`Integration.Gateway`**, a separate public host with per-partner
+API keys and HMAC signatures: webhooks are stored, acknowledged at once and turned into internal Kafka events; sync
+queries are answered by calling the owning service's internal API with a service token. React gets an **Integrations**
+module (Administration) through `Web.Bff`.
+
+---
+
+## Contents
+
+1. [Decisions](#1-decisions)
+2. [Where we start from](#2-where-we-start-from)
+3. [Vocabulary](#3-vocabulary)
+4. [Architecture](#4-architecture)
+5. [Service-to-service authentication](#5-service-to-service-authentication)
+6. [Connectors and capabilities](#6-connectors-and-capabilities)
+7. [Outbound sync calls](#7-outbound-sync-calls)
+8. [Outbound async requests](#8-outbound-async-requests)
+9. [Inbound: webhooks and queries](#9-inbound-webhooks-and-queries)
+10. [Storage, secrets and configuration](#10-storage-secrets-and-configuration)
+11. [Management API](#11-management-api)
+12. [Web.Bff](#12-webbff)
+13. [Frontend: the Integrations module](#13-frontend-the-integrations-module)
+14. [Security, permissions and audit](#14-security-permissions-and-audit)
+15. [Many pods, failure behaviour and observability](#15-many-pods-failure-behaviour-and-observability)
+16. [The reference example and the mock partner](#16-the-reference-example-and-the-mock-partner)
+17. [Deployment and local run](#17-deployment-and-local-run)
+18. [Phases and deliverables](#18-phases-and-deliverables)
+19. [Still open](#19-still-open)
+20. [Out of scope](#20-out-of-scope)
+
+---
+
+## 1. Decisions
+
+| # | Decision | Why |
+|---|---|---|
+| D1 | **Integration is a platform service** in `backend/Platform/Integration` with its own Oracle schema **`INTEGRATION`**, like Audit or Authorization | It serves every business service; it owns no business data |
+| D2 | **All third-party code runs inside Integration.** A business service references only `Platform.Integration.Client` and `Integration.Contracts`, never a connector, an SDK of a vendor, or a credential (user decision, "client model (b)") | One place for credentials, enable/disable, logs, retries, rate limits and upgrades of a vendor API |
+| D3 | **Two outbound modes, chosen per operation:** **sync** (HTTP request/response, the caller awaits the result and stops when it is not `Success`) and **async** (outbox → Kafka → worker, the caller continues; the result returns as an event). Every capability operation declares its mode in the contract | Some business steps cannot continue without the third party's answer (user requirement); others must not block on it |
+| D4 | **Capabilities are vendor-neutral by default** (`party-verification`, `crm`, `shipping`, `sms`). A capability is served by one **connection** at a time, chosen by a **binding** that operators change from the dashboard. A vendor-specific capability is allowed when no alternative vendor can exist | A vendor can be swapped without touching or redeploying the caller |
+| D5 | **Connectors are code, compiled into the Integration hosts** (one project per vendor). The dashboard only enables, disables, configures and binds them. No dynamic plugin loading and **no low-code mapping engine** | Mapping and protocol logic is tested and reviewed like any code; avoids the largest scope trap of integration platforms |
+| D6 | **No business decisions in connectors.** A connector translates (protocol, auth, mapping to and from the capability contract, vendor error codes → `Rejected` reasons). What to do with the answer is decided in the calling service | Keeps Integration from becoming a "god service" that must change with every domain rule |
+| D7 | **Sync results are typed, never a bare exception:** `IntegrationResult<T>` with an outcome `Success`, `Rejected`, `Invalid`, `Disabled`, `NotConfigured`, `Unavailable`, `Timeout`, `Forbidden`, plus `CallId` and `ErrorId` | The caller tells the user "data refused" apart from "service unavailable, try later" and still stops in both |
+| D8 | **Timeout budget is cascaded with a deadline header.** The client sends `X-Integration-Deadline` (absolute UTC); Integration uses `min(connection timeout, deadline − 250 ms)` for the vendor call. The connection timeout is set per operation in the dashboard; the client's timeout per capability in the caller's config | Integration never keeps working after the caller gave up; one place sets the vendor timeout |
+| D9 | **Sync retries are limited:** at most one fast retry, only for operations marked `Idempotent` (reads). Sync writes send an **idempotency key**; a `Timeout` on a write is reported as "outcome unknown" | Every retry adds to the user's wait; a lost answer on a write must never create the effect twice |
+| D10 | **Service-to-service authentication is built first** (I1): Identity gets the OAuth `client_credentials` grant and one machine client per service; tokens carry the `client_id` and scopes (`integration.invoke`, `<service>.internal`). Integration checks that the caller is allowed to use the capability | Nothing calls another service over HTTP today (PLATFORM-CHALLENGES lists it as not built); Integration must know who is calling |
+| D11 | **Async requests travel on `integration.requests.v1`**, written through the caller's outbox in the business transaction; results come back on a **per-service topic `integration.results.<service>.v1`** | Atomic with the business change; Kafka ACLs let each service read only its own results |
+| D12 | **Inbound traffic has its own deployable, `Integration.Gateway`**, the only Integration host exposed outside the cluster (own ingress host, e.g. `partners.<domain>`). It does not go through `Web.Bff` (cookie sessions for the browser) | A separate security boundary: public exposure, rate limits and body limits apply to it alone |
+| D13 | **Partner authentication v1: API key + HMAC-SHA256 signature** (`X-Partner-Key`, `X-Partner-Timestamp`, `X-Partner-Signature` over `timestamp + "." + body`, 5-minute window), optional IP allow-list per partner. OAuth `client_credentials` for partners and mTLS are later (§19) | Simple for partners to implement, protects against tampering and replay |
+| D14 | **Webhooks are stored before they are processed:** the Gateway authenticates, validates size and signature, stores the raw message with the partner's event ID as idempotency key, and answers **202** at once. `Integration.Worker` maps it to an internal event (`integration.inbound.<capability>.v1`) through the outbox | Partners get a fast answer; a mapping failure is visible and replayable instead of lost |
+| D15 | **Inbound sync queries** (a partner reads our data) are answered by the connector's inbound handler, which calls the owning service's **internal API** (`/internal/v1/...`, service token, never routed by the BFF). Partners never reach a business service directly | One public surface; partner contracts can stay stable while internal APIs change |
+| D16 | **Secrets are encrypted at rest with AES-256-GCM** under master keys from a Kubernetes Secret (`Integration:Secrets:Keys`, key ID per entry for rotation). They are **write-only**: no API returns them. Vault/KMS is later | The Data Protection key ring in Redis (BB.Redis) is for cookies and tokens; losing it must never lose third-party credentials |
+| D17 | **Configuration is per environment.** The platform is not multi-tenant; one connection per connector in v1 (a `ConnectionId` exists so several accounts of one vendor can be added later) | Matches the current platform; no tenant dimension to design for |
+| D18 | **Existing services:** Payments is a scaffold and Notification is realtime only (SignalR); neither talks to a third party today. Future payment gateways, SMS and e-mail providers are **Integration connectors**; Payments and Notification keep their domain rules and call the capabilities through the client. Nothing moves in this plan | Same rule for every service; no migration work now |
+| D19 | **Calls are logged by Integration** in `INT_CALLS` (one row per sync call or async attempt), with payloads **masked and capped** (16 KB) and logging level per connection (`None`, `Metadata`, `Masked`); retention 30 days | Operators see what was sent and answered without exposing personal data or secrets |
+| D20 | **Reference example** (like Sales/Customers): a dev-only **mock partner** in the repository, and three Sales flows through it: sync tax-number verification when a customer is created or changed, async upsert of the customer to an external CRM, and an inbound "verification revoked" webhook plus an inbound customer-status query (§16) | Exercises every path end to end with no real vendor account |
+| D21 | **`Integration.Worker`** hosts the Kafka consumer of async requests, the inbound pump and the outbox publisher. Recurring work (payload retention, polling connectors) uses **`BB.Jobs`** once PR #9 is on `main` | Isolates slow vendor I/O from the management and sync API; reuses the jobs platform rather than another scheduler |
+
+---
+
+## 2. Where we start from
+
+- `main` @ `11043fd`: business services `Sales`, `Inventory`, `Payments` (scaffold); platform services `Identity`, `Authorization`, `Audit`, `Notification` (+ scaffolds `Files`, `MasterData`, `Scheduler`, `Workflow`).
+- A platform service with a client package follows `Platform/Audit`: `Audit.{Api,Application,Contracts,Domain,Infrastructure}` + `Platform.Audit.Client`. Notification has `Notification.Contracts` + `Platform.Notification.Client`.
+- **No service calls another service over HTTP today**; all cross-service traffic is Kafka. There is no `HttpClient` in any service.
+- Identity (OpenIddict) allows only `authorization_code` and `refresh_token` (`IdentitySeeder`, `ConnectEndpoints`). AUTH-PLAN lists "machine clients with `client_credentials` later"; PLATFORM-CHALLENGES lists service-to-service authentication as "not built yet — decide early".
+- `BB.Messaging`: Kafka producer, outbox (+ lock) and inbox with retention; `EVENT-COMPATIBILITY.md` rules for contracts.
+- `BB.Caching` (HybridCache + Redis invalidation), `BB.Redis` (Data Protection key ring), `BB.Web` (idempotency, `Result` → HTTP), `BB.Observability` (logs, traces, error ids, metrics), `BB.Security`.
+- Permissions: each API declares a manifest published on `authz.permission-manifests.v1` (key = service name); checks come from the snapshot cache (`Platform.Authorization.Client`). Audit through `Platform.Audit.Client` (outbox).
+- `Web.Bff` (YARP): `/api/<service>/{**}` → cluster `<service>`; frontend modules under `frontend/src/modules/<name>`, orval clients through the BFF.
+- Sales: Customers is the only real feature (`Name`, `Email`, `Phone`, `DefaultWarehouseId`); Orders and `IExchangeRateProvider` are stubs.
+- Background jobs (`BB.Jobs`, `<Service>.Worker`) are on `feature/background-jobs` (PR #9), **not on `main`** (D21, §18).
+- Local ports in use: 5016 BFF, 5061 Identity, 5063 AuthZ, 5065 Notification, 5071/5072 Inventory, 5087/5088 Sales, 5097 Audit, 5133 Payments. Integration takes **5081** (Api), **5082** (Worker), **5083** (Gateway); the mock partner **5099**.
+
+---
+
+## 3. Vocabulary
+
+| Term | Meaning | Example |
+|---|---|---|
+| **Capability** | A vendor-neutral contract, in `Integration.Contracts`. Stable ID, lower case | `party-verification` |
+| **Operation** | One request/response of a capability, with its **mode** (`Sync` or `Async`) and whether it is `Idempotent`. ID `<capability>.<operation>`, never renamed | `party-verification.verify` (Sync, Idempotent), `crm.upsert-customer` (Async) |
+| **Connector** | Code that implements one or more capabilities for one vendor. Stable ID | `mockpartner` |
+| **Connection** | The configured instance of a connector in this environment: enabled, settings, secrets, per-operation timeouts and policies | `mockpartner` (default connection) |
+| **Binding** | Which connection serves a capability now; set by operators | `party-verification → mockpartner` |
+| **Caller** | A service allowed to use a capability (machine client ID) | `sales` |
+| **Partner** | An external system that calls us through the Gateway, with its own keys, bound to a connector | `mockpartner` |
+| **Inbound event** | A webhook type a partner may send, mapped by the connector to an internal event | `party-verification.revoked` |
+| **Call** | One logged execution: a sync call, one async attempt, one inbound message or query | `INT_CALLS` row |
+
+---
+
+## 4. Architecture
+
+```
+                          Browser (React, module "integrations")
+                               │ /api/integration/...
+                               ▼
+                           Web.Bff ── YARP ──────────────┐
+                                                          ▼
+ Sales.Api ── sync: POST /internal/v1/invoke ──────► Integration.Api (N pods)
+   │   (Platform.Integration.Client, service token)    │  management API (users)
+   │                                                   │  sync invoke API (services)
+   │                                                   │  connectors ──► third party
+   │ async: outbox → integration.requests.v1           │
+   │                         │                         ▼
+   │                         ▼                   INTEGRATION schema
+   │                  Integration.Worker (N pods)  INT_CONNECTIONS, INT_SECRETS, INT_BINDINGS,
+   │                    request consumer ──────►   INT_CALLS, INT_ASYNC_REQUESTS,
+   │                    inbound pump               INT_PARTNERS, INT_PARTNER_KEYS,
+   │                    outbox publisher           INT_INBOUND_MESSAGES, outbox/inbox
+   │                         │  connectors ──► third party
+   │ ◄── integration.results.sales.v1
+   │ ◄── integration.inbound.party-verification.v1
+   │
+   │ ◄── GET /internal/v1/... (service token) ── Integration.Gateway (public, N pods) ◄── Partner
+                                                    API key + HMAC, rate limit,
+                                                    stores webhooks, answers queries
+```
+
+Deployables: `integration-api`, `integration-worker`, `integration-gateway` (three Helm releases of the shared chart).
+
+Projects (`backend/Platform/Integration/`):
+
+```
+src/
+  Integration.Api/                      management + sync invoke endpoints, Program.cs, permissions manifest
+  Integration.Worker/                   async request consumer, inbound pump, outbox publisher
+  Integration.Gateway/                  partner-facing webhooks and queries
+  Integration.Application/              use cases (connections, bindings, partners, calls, replay), invoke pipeline
+  Integration.Domain/                   Connection, Binding, Partner, PartnerKey, Call, AsyncRequest, InboundMessage
+  Integration.Infrastructure/           EF (IntegrationDbContext, schema INTEGRATION), secret protector, config cache,
+                                        resilience pipelines, connector registry
+  Integration.Contracts/                capability contracts, operation IDs, IntegrationResult, Kafka messages
+  Integration.Connectors.Abstractions/  connector SDK (§6)
+  Integration.Connectors.MockPartner/   the reference connector (§16)
+  Platform.Integration.Client/          what a service references (§7, §8, §9)
+tests/
+  Integration.Domain.Tests, Integration.Application.Tests, Integration.IntegrationTests (Oracle, Kafka, mock partner),
+  Platform.Integration.Client.Tests, Integration.Connectors.MockPartner.Tests
+deploy/
+  Dockerfile, Dockerfile.worker, Dockerfile.gateway, helm/values.yaml, values.worker.yaml, values.gateway.yaml
+backend/Tools/MockPartner/              dev-only fake third party (never deployed to Production)
+```
+
+Architecture tests (`Solution.ArchitectureTests`):
+- Business services may reference only `Platform.Integration.Client` and `Integration.Contracts` from Integration.
+- `Integration.Connectors.*` reference only `Integration.Connectors.Abstractions` and `Integration.Contracts` (no EF, no Kafka, no hosts).
+- Only `Integration.Api`, `Integration.Worker` and `Integration.Gateway` reference connector projects.
+
+---
+
+## 5. Service-to-service authentication
+
+Built in **I1**, before any Integration code, because every sync path depends on it.
+
+**Identity**
+- Enable the OpenIddict `client_credentials` grant on `/connect/token`.
+- Machine clients in the client registry, one per calling deployable: `sales-api`, `sales-worker`, `inventory-api`, …, `integration-api`, `integration-worker`, `integration-gateway`. Secrets from Kubernetes Secrets (dev: `appsettings.Development.json`). Seeded per environment; rotation = two active secrets per client.
+- Scopes: `integration.invoke` (call Integration's invoke API), `<service>.internal` (call a service's `/internal/v1` API, e.g. `sales.internal`). A client gets only the scopes listed for it.
+- Tokens: short lifetime (5 min), `sub` = `client_id`, claim `token_use = service`, audience = the target service.
+
+**BB.Security**
+- `ServiceTokenHandler` (`DelegatingHandler`): gets and caches a token per (client, audience) and renews it before expiry; one in-flight request per key.
+- `services.AddServiceHttpClient<TClient>(name, audience, scope)`: typed `HttpClient` + token handler + the platform resilience defaults + trace propagation.
+- `RequireServiceCaller(scope)` endpoint policy: accepts only service tokens with the scope; user tokens are refused on `/internal/*`. `VerifyEveryEndpointRequiresAPermission()` treats it as a permission.
+
+**Who may use which capability:** `Integration:Callers:<clientId>:Capabilities` (config, per environment), e.g. `sales-api: [party-verification, crm]`. A call outside the list returns `Forbidden` and is logged. Shown read-only in the dashboard (§13).
+
+---
+
+## 6. Connectors and capabilities
+
+### Capability contract (in `Integration.Contracts`)
+
+```csharp
+public static class PartyVerification
+{
+    public const string Id = "party-verification";
+
+    public static readonly SyncOperation<VerifyPartyRequest, VerifyPartyResponse> Verify =
+        new("party-verification.verify", idempotent: true);
+
+    public sealed record VerifyPartyRequest(string TaxNumber, string? CountryCode);
+    public sealed record VerifyPartyResponse(bool IsValid, string? LegalName, string? Status);
+
+    // inbound event the capability can publish
+    public sealed record PartyVerificationRevoked(string TaxNumber, string Reason, DateTime OccurredAtUtc);
+}
+
+public static class Crm
+{
+    public const string Id = "crm";
+    public static readonly AsyncOperation<UpsertCustomerRequest, UpsertCustomerResult> UpsertCustomer =
+        new("crm.upsert-customer");
+    ...
+}
+```
+
+Contracts follow EVENT-COMPATIBILITY.md (add optional fields only; a breaking change is a new operation ID `...v2`).
+
+### Connector SDK (`Integration.Connectors.Abstractions`)
+
+| Type | Purpose |
+|---|---|
+| `ConnectorDescriptor` | ID, names en/ar, vendor, version, capabilities and operations implemented, **settings type** (a record; its JSON Schema is generated with `JsonSchemaExporter` for the dashboard form), **secret names** (`ApiKey`, `ClientSecret`, …), inbound events and queries it accepts |
+| `ISyncHandler<TRequest, TResponse>` | `Task<ConnectorResult<TResponse>> HandleAsync(TRequest, ConnectorContext, CancellationToken)` |
+| `IAsyncHandler<TRequest, TResult>` | Same signature; run by the worker with retries |
+| `IInboundEventHandler` | Validates and maps a partner webhook body to an internal event (`InboundMapResult`) |
+| `IInboundQueryHandler` | Answers a partner query; gets an `IInternalServiceClient` to call `/internal/v1` of the owning service |
+| `IConnectionTester` | "Test connection" from the dashboard (cheap, read-only vendor call) |
+| `ConnectorContext` | Settings (typed), `ISecretReader`, a named `HttpClient` already wrapped with the connection's resilience pipeline and logging handler, `CallId`, idempotency key, deadline |
+| `ConnectorResult<T>` | `Success(T)`, `Rejected(code, message)`, `Invalid(message)`, `TransientFailure(reason)`, `PermanentFailure(reason)`; the pipeline maps exceptions, HTTP 5xx and timeouts to the transient kinds |
+
+Registration in each Integration host: `services.AddConnector<MockPartnerConnector>()`. At start the registry checks that every bound capability has a connector and that operation IDs are unique.
+
+Rules for connector code: HTTP only through `ConnectorContext.Http` (logging, masking, resilience, metrics come with it); no static state; no database; secrets only through `ISecretReader`; vendor error codes mapped to `Rejected` with a stable `code` the caller can switch on.
+
+---
+
+## 7. Outbound sync calls
+
+### From the caller's point of view
+
+```csharp
+// Sales.Application, CreateCustomerCommandHandler
+var verification = await integration.InvokeAsync(
+    PartyVerification.Verify, new(command.TaxNumber, "SA"), ct);
+
+if (!verification.IsSuccess)
+{
+    return verification.Outcome == IntegrationOutcome.Rejected
+        ? CustomerErrors.TaxNumberRejected(verification.Rejection!.Code)   // → 422
+        : CustomerErrors.TaxNumberVerificationUnavailable(verification);  // → 503 with error id
+}
+// continue: save the customer with the verified legal name
+```
+
+`IIntegrationClient.InvokeAsync(SyncOperation<TReq,TRes>, TReq, CancellationToken, InvokeOptions? = null)` returns
+`IntegrationResult<TRes>`. `InvokeOptions` carries an idempotency key (required for non-idempotent operations, the
+client refuses the call without one) and an optional shorter timeout. `IntegrationResult.ToProblem()` (in `BB.Web`)
+maps the outcome to RFC 7807 for callers that just pass it on.
+
+| Outcome | Meaning | Suggested HTTP from the caller |
+|---|---|---|
+| `Success` | The vendor answered and the connector mapped it | — |
+| `Rejected` | The vendor refused for a business reason; `code` + message | 422 |
+| `Invalid` | Our request failed the contract's validation | 400 / 500 (a bug in the caller) |
+| `Disabled` | The connection or the binding is disabled in the dashboard | 503 |
+| `NotConfigured` | No binding for the capability in this environment | 503 |
+| `Unavailable` | Circuit open, connection refused, vendor 5xx after the allowed retry, Integration itself unreachable | 503 |
+| `Timeout` | No answer within the deadline. For a non-idempotent operation the vendor may have applied it (`OutcomeUnknown = true`) | 504 / 503 |
+| `Forbidden` | The caller is not allowed to use the capability | 500 (configuration error) |
+
+Every result carries `CallId` (the `INT_CALLS` row shown in the dashboard) and, on any failure, an `ErrorId` (LOGGING-PLAN), so the user's error message and the operator's call log meet.
+
+### Inside Integration (`POST /internal/v1/invoke/{operationId}`)
+
+1. Service token with scope `integration.invoke`; caller allowed for the capability (§5) → else `Forbidden`.
+2. Read binding + connection from the config cache (§10). Missing → `NotConfigured`; disabled → `Disabled` (no vendor call, still logged).
+3. Validate the request against the contract → `Invalid`.
+4. Budget = `min(connection timeout for the operation, X-Integration-Deadline − 250 ms)`; if ≤ 0 → `Timeout` without calling.
+5. Run the handler in the connection's **sync pipeline**: timeout → circuit breaker → (one retry, idempotent operations only, only when the budget allows) → concurrency limit → rate limit.
+6. Write the `INT_CALLS` row (metadata always; masked payloads per the logging level), metrics, one log line; an error id on failure.
+7. Answer 200 with the `IntegrationResult` envelope for every outcome that Integration decided (including `Rejected`, `Disabled`, `Timeout`); non-200 only when Integration itself fails, which the client maps to `Unavailable`.
+
+**Idempotency of sync writes:** the client sends `Idempotency-Key`; Integration stores (caller, operation, key) → result for 24 h (the `BB.Web` idempotency store) and passes the key to the connector so it can forward it to the vendor when the vendor supports it. A repeated key returns the stored result without a second vendor call.
+
+**Client side defaults** (`Integration:Client` in the caller): base address, `Timeouts:<capability>` (default 10 s), no client-side retry (Integration decides), circuit breaker on Integration itself (so a dead Integration fails fast as `Unavailable`).
+
+Latency note: one extra in-cluster hop (~1–3 ms) plus token reuse; the token is cached, so there is no Identity call per request.
+
+---
+
+## 8. Outbound async requests
+
+### Caller
+
+```csharp
+await integration.EnqueueAsync(Crm.UpsertCustomer, new(customer.Id.ToString(), ...),
+    new EnqueueOptions { CorrelationId = customer.Id.ToString(), OrderingKey = customer.Id.ToString() }, ct);
+await unitOfWork.SaveChangesAsync(ct);   // the request leaves with the business change, or not at all
+```
+
+`EnqueueAsync` writes an `IntegrationRequest` message to the caller's **outbox** (same transaction). The message: request ID (GUID, idempotency key end to end), operation ID, caller, correlation ID, ordering key, payload, created at, trace context.
+
+Result handling in the caller: `services.AddIntegrationResultHandler<UpsertCustomerResultHandler>()` subscribes to `integration.results.<service>.v1` (inbox-deduplicated). The handler receives `IntegrationAsyncResult<T>` (`Succeeded`, `Rejected`, `Failed` after the last attempt, `Cancelled` by an operator) with the correlation ID.
+
+### Integration.Worker
+
+1. Consume `integration.requests.v1` (key = ordering key, so requests for one entity stay ordered); inbox dedupe by request ID.
+2. Insert `INT_ASYNC_REQUESTS` (state `Pending`), then execute through the connection's **async pipeline**: timeout → circuit breaker → rate limit. No in-process retry loop.
+3. On a transient failure: state `WaitingRetry`, `NEXT_ATTEMPT_AT_UTC` with exponential back-off + jitter (default 30 s, ×2, max 1 h, `MaxAttempts` 8, per operation in the dashboard). A retry pump (in the worker, row lock `FOR UPDATE SKIP LOCKED`) picks due rows. The Kafka offset is committed once the row is stored, so retries never block the partition.
+4. Rejected or permanent failure, or the last attempt failed → state `Failed` (the dead-letter state): visible in the dashboard with **Replay** (new attempt, same request ID) and **Cancel**.
+5. Disabled connection or binding → state `Paused` (not attempted, not counted as an attempt); **resumes by itself** when the connection is enabled again. This is the difference to sync, where `Disabled` returns at once.
+6. Every final state publishes the result on `integration.results.<caller>.v1` through the Integration outbox. Every attempt is an `INT_CALLS` row.
+
+Ordering: the retry pump keeps per-ordering-key order (a later request for the same key waits while an earlier one is `WaitingRetry`), configurable per operation (`Ordered: true` by default for upserts).
+
+---
+
+## 9. Inbound: webhooks and queries
+
+### Partners and keys
+
+- `INT_PARTNERS`: partner ID, name, connector ID, enabled, allowed inbound events and queries, IP allow-list (optional), rate limit.
+- `INT_PARTNER_KEYS`: key ID (public, sent in `X-Partner-Key`), the **HMAC secret encrypted** (D16; it must be decryptable to verify signatures, so it is not hashed), created/expires/revoked. Two active keys per partner for rotation. The secret is shown **once** at creation in the dashboard.
+
+### Webhook (`POST /partners/v1/events/{eventType}` on the Gateway)
+
+1. Body limit (256 KB), partner rate limit, IP allow-list.
+2. Find the key, check partner enabled and event allowed, verify `HMAC-SHA256(secret, timestamp + "." + rawBody)` in constant time, timestamp within ±5 min → else **401** with no detail.
+3. Required header `X-Partner-Event-Id`: insert `INT_INBOUND_MESSAGES` (partner, event type, event ID unique per partner, raw body ≤ 256 KB, received at, state `Received`, trace ID). A duplicate event ID → **200** with the original receipt (idempotent for partners that resend).
+4. Answer **202** `{ receiptId }`. No connector code runs in the request.
+5. `Integration.Worker` inbound pump: the connector's `IInboundEventHandler` validates and maps → internal event on `integration.inbound.<capability>.v1` through the outbox → state `Processed`. A mapping failure → `Failed` with error id, **Replay** in the dashboard.
+6. A business service subscribes like any Kafka consumer (`PartyVerificationRevoked` from `Integration.Contracts`).
+
+### Query (`GET /partners/v1/queries/{queryName}?...` on the Gateway)
+
+Same authentication (signature over `timestamp + "." + method + path + query`). The connector's `IInboundQueryHandler` calls the owning service's internal endpoint with the Gateway's service token (scope `<service>.internal`), maps the answer to the partner contract and returns it. Timeout 5 s; a failing service → 503 to the partner. Logged as an `INT_CALLS` row (direction `InboundQuery`).
+
+Internal endpoints in business services: `/internal/v1/...`, `RequireServiceCaller("<service>.internal")`, never in the BFF routes, never in the public OpenAPI.
+
+---
+
+## 10. Storage, secrets and configuration
+
+Oracle user/schema **`INTEGRATION`** (dev password in `appsettings.Development.json`; HOW-TO-RUN gets the `CREATE USER` line). EF migrations run by `Integration.Api --migrate` (Helm pre-install/pre-upgrade Job), like every service.
+
+| Table | Content |
+|---|---|
+| `INT_CONNECTIONS` | `CONNECTION_ID` (PK), `CONNECTOR_ID`, name, `ENABLED`, `SETTINGS_JSON` (validated against the connector's settings type), `LOG_LEVEL`, `VERSION` (optimistic concurrency), changed by/at |
+| `INT_CONNECTION_POLICIES` | per (connection, operation): timeout, retry/back-off and max attempts (async), circuit-breaker thresholds, concurrency limit, rate limit, ordered |
+| `INT_SECRETS` | (connection ID, name) → `CIPHER_TEXT`, `NONCE`, `KEY_ID`, updated by/at. Never selected by any read API |
+| `INT_BINDINGS` | `CAPABILITY_ID` (PK) → `CONNECTION_ID`, `ENABLED`, changed by/at |
+| `INT_PARTNERS`, `INT_PARTNER_KEYS` | §9 |
+| `INT_CALLS` | `CALL_ID`, direction (`Sync`, `AsyncAttempt`, `InboundEvent`, `InboundQuery`), operation/event, connection, caller or partner, outcome, HTTP status of the vendor, duration, attempt, request ID / correlation ID, `ERROR_ID`, `TRACE_ID`, masked request/response (≤ 16 KB each), at. Indexes `(CONNECTION_ID, AT_UTC)`, `(OUTCOME, AT_UTC)`, `(CORRELATION_ID)` |
+| `INT_ASYNC_REQUESTS` | §8 states, attempts, next attempt at, last error id |
+| `INT_INBOUND_MESSAGES` | §9 |
+| `OUTBOX_MESSAGES`, `INBOX_MESSAGES`, `OUTBOX_LOCK`, idempotency records | building blocks, as every service |
+
+**Secrets (D16):** `ISecretProtector` (AES-256-GCM). Keys from `Integration:Secrets:Keys` (`[{ id, key (base64, 32 bytes), active }]`, a Kubernetes Secret). Encrypt with the active key; decrypt with the row's key ID. Key rotation = add a new active key + an admin action "re-encrypt all secrets". The app refuses to start when a row's key ID is unknown. Secrets are read only inside `ConnectorContext` and never logged (the logging handler masks `Authorization`, `X-Api-Key` and every configured secret value).
+
+**Config cache:** connections, policies, bindings and partners are read through `BB.Caching` (HybridCache, L1 per pod + Redis), invalidated on every change through the Redis invalidation channel, fallback TTL 30 s. Enabling or disabling a connection takes effect on every pod within about a second (bounded by 30 s if Redis is down). Decrypted secrets are cached in memory only (L1, 5 min), never in Redis.
+
+**Code defaults vs dashboard:** a connector ships default settings and policies; an environment can pre-seed connections from `Integration:Seed` (dev and test); after that the database is the source of truth and the dashboard edits it.
+
+**Retention:** `INT_CALLS` 30 days, `INT_INBOUND_MESSAGES` and final `INT_ASYNC_REQUESTS` 90 days; purged by `integration.calls.purge` and `integration.history.purge` jobs (`BB.Jobs`, D21). Until PR #9 is on `main`, a `BackgroundService` with `IJobLock` does the purge (replaced in I9).
+
+---
+
+## 11. Management API
+
+`Integration.Api`, all routes under `/integration` (the BFF forwards `/api/integration/...` → `/integration/...`). RFC 7807 errors, `Idempotency-Key` required on every POST, optimistic concurrency (`If-Match` = `VERSION`) on every change, every change audited.
+
+| Route | Permission | Behaviour |
+|---|---|---|
+| `GET /integration/overview` | View | Per connection: enabled, health (last test, circuit state per pod aggregated from metrics/last calls), calls and failures in 24 h, async `WaitingRetry`/`Failed` counts, inbound `Failed` count |
+| `GET /integration/connectors` | View | Catalog from code: ID, names, capabilities/operations (mode), settings JSON Schema, secret names, inbound events and queries |
+| `GET /integration/connections` / `{id}` | View | Settings, policies, which secrets are **set** (names + updated at, never values), bindings that point to it, `actions` the caller may take |
+| `PUT /integration/connections/{id}/settings` | Manage | Validated against the schema |
+| `PUT /integration/connections/{id}/policies/{operationId}` | Manage | Timeout, retries, circuit breaker, limits; validated ranges |
+| `PUT /integration/connections/{id}/secrets/{name}` | ManageSecrets | Write-only; 204 |
+| `POST /integration/connections/{id}/enable` / `disable` | Manage | 204 |
+| `POST /integration/connections/{id}/test` | Manage | Runs `IConnectionTester`; returns outcome, duration, call ID |
+| `GET /integration/bindings` · `PUT /integration/bindings/{capabilityId}` | View · Manage | Bind a capability to a connection whose connector implements it; enable/disable the binding |
+| `GET /integration/callers` | View | Read-only: which machine clients may use which capabilities (§5) |
+| `GET /integration/calls` / `{callId}` | View · **ViewPayloads** for the masked bodies | Paging and filters (connection, operation, direction, outcome, caller/partner, correlation ID, time range) |
+| `GET /integration/async-requests` / `{id}` | View | Filters by state, operation, caller, correlation ID; attempts are the call rows |
+| `POST /integration/async-requests/{id}/replay` · `/cancel` | Replay | `Failed` (replay) or `Pending`/`WaitingRetry`/`Paused` (cancel); 409 otherwise |
+| `GET /integration/inbound` / `{id}` · `POST .../{id}/replay` | View · Replay | Inbound messages; replay re-runs the mapping (same event ID) |
+| `GET /integration/partners` / `{id}` · `PUT` · `enable` / `disable` | View · Manage | Partner settings, allowed events/queries, IP allow-list, rate limit |
+| `POST /integration/partners/{id}/keys` · `DELETE .../keys/{keyId}` | ManageSecrets | Create (secret returned **once**) and revoke; max two active |
+
+Not in v1: creating connections for a second account of the same connector (D17), bulk replay, editing the callers list from the UI (§19).
+
+---
+
+## 12. Web.Bff
+
+| Route | Match | Cluster | Transform |
+|---|---|---|---|
+| `integration` | `/api/integration/{**catch-all}` | `integration` | `PathRemovePrefix /api` |
+| `integration-openapi` | `/api/integration/openapi/{**catch-all}` | `integration` | `PathRemovePrefix /api/integration` |
+| `integration-swagger` (Development) | `/api/integration/swagger/{**catch-all}` | `integration` | `PathRemovePrefix /api/integration` |
+
+Cluster `integration` → `http://integration-api:8080/` (dev `http://localhost:5081/`). The BFF **must not** route `/internal/*` of any service; an architecture test checks the BFF route table for it. "Integration" is added to the gateway Swagger UI.
+
+---
+
+## 13. Frontend: the Integrations module
+
+`frontend/src/modules/integrations` (`npm run generate:module`), Administration group, after Background jobs. Orval client `integration` from the BFF OpenAPI.
+
+| Screen | Route | Content |
+|---|---|---|
+| Overview | `/integrations` | A card per connection: name, vendor, enabled switch, health, calls/failures 24 h, async queue and failed counts, inbound failures. Badge **Disabled** / **Circuit open** / **Not bound** |
+| Connection | `/integrations/connections/:id` | Tabs: **Settings** (form from the JSON Schema), **Secrets** (set/replace, shows "set on …", never a value), **Policies** (per operation), **Bindings**, **Activity** (calls of this connection). Buttons Enable/Disable, **Test connection** |
+| Capabilities | `/integrations/capabilities` | Capability → bound connection (change binding), operations and their mode, allowed callers (read-only) |
+| Activity | `/integrations/activity` | Calls log with filters; details with outcome, duration, error id (copyable), trace id, masked request/response (only with `ViewPayloads`) |
+| Async requests | `/integrations/requests` | States, attempts timeline, **Replay** / **Cancel** |
+| Inbound | `/integrations/inbound` | Partner messages, state, **Replay** |
+| Partners | `/integrations/partners/:id` | Settings, allowed events/queries, keys (create → secret shown once in a copy dialog, revoke) |
+
+- Polling (React Query, 10 s on overview and lists while visible); details poll while a request is not final.
+- Buttons from the DTOs' `actions`; the server still enforces permissions.
+- `Idempotency-Key` per user action; `If-Match` from the loaded version; a 412 shows "changed by someone else, reload".
+- English and Arabic (RTL) like the other modules.
+
+---
+
+## 14. Security, permissions and audit
+
+| Permission | en / ar | Grants |
+|---|---|---|
+| `Integration.View` | View integrations / عرض التكاملات | Overview, connections, bindings, calls metadata, requests, inbound, partners |
+| `Integration.ViewPayloads` | View integration payloads / عرض محتوى رسائل التكامل | Masked request/response bodies |
+| `Integration.Manage` | Manage integrations / إدارة التكاملات | Settings, policies, enable/disable, test, bindings, partners |
+| `Integration.ManageSecrets` | Manage integration secrets / إدارة أسرار التكامل | Set secrets, create/revoke partner keys |
+| `Integration.Replay` | Replay integration messages / إعادة تشغيل رسائل التكامل | Replay and cancel async requests and inbound messages |
+
+- Declared by `Integration.Api` (single manifest publisher, as in the jobs plan D13); Worker and Gateway only enforce.
+- Every management change is audited (`Platform.Audit.Client`, same outbox transaction): actor, connection/partner/binding, action, before/after **without secret values** (secret changes audited as "secret `ApiKey` replaced").
+- `Integration.Api` and `Integration.Worker` have no ingress. `Integration.Gateway` is the only public host: TLS at the ingress, body limits, rate limits, no Swagger in Production, generic 401/403 bodies, no stack traces.
+- Masking: configured header names and JSON paths per connector (`ConnectorDescriptor.SensitiveFields`) plus every secret value; national IDs and tax numbers are masked to the last 4 characters in logs and `INT_CALLS`.
+- Outbound calls only to hosts allowed by the connector's settings schema (`BaseUrl` must match `ConnectorDescriptor.AllowedHosts` in Production), so a settings change cannot turn a connector into an SSRF tool.
+
+---
+
+## 15. Many pods, failure behaviour and observability
+
+| Topic | Rule |
+|---|---|
+| Replicas | 2+ per deployable. Api and Gateway are stateless; the worker shares work through the Kafka consumer group and row locks (`SKIP LOCKED`) for retries and the inbound pump |
+| Circuit breaker | Per pod, per (connection, operation). The overview aggregates states from metrics. A shared (Redis) breaker is §19 |
+| Rate limits | Outbound: per pod, configured as the vendor's limit ÷ replicas (documented); inbound: per partner on the Gateway, per pod. A distributed limiter is §19 |
+| Config change | Redis invalidation → every pod within ~1 s; 30 s TTL fallback |
+| Integration.Api down | Sync callers get `Unavailable` fast (client circuit breaker); async requests wait in the callers' outboxes/Kafka; nothing is lost |
+| Worker killed mid-attempt | The row is still `Pending`/`WaitingRetry` with a lease; another pod retries after the lease (2 min). Connectors must accept the request ID as idempotency key (at-least-once to the vendor) |
+| Gateway down | Partners retry (documented in the partner guide); nothing stored is lost |
+| Oracle down | Readiness fails on all three hosts; sync calls return `Unavailable` |
+| Logs | Every call: `labels.integration_connection`, `labels.integration_operation`, `labels.integration_call_id`, outcome, duration; one error log with an error id per failure; trace propagated caller → Integration → vendor |
+| Metrics | `integration_calls_total{connection,operation,direction,outcome}`, `integration_call_duration_seconds{connection,operation}`, `integration_circuit_state{connection,operation}`, `integration_async_pending{operation,state}`, `integration_inbound_total{partner,event,outcome}`, `integration_inbound_failed_current`; Grafana row + alerts in METRICS.md ("failure rate > 20 % for 10 min", "circuit open > 5 min", "async Failed > 0", "inbound Failed > 0") |
+
+---
+
+## 16. The reference example and the mock partner
+
+### Mock partner (`backend/Tools/MockPartner`, port 5099, Development and CI only)
+
+A small ASP.NET Core app that plays an external vendor:
+- `POST /registry/verify` — tax-number verification; `X-Api-Key` required. Test numbers decide the answer: ending `000` → invalid, `503` → 503, `999` → sleeps 30 s (timeout), otherwise valid with a fake legal name. A `/admin/mode` endpoint switches it to "all 503" or "slow" for resilience tests.
+- `PUT /crm/customers/{externalRef}` — accepts an upsert, returns a CRM ID; failure modes the same way.
+- `POST /admin/send-webhook` — sends a signed `party-verification.revoked` webhook to the Gateway with a configured key (to test inbound).
+- `GET /admin/query-customer?taxNumber=` — calls the Gateway query endpoint, signed, and shows the answer.
+
+### Connector `mockpartner`
+
+Implements `party-verification.verify` (sync), `crm.upsert-customer` (async), inbound event `party-verification.revoked`, inbound query `customer-status`. Settings: `BaseUrl`; secrets: `ApiKey`.
+
+### Sales flows
+
+1. **Sync (the user's case):** `Customer` gets an optional **`TaxNumber`** with `TaxNumberStatus` (`Unverified`, `Verified`, `Revoked`), `VerifiedLegalName`, `TaxNumberVerifiedAtUtc`. When `CreateCustomer` or `UpdateCustomer` sets or changes the tax number, the handler calls `party-verification.verify` and **waits**. `Success` + valid → saved as `Verified`; `Success` + invalid or `Rejected` → 422, nothing saved; any other outcome → 503 "verification is unavailable, try again later" with the error id, nothing saved. `Sales:Customers:TaxNumberVerification` = `Required` (default) or `Off` (environments without the integration). React shows the field and the status chip.
+2. **Async:** after a customer with a verified tax number is created or changed, the handler enqueues `crm.upsert-customer` in the same transaction. The result handler stores `CrmCustomerId` (or logs the failure; the operator replays it from the dashboard).
+3. **Inbound webhook:** `party-verification.revoked` → `integration.inbound.party-verification.v1` → Sales marks every customer with that tax number `Revoked` (+ realtime notification + audit).
+4. **Inbound query:** partner `GET /partners/v1/queries/customer-status?taxNumber=` → Gateway → `GET /internal/v1/customers/by-tax-number/{taxNumber}` on Sales (scope `sales.internal`) → `{ exists, status }` (no other customer data leaves).
+
+---
+
+## 17. Deployment and local run
+
+- **Images:** `Platform/Integration/deploy/Dockerfile` (Api), `Dockerfile.worker`, `Dockerfile.gateway`; same base and non-root user as the others.
+- **Helm:** three releases of `deploy/helm/platform-service`: `integration-api` (`migrations.enabled: true`, no ingress), `integration-worker` (no ingress), `integration-gateway` (**ingress** on its own host, TLS, body size and rate-limit annotations). Secrets: connection string, Kafka, Redis, `Integration:Secrets:Keys`, machine-client secret.
+- **Kafka:** topics `integration.requests.v1`, `integration.results.<service>.v1`, `integration.inbound.<capability>.v1` (+ `.dlq`) in `deploy/kafka`; the ACL table in `deploy/kafka/README.md` gets the producers and consumers (each service reads only its own results topic).
+- **Compose:** `docker-compose.multipod.yml` gets the three deployables ×2 and the mock partner.
+- **Local:** Api 5081, Worker 5082, Gateway 5083, MockPartner 5099; `Integration.slnf`; BFF dev cluster; HOW-TO-RUN.md, README and the architecture diagram updated.
+- **CI:** new projects in `Company.sln`; integration tests run against the mock partner in-process (`WebApplicationFactory`).
+
+---
+
+## 18. Phases and deliverables
+
+Each phase ends with build + tests green, an "As built" section under the phase in this document, and a commit on `feature/integration-service`. One phase per session, in order; verify, then start the next.
+
+**Dependency on PR #9:** I1–I8 do not need `BB.Jobs`. Before **I9**, PR #9 (background jobs) must be merged to `main` and this branch rebased; I9 then moves the purge to `BB.Jobs`.
+
+### Phase I0: This plan
+Plan written and committed on `feature/integration-service`.
+
+### Phase I1: Service-to-service authentication (§5)
+- Identity: `client_credentials` grant, machine clients and scopes (seeded per environment), token lifetime, two secrets per client.
+- `BB.Security`: `ServiceTokenHandler`, `AddServiceHttpClient`, `RequireServiceCaller(scope)`; architecture rule that user tokens are refused on `/internal/*`.
+- A Sales `/internal/v1/ping` endpoint and a test that calls it with a service token from a test client (and is refused with a user token).
+- **Exit:** a service gets a token, calls another service's internal endpoint, token reused from cache; tests for expiry and refusal.
+
+### Phase I2: Integration skeleton, storage and connector SDK
+- Projects of §4 (Api, Worker, Gateway as empty hosts with health/readiness), schema `INTEGRATION`, EF migrations for §10 tables, `--migrate`.
+- `Integration.Connectors.Abstractions`, connector registry, `ISecretProtector` (+ key rotation tests), config cache with invalidation, `Integration:Seed`.
+- Permissions manifest (§14), audit wiring, management endpoints for connectors, connections (settings, secrets, enable/disable), policies and bindings.
+- `backend/Tools/MockPartner` and the `mockpartner` connector with its `IConnectionTester`; `POST .../test` works.
+- Dockerfiles, Helm values, compose, `Integration.slnf`, HOW-TO-RUN.
+- **Exit:** a connection configured and tested through the API; secrets never readable; enable/disable visible on a second pod within a second.
+
+### Phase I3: Outbound sync path and the Sales verification flow (§7, §16.1)
+- `POST /internal/v1/invoke/{operationId}`, invoke pipeline (caller check, binding, validation, budget, resilience, idempotency, `INT_CALLS`, metrics, logs).
+- `Platform.Integration.Client`: `IIntegrationClient.InvokeAsync`, `IntegrationResult<T>`, deadline header, client circuit breaker, `ToProblem()`.
+- Sales: `TaxNumber` fields + migration, verification in Create/Update, errors 422/503, React field and status chip.
+- Calls log endpoints (`GET /integration/calls`).
+- Tests: every outcome of the table in §7 (valid, invalid, 503 → `Unavailable`, slow → `Timeout`, disabled, not bound, forbidden caller, circuit open after N failures, Integration down → `Unavailable`), idempotency of a repeated write.
+- **Exit:** creating a customer waits for the mock registry and stops with the right message in each failure case (checked in the browser).
+
+### Phase I4: Outbound async path and the CRM flow (§8, §16.2)
+- `EnqueueAsync` (outbox), `integration.requests.v1`, worker consumer, `INT_ASYNC_REQUESTS`, retry pump, back-off, `Paused` on disabled, ordering per key, results topic per caller, `AddIntegrationResultHandler`.
+- Async request endpoints with replay and cancel.
+- Sales: enqueue on create/update, result handler stores `CrmCustomerId`.
+- Tests: success, transient failures then success, permanent failure → `Failed` → replay → success, disabled → paused → enabled → resumes, ordering, worker killed mid-attempt.
+- **Exit:** the CRM upsert reaches the mock partner once per change, through failures and restarts.
+
+### Phase I5: Inbound webhooks (§9, §16.3)
+- Gateway webhook endpoint, partners and keys (create once, revoke, two active), HMAC check, replay window, idempotent event IDs, body and rate limits, IP allow-list.
+- Inbound pump, mapping, `integration.inbound.party-verification.v1`, inbound endpoints with replay.
+- Sales consumer marks customers `Revoked` (+ realtime + audit).
+- A short partner guide `Platform/Integration/docs/PARTNER-GUIDE.md` (signing, headers, retries, examples in curl and C#).
+- Tests: bad signature, old timestamp, duplicate event, disabled partner, unknown event, mapping failure → replay.
+- **Exit:** the mock partner's webhook revokes a customer in Sales, visible in the UI.
+
+### Phase I6: Inbound queries (§9, §16.4)
+- Gateway query endpoint, `IInboundQueryHandler`, Sales `/internal/v1/customers/by-tax-number/{taxNumber}`.
+- Tests: signed query answered; Sales down → 503; scope missing → refused; BFF route table has no `/internal`.
+- **Exit:** the mock partner reads a customer's status through the Gateway only.
+
+### Phase I7: Management API completion and Web.Bff (§11, §12)
+- Overview endpoint, partner management endpoints, every remaining route of §11, OpenAPI with strict typing, BFF routes and Swagger entry.
+- **Exit:** every §11 route verified through the BFF with a signed-in admin and with a View-only user.
+
+### Phase I8: Frontend Integrations module (§13)
+- Every screen of §13, en/ar, tests.
+- **Exit:** in the browser: disable a connection → creating a customer with a tax number shows "unavailable"; enable → works; break the mock partner → circuit open on the overview; failed CRM request → replay → succeeded; create a partner key → webhook accepted; revoke → refused.
+
+### Phase I9: Jobs, observability and many-pod verification (§10 retention, §15)
+- Rebase on `main` with PR #9; purge jobs on `BB.Jobs` (`Integration.Worker` hosts them), metrics, Grafana row, alerts, log labels.
+- Many-pod checks: compose ×2 per deployable; config change propagation; worker killed mid-attempt; gateway pod killed during webhooks (nothing lost or duplicated); Oracle stop/start; Integration.Api down while Sales serves users.
+- **Exit:** plan Status **Done**.
+
+---
+
+## 19. Still open
+
+- Partner authentication with OAuth `client_credentials` and mTLS (D13).
+- Vault or a cloud KMS for the master keys (D16).
+- Several connections of one connector (two accounts of one vendor) and routing by rule (e.g. by country) instead of one binding per capability (D17).
+- A shared (Redis) circuit breaker and distributed rate limits across pods (§15).
+- Editing the callers list from the dashboard instead of config (§5).
+- Polling connectors (vendor has no webhooks): a `BB.Jobs` recurring job per connector that pulls and feeds the inbound pump.
+- File-based (SFTP) and SOAP connectors: possible with the same SDK; not needed yet.
+- Moving the existing `IExchangeRateProvider` stub (MasterData ACL) to an Integration capability if exchange rates come from a vendor.
+
+---
+
+## 20. Out of scope
+
+- A low-code mapping or workflow designer (D5).
+- Loading connectors at run time (plugins) (D5).
+- Multi-tenancy (D17).
+- A partner self-service portal.
+- Real vendor connectors; the first real one is added after I9 with the same SDK and its own short plan.
