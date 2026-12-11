@@ -5,6 +5,8 @@ using System.Text.Json;
 using BB.Grpc.Client;
 using Grpc.Core;
 using Grpc.Net.Client;
+using Integration.Contracts.V1;
+using Platform.Integration.Client;
 using Sales.Contracts.Internal.V1;
 
 // Grpc.LoadBalancing.Probe: calls sales.internal.v1.SalesInternal/Ping the way a service would (AddPlatformGrpcClient:
@@ -14,6 +16,11 @@ using Sales.Contracts.Internal.V1;
 //   Probe__Mode = load    calls for Probe__Duration; a TICK line per second (calls per pod in that second, failures)
 //                         and a RESULT line with the totals and when each pod got its first call
 //   Probe__Mode = auth    service-token checks against Identity and Sales (a raw channel, outside BB.Grpc on purpose)
+//   Probe__Mode = integration
+//                         Probe__Calls integration.v1.PartyVerification/Verify calls through Platform.Integration.Client
+//                         (as Sales makes them, with Sales' machine client), then the calls each Integration.Api pod
+//                         answered: grpc_server_calls_total{pod} read from every pod's /metrics before and after
+//                         (Probe__MetricsHost, default integration-api; Probe__MetricsPort, default 8080)
 //
 // Settings as for a service: ServiceClient:*, Authentication:Authority, Grpc:Clients:sales:Address.
 var builder = WebApplication.CreateSlimBuilder(args);
@@ -22,6 +29,11 @@ var tokenRequests = new TokenRequestCounter();
 builder.Services.AddPlatformGrpcClient<SalesInternal.SalesInternalClient>("sales", audience: "sales", scope: "sales.internal");
 builder.Services.AddSingleton(tokenRequests);
 builder.Services.AddHttpClient("BB.Security.ServiceTokens").AddHttpMessageHandler(() => new CountingHandler(tokenRequests));
+if (builder.Configuration["Probe:Mode"] == "integration")
+{
+    builder.Services.AddPlatformIntegrationClient(builder.Configuration);
+}
+
 var app = builder.Build();
 
 var settings = app.Configuration.GetSection("Probe");
@@ -32,6 +44,11 @@ var json = new JsonSerializerOptions { WriteIndented = false };
 if (mode == "auth")
 {
     return await AuthChecks.RunAsync(app.Configuration);
+}
+
+if (mode == "integration")
+{
+    return await IntegrationSpread.RunAsync(app.Services, settings, tokenRequests);
 }
 
 var client = app.Services.GetRequiredService<SalesInternal.SalesInternalClient>();
@@ -245,5 +262,84 @@ internal static class AuthChecks
 
         Console.WriteLine($"AUTH RESULT failed={failed}");
         return failed;
+    }
+}
+
+/// <summary>
+/// Sales' calls to Integration spread over Integration.Api's pods (docs/INTEGRATION-PLAN.md phase I3): the probe calls
+/// through <see cref="IIntegrationClient"/> with Sales' machine client and reads each pod's own count of answered
+/// PartyVerification calls from its /metrics (every address the DNS name returns), before and after.
+/// </summary>
+internal static class IntegrationSpread
+{
+    public static async Task<int> RunAsync(IServiceProvider services, IConfiguration settings, TokenRequestCounter tokens)
+    {
+        var client = services.GetRequiredService<IIntegrationClient>();
+        var total = settings.GetValue("Calls", 1000);
+        var concurrency = settings.GetValue("Concurrency", 8);
+        var host = settings["MetricsHost"] ?? "integration-api";
+        var port = settings.GetValue("MetricsPort", 8080);
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+
+        var before = await CountsAsync(http, host, port);
+        var outcomes = new ConcurrentDictionary<string, int>();
+        var next = 0;
+        var clock = Stopwatch.StartNew();
+        await Task.WhenAll(Enumerable.Range(0, concurrency).Select(async _ =>
+        {
+            int n;
+            while ((n = Interlocked.Increment(ref next)) <= total)
+            {
+                // Valid test numbers: never ending 000 / 503 / 999 (the mock partner's special endings).
+                var taxNumber = $"3{n % 1_000_000:D6}{(n % 7) + 1}11";
+                var result = await client.PartyVerification.VerifyAsync(new VerifyRequest { TaxNumber = taxNumber, CountryCode = "SA" }, CancellationToken.None);
+                outcomes.AddOrUpdate(result.Outcome.ToString(), 1, (_, c) => c + 1);
+            }
+        }));
+        clock.Stop();
+        await Task.Delay(TimeSpan.FromSeconds(1));
+        var after = await CountsAsync(http, host, port);
+
+        var perPod = after.ToDictionary(p => p.Key, p => p.Value - before.GetValueOrDefault(p.Key));
+        var answered = perPod.Values.Sum();
+        Console.WriteLine("RESULT " + JsonSerializer.Serialize(new
+        {
+            mode = "integration",
+            calls = total,
+            seconds = Math.Round(clock.Elapsed.TotalSeconds, 1),
+            outcomes,
+            tokenRequests = tokens.Count,
+            perPod,
+        }));
+        foreach (var (pod, count) in perPod.OrderBy(p => p.Key))
+        {
+            Console.WriteLine($"POD {pod} {count} {(answered == 0 ? 0 : 100.0 * count / answered):F1}%");
+        }
+
+        return outcomes.Keys.All(o => o == nameof(IntegrationOutcome.Success)) && perPod.Count > 1 && perPod.Values.All(c => c > 0) ? 0 : 1;
+    }
+
+    /// <summary>pod → PartyVerification calls it answered, from every address of <paramref name="host"/>.</summary>
+    private static async Task<Dictionary<string, long>> CountsAsync(HttpClient http, string host, int port)
+    {
+        var counts = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var address in await System.Net.Dns.GetHostAddressesAsync(host))
+        {
+            var text = await http.GetStringAsync(new Uri($"http://{address}:{port}/metrics"));
+            foreach (var line in text.Split('\n'))
+            {
+                if (!line.StartsWith("grpc_server_calls_total{", StringComparison.Ordinal) || !line.Contains("integration.v1.PartyVerification", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var podStart = line.IndexOf("pod=\"", StringComparison.Ordinal) + 5;
+                var pod = line[podStart..line.IndexOf('"', podStart)];
+                var value = (long)double.Parse(line[(line.LastIndexOf('}') + 1)..].Trim().Split(' ')[0], System.Globalization.CultureInfo.InvariantCulture);
+                counts[pod] = counts.GetValueOrDefault(pod) + value;
+            }
+        }
+
+        return counts;
     }
 }

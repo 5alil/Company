@@ -125,7 +125,9 @@ cd ../frontend && npm install
    ```
 
    You only need the services you work on, plus Identity, Authorization and Web.Bff to sign in. Without Notification
-   the app works, but screens do not refresh by themselves. Without Audit, changes are queued in each service's outbox
+   the app works, but screens do not refresh by themselves. A customer with a tax number needs Integration.Api and
+   MockPartner (Sales verifies the number through Integration and waits); set
+   `Sales:Customers:TaxNumberVerification=Off` to work on Sales without them (the number is then saved as not verified). Without Audit, changes are queued in each service's outbox
    until it runs. Without `Sales.Worker` or `Inventory.Worker` nothing breaks; their recurring jobs (old outbox/inbox
    rows at 02:00 / 02:15 UTC, job history at 02:30 UTC) just wait for them. In Development each applies its service's
    migrations and its Hangfire tables (`HF_*`) on start; `/health`, `/health/ready` and `/metrics` work as on the APIs.
@@ -371,7 +373,9 @@ secrets store, never from the image.**
 | `Identity:MachineClients:<n>:ClientId` / `Secrets:0` (`Secrets:1` while rotating) / `Scopes:<n>` | Identity | one machine client per calling deployable (`sales-api`, `integration-gateway`, …); seeded by the migration Job; a client removed from the list is deleted |
 | `ServiceClient:ClientId`, `ServiceClient:ClientSecret` | every calling deployable | **the same** client id and secret as in Identity's list (a generated secret per client) |
 | `Grpc:Clients:<target>:Address` | every caller | `dns:///<release>-grpc.<namespace>.svc.cluster.local:8081` (the headless Service); any other address stops the start |
-| `Authentication:ServiceAudience` | every gRPC server (Sales) | its short name (`sales`, set in appsettings.json); the Helm chart's `grpc.enabled: true` sets `Grpc:Port` |
+| `Authentication:ServiceAudience` | every gRPC server (Sales, Integration) | its short name (`sales`, `integration`, set in appsettings.json); the Helm chart's `grpc.enabled: true` sets `Grpc:Port` |
+| `Integration:Callers:<client_id>:Capabilities:<n>` | Integration.Api | which capabilities each machine client may call (`sales-api` → `party-verification`, `crm`); any other caller gets `PERMISSION_DENIED` |
+| `Sales:Customers:TaxNumberVerification` | Sales | `Required` (default: a new or changed tax number is verified through Integration and the save waits) or `Off` (environments without Integration) |
 
 To rotate a machine client's secret: add the new one as `Secrets:1` in Identity (migration Job), give it to the caller,
 then remove the old one.

@@ -5,8 +5,10 @@ using BB.Messaging;
 using BB.Messaging.Outbox;
 using Integration.Application.Abstractions;
 using Integration.Application.Features.Bindings.Queries;
+using Integration.Application.Features.Calls.Queries;
 using Integration.Application.Features.Configuration;
 using Integration.Application.Features.Connections.Queries;
+using Integration.Application.Features.Invoke;
 using Integration.Connectors.Abstractions.Registration;
 using Integration.Domain.Bindings;
 using Integration.Domain.Calls;
@@ -15,6 +17,7 @@ using Integration.Domain.Partners;
 using Integration.Domain.Secrets;
 using Integration.Infrastructure.Caching;
 using Integration.Infrastructure.Connectors;
+using Integration.Infrastructure.Invocation;
 using Integration.Infrastructure.Persistence;
 using Integration.Infrastructure.Persistence.ReadModels;
 using Integration.Infrastructure.Persistence.Repositories;
@@ -69,11 +72,13 @@ public static class DependencyInjection
         services.AddScoped<ICallRepository, CallRepository>();
         services.AddScoped<IConnectionReadStore, ConnectionReadStore>();
         services.AddScoped<IBindingReadStore, BindingReadStore>();
+        services.AddScoped<ICallReadStore, CallReadStore>();
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<IClock, SystemClock>();
 
         AddSecrets(services, configuration);
         AddConnectors(services);
+        AddSyncInvocation(services, configuration);
 
         // Runtime configuration: L1 per pod + Redis, invalidated through the backplane (docs/INTEGRATION-PLAN.md §10).
         services.AddPlatformCaching(configuration, serviceName: "integration");
@@ -95,6 +100,16 @@ public static class DependencyInjection
         services.Configure<SeedOptions>(configuration.GetSection(SeedOptions.SectionName));
         services.AddHostedService<IntegrationSeeder>();
         return services;
+    }
+
+    /// <summary>The sync invoke pipeline (docs/INTEGRATION-PLAN.md §7) with this pod's resilience state and metrics.</summary>
+    private static void AddSyncInvocation(IServiceCollection services, IConfiguration configuration)
+    {
+        services.Configure<IntegrationCallerOptions>(options => configuration.GetSection(IntegrationCallerOptions.SectionName).Bind(options.Callers));
+        services.AddSingleton<SyncResilience>();
+        services.AddSingleton<IntegrationMetrics>();
+        services.AddSingleton<ICallLog, EfCallLog>();
+        services.AddScoped<ISyncInvoker, SyncInvoker>();
     }
 
     private static void AddSecrets(IServiceCollection services, IConfiguration configuration)

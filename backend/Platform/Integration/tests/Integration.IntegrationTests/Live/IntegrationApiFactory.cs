@@ -1,6 +1,9 @@
 using System.Security.Claims;
 using System.Text.Encodings.Web;
 using BB.Security;
+using BB.Security.ServiceCallers;
+using Grpc.Core;
+using Grpc.Net.Client;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Hosting;
@@ -39,18 +42,54 @@ public sealed class IntegrationApiFactory(Func<HttpMessageHandler> partner) : We
 {
     public static readonly Guid UserId = Guid.Parse("7f1d3c52-0d8e-4b8e-9a51-2f8c0e6a9b11");
 
+    /// <summary>The gRPC port the host filter expects; nothing listens on it, calls go through <see cref="WebApplicationFactory{T}.Server"/>.</summary>
+    public const int GrpcPort = 5194;
+
+    /// <summary>
+    /// The test service token: <c>Bearer test-service:&lt;client_id&gt;:&lt;scope&gt;</c> stands for a validated service
+    /// token of that machine client with that scope (the real JwtBearer validation is BB.Grpc.Tests' business).
+    /// </summary>
+    public static string ServiceToken(string clientId, string scope = "integration.invoke") => $"test-service:{clientId}:{scope}";
+
+    /// <summary>A gRPC channel to this instance's capability services, with the service token of <paramref name="clientId"/> (none: no token).</summary>
+    public GrpcChannel Channel(string? clientId, string scope = "integration.invoke")
+    {
+        var credentials = CallCredentials.FromInterceptor((_, metadata) =>
+        {
+            if (clientId is not null)
+            {
+                metadata.Add("Authorization", "Bearer " + ServiceToken(clientId, scope));
+            }
+
+            return Task.CompletedTask;
+        });
+        return GrpcChannel.ForAddress($"http://localhost:{GrpcPort}", new GrpcChannelOptions
+        {
+            HttpHandler = Server.CreateHandler(),
+            Credentials = ChannelCredentials.Create(ChannelCredentials.Insecure, credentials),
+            UnsafeUseInsecureChannelCallCredentials = true,
+        });
+    }
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Development");
-        // A port nobody listens on for the gRPC host filter (no gRPC service is mapped in I2).
-        builder.UseSetting("Grpc:Port", "5194");
+        // The gRPC host filter's port: test calls go to http://localhost:5194 through the in-memory server (GrpcPort).
+        builder.UseSetting("Grpc:Port", GrpcPort.ToString(System.Globalization.CultureInfo.InvariantCulture));
         builder.ConfigureTestServices(services =>
         {
             services.PostConfigure<AuthenticationOptions>(options =>
             {
-                foreach (var scheme in options.Schemes.Where(s => s.Name == JwtBearerDefaults.AuthenticationScheme))
+                foreach (var scheme in options.Schemes)
                 {
-                    scheme.HandlerType = typeof(TestUserHandler);
+                    if (scheme.Name == JwtBearerDefaults.AuthenticationScheme)
+                    {
+                        scheme.HandlerType = typeof(TestUserHandler);
+                    }
+                    else if (scheme.Name == ServiceCallerDefaults.AuthenticationScheme)
+                    {
+                        scheme.HandlerType = typeof(TestServiceHandler);
+                    }
                 }
             });
             services.RemoveAll<IPermissionChecker>();
@@ -67,6 +106,30 @@ public sealed class IntegrationApiFactory(Func<HttpMessageHandler> partner) : We
             var identity = new ClaimsIdentity(
                 [new Claim(TokenClaimTypes.Subject, UserId.ToString()), new Claim(TokenClaimTypes.Name, "Integration test")],
                 Scheme.Name, TokenClaimTypes.Name, "role");
+            return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name)));
+        }
+    }
+
+    private sealed class TestServiceHandler(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
+        : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            var header = Request.Headers.Authorization.ToString();
+            const string Prefix = "Bearer test-service:";
+            if (!header.StartsWith(Prefix, StringComparison.Ordinal))
+            {
+                return Task.FromResult(AuthenticateResult.NoResult());
+            }
+
+            var parts = header[Prefix.Length..].Split(':', 2);
+            var identity = new ClaimsIdentity(
+                [
+                    new Claim(ServiceCallerDefaults.TokenUseClaim, ServiceCallerDefaults.ServiceTokenUse),
+                    new Claim(ServiceCallerDefaults.ClientIdClaim, parts[0]),
+                    new Claim("scope", parts.Length > 1 ? parts[1] : string.Empty),
+                ],
+                Scheme.Name);
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name)));
         }
     }

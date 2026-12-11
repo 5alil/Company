@@ -9,10 +9,13 @@ using Microsoft.Extensions.DependencyInjection;
 using Platform.Audit.Client;
 using Platform.Audit.Client.Capture;
 using Sales.Application.Abstractions;
+using Platform.Integration.Client;
+using Sales.Application.Features.Customers;
 using Sales.Application.Features.Customers.Queries;
 using Sales.Application.Features.Warehouses.Queries;
 using Sales.Domain.Customers;
 using Sales.Domain.Warehouses;
+using Sales.Infrastructure.AntiCorruptionLayer.Integration;
 using Sales.Infrastructure.Caching;
 using Sales.Infrastructure.Messaging.Consumers;
 using Sales.Infrastructure.Persistence;
@@ -81,6 +84,8 @@ public static class DependencyInjection
         // The Kafka producer behind the outbox publisher (no consumer here).
         services.AddKafkaMessaging(configuration);
 
+        AddTaxNumberVerification(services, configuration);
+
         // Changes of customers → audit.entries.v1, through Sales' own outbox (docs/AUDIT-PLAN.md §5).
         services.AddKafkaOutbox<SalesDbContext>();
         services.AddPlatformAudit(configuration, serviceName: "Sales");
@@ -98,5 +103,25 @@ public static class DependencyInjection
     {
         services.AddKafkaConsumer<InventoryWarehouseEventsConsumer>();
         return services;
+    }
+
+    /// <summary>
+    /// Tax numbers are checked with the registry through Integration (docs/INTEGRATION-PLAN.md §16 flow 1) unless
+    /// <c>Sales:Customers:TaxNumberVerification = Off</c>; only then is no Integration client (address, service token)
+    /// needed.
+    /// </summary>
+    private static void AddTaxNumberVerification(IServiceCollection services, IConfiguration configuration)
+    {
+        var options = configuration.GetSection(CustomerOptions.SectionName).Get<CustomerOptions>() ?? new CustomerOptions();
+        services.AddSingleton(options);
+        if (options.TaxNumberVerification == TaxNumberVerification.Off)
+        {
+            services.AddSingleton<ITaxNumberVerifier, NoTaxNumberVerifier>();
+            return;
+        }
+
+        services.AddSingleton(configuration.GetSection($"{CustomerOptions.SectionName}:TaxRegistry").Get<TaxNumberRegistryOptions>() ?? new TaxNumberRegistryOptions());
+        services.AddPlatformIntegrationClient(configuration);
+        services.AddScoped<ITaxNumberVerifier, IntegrationTaxNumberVerifier>();
     }
 }

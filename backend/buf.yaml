@@ -3,6 +3,7 @@
 version: v2
 modules:
   - path: Services/Sales/src/Sales.Contracts/Protos
+  - path: Platform/Integration/src/Integration.Contracts/Protos
 lint:
   use:
     - STANDARD

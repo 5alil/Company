@@ -11,6 +11,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\BuildingBlocks\BB.Grpc\BB.Grpc.csproj" />
     <ProjectReference Include="..\..\Services\Sales\src\Sales.Contracts\Sales.Contracts.csproj" />
+    <ProjectReference Include="..\..\Platform\Integration\src\Platform.Integration.Client\Platform.Integration.Client.csproj" />
   </ItemGroup>
 
 </Project>

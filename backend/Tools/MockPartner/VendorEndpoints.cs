@@ -46,7 +46,16 @@ internal static class VendorEndpoints
 
         if (taxNumber.EndsWith("999", StringComparison.Ordinal))
         {
-            await Task.Delay(options.Value.SlowDelay, ct);
+            try
+            {
+                await Task.Delay(options.Value.SlowDelay, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                // The caller gave up (its deadline): the counter shows that the slow call was really cancelled.
+                state.Count("registry.verify.cancelled");
+                throw;
+            }
         }
 
         if (taxNumber.EndsWith("000", StringComparison.Ordinal))

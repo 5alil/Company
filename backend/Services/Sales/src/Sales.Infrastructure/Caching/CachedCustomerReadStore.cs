@@ -21,7 +21,7 @@ internal sealed class CachedCustomerReadStore(IServiceScopeFactory scopes, Hybri
     public const string SourceKey = "source";
 
     /// <summary>Bump when <see cref="CustomerDto"/> changes shape (rule 3).</summary>
-    public const int Version = 1;
+    public const int Version = 2;
 
     public static string KeyFor(Guid id) => CacheKey.For("customers", Version, id);
 

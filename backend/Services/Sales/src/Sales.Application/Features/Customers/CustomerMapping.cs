@@ -18,6 +18,10 @@ public static class CustomerMapping
             defaultWarehouse?.IsActive,
             customer.CreatedAtUtc,
             customer.UpdatedAtUtc,
+            customer.TaxNumber,
+            customer.TaxNumberStatus?.ToString(),
+            customer.VerifiedLegalName,
+            customer.TaxNumberVerifiedAtUtc,
             customer.Version);
 
     public static string DisplayName(string code, string name) => $"{code} - {name}";

@@ -132,8 +132,8 @@ dotnet run --project Platform/Audit/src/Audit.Api            # migrations, then 
 
 ### Platform service: Integration (third parties)
 
-`Platform/Integration`, built as [docs/INTEGRATION-PLAN.md](../docs/INTEGRATION-PLAN.md) (phase I2 so far: skeleton,
-storage, connector SDK and management API). `Integration.Domain` (connections with settings and per-operation policies,
+`Platform/Integration`, built as [docs/INTEGRATION-PLAN.md](../docs/INTEGRATION-PLAN.md) (phases I2-I3 so far: skeleton,
+storage, connector SDK, management API, and the outbound sync path with Sales' tax-number verification). `Integration.Domain` (connections with settings and per-operation policies,
 encrypted secrets, capability bindings, partners, the calls log, async requests, inbound messages),
 `Integration.Application` (`Features/Connectors`, `Connections`, `Bindings`, `Secrets`), `Integration.Infrastructure`
 (Oracle `INTEGRATION` schema, AES-256-GCM secret protector, connector registry, config cache, seeding),
@@ -159,6 +159,23 @@ dotnet run --project Platform/Integration/src/Integration.Api --launch-profile h
 - No API returns a secret value: connections list secret names and dates only.
 - Live tests (two API instances on Oracle and Redis, the mock partner in memory):
   `$env:COMPANY_INTEGRATION_LIVE_TESTS=1; dotnet test Platform/Integration/tests/Integration.IntegrationTests`.
+- **Sync capabilities (phase I3).** `integration.v1.PartyVerification/Verify` on the gRPC port (`Integration.Contracts/Protos`,
+  service tokens with scope `integration.invoke`). Who may call what: `Integration:Callers:<client_id>:Capabilities`
+  (Development: `sales-api` → `party-verification`, `crm`). Every call goes through one pipeline
+  (`Integration.Infrastructure/Invocation/SyncInvoker.cs`): caller check, binding and connection from the cache,
+  validation, budget = min(connection timeout, caller deadline − 250 ms), per-pod circuit breaker / one retry (reads
+  only) / concurrency and rate limits from the connection's policy, idempotency keys for writes, one `INT_CALLS` row,
+  metrics `integration_calls_total` and `integration_call_duration_seconds`. Business outcomes come back in `CallInfo`
+  with status OK; a forbidden caller gets `PERMISSION_DENIED`.
+- Callers use `Platform.Integration.Client`: `services.AddPlatformIntegrationClient(configuration)` (with `ServiceClient`
+  and `Grpc:Clients:integration:Address = dns:///…:8081`), then `IIntegrationClient.PartyVerification.VerifyAsync`, which
+  returns an `IntegrationResult<T>` (outcome, value, rejection, call id, error id; `ToProblem()` for HTTP).
+- Calls log: `GET /integration/calls` (filters `connectionId`, `operation`, `direction`, `outcome`, `caller`, `correlationId`, `from`, `to`; cursor
+  paging) and `GET /integration/calls/{callId}`; bodies only at the connection's `Masked` log level and with
+  `Integration.Payloads.View`.
+- Sales: a customer's tax number is verified on create/update when it is new or changed, and the save waits for the
+  answer (`Sales:Customers:TaxNumberVerification` = `Required` (default) or `Off`). Mock partner numbers: ending `000` →
+  not valid (422), `503` → registry down (503), `999` → slow (timeout); `PUT /admin/mode {"mode":"all503"}` on the mock.
 
 ### Enforcing permissions in a service (`Platform.Authorization.Client`)
 
@@ -271,6 +288,19 @@ and three Sales replicas of `docker-compose.multipod.yml`, then runs two callers
 profile `grpc-probe`) through the checks of the plan's §5.3: the spread of 3,000 calls, a scale-out from 2 to 3 under
 load, one pod stopped under load and a rolling restart under load (no failed call), and the service-token checks
 against the real Identity. Results of the last run are in the plan's "As built (phase I1)".
+
+The same for Sales → Integration (phase I3): with `integration-api` ×2 and `mockpartner` up, the probe's `integration`
+mode calls `PartyVerification/Verify` through `Platform.Integration.Client` with Sales' machine client and prints the
+calls each Integration pod answered (from every pod's `/metrics`):
+
+```
+docker compose -f docker-compose.multipod.yml --profile grpc-probe run --rm -e Probe__Mode=integration -e Probe__Calls=2000 \
+  -e ServiceClient__ClientId=sales-api -e ServiceClient__ClientSecret=sales-api-dev-secret \
+  -e Grpc__Clients__integration__Address=dns:///integration-api:8081 grpc-probe
+```
+
+The mockpartner connection must point to `http://mockpartner:8080` for the containers (Production allows only the
+connector's hosts); the development run of Integration.Api seeds http://localhost:5099.
 
 ## Kafka example: Inventory → Sales (warehouse events)
 

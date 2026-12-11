@@ -1,3 +1,5 @@
+using Integration.Contracts.V1;
+
 namespace Integration.Contracts.Operations;
 
 /// <summary>
@@ -12,11 +14,19 @@ public static class IntegrationOperations
 
     public static IReadOnlyList<OperationInfo> All { get; } =
     [
-        new(PartyVerificationVerify, IntegrationCapabilities.PartyVerification, OperationMode.Sync, Idempotent: true),
+        new(PartyVerificationVerify, IntegrationCapabilities.PartyVerification, OperationMode.Sync, Idempotent: true)
+        {
+            RequestType = typeof(VerifyRequest),
+            ResultType = typeof(VerifyPartyResult),
+        },
         new(CrmUpsertCustomer, IntegrationCapabilities.Crm, OperationMode.Async, Idempotent: false),
     ];
 
     /// <summary>The operation with <paramref name="operationId"/>, or null when the contract has no such operation.</summary>
     public static OperationInfo? Find(string operationId) =>
         All.FirstOrDefault(o => string.Equals(o.Id, operationId, StringComparison.Ordinal));
+
+    /// <summary>The operation with <paramref name="operationId"/>; throws when the contract has no such operation.</summary>
+    public static OperationInfo Get(string operationId) =>
+        Find(operationId) ?? throw new ArgumentException($"Operation '{operationId}' is not in the contract.", nameof(operationId));
 }

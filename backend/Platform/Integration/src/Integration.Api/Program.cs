@@ -3,10 +3,13 @@ using BB.Grpc.Server;
 using BB.Observability;
 using BB.Security;
 using BB.Web;
+using BB.Security.ServiceCallers;
 using Integration.Api.Endpoints.Bindings;
+using Integration.Api.Endpoints.Calls;
 using Integration.Api.Endpoints.Connections;
 using Integration.Api.Endpoints.Connectors;
 using Integration.Api.Endpoints.Secrets;
+using Integration.Api.GrpcServices;
 using Integration.Api.Permissions;
 using Integration.Application;
 using Integration.Connectors.Abstractions.Registration;
@@ -43,7 +46,7 @@ builder.Services.AddPlatformAuthentication(builder.Configuration);
 // Every endpoint also needs a permission: declared here (the only Integration host that publishes a manifest).
 builder.Services.AddPlatformAuthorization(builder.Configuration, IntegrationPermissions.Declare);
 // Capability services for other services (gRPC, service tokens, audience "integration") on their own port (Grpc:Port,
-// 8081 in containers, 5084 locally). Phase I2 maps none yet; I3 adds integration.v1.PartyVerification.
+// 8081 in containers, 5084 locally): integration.v1.PartyVerification, run by the shared invoke pipeline (§7).
 builder.AddPlatformGrpcServer();
 
 var app = builder.Build();
@@ -72,6 +75,8 @@ app.MapConnectorEndpoints();
 app.MapConnectionEndpoints();
 app.MapBindingEndpoints();
 app.MapSecretEndpoints();
+app.MapCallEndpoints();
+app.MapPlatformGrpcService<PartyVerificationGrpcService>().RequireServiceCaller(CapabilityCalls.Scope);
 app.VerifyEveryEndpointRequiresAPermission();
 
 app.Run();

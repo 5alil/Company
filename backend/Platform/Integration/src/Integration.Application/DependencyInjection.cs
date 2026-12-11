@@ -1,6 +1,8 @@
 using Integration.Application.Abstractions;
 using Integration.Application.Features.Bindings.Commands.SetBinding;
 using Integration.Application.Features.Bindings.Queries.ListBindings;
+using Integration.Application.Features.Calls.Queries.GetCall;
+using Integration.Application.Features.Calls.Queries.ListCalls;
 using Integration.Application.Features.Connections.Commands.SetConnectionEnabled;
 using Integration.Application.Features.Connections.Commands.SetConnectionPolicy;
 using Integration.Application.Features.Connections.Commands.SetConnectionSecret;
@@ -10,7 +12,9 @@ using Integration.Application.Features.Connections.Queries.GetConnection;
 using Integration.Application.Features.Connections.Queries.GetEffectiveConnection;
 using Integration.Application.Features.Connections.Queries.ListConnections;
 using Integration.Application.Features.Connectors.Queries.ListConnectors;
+using Integration.Application.Features.Invoke;
 using Integration.Application.Features.Secrets.Commands.ReEncryptSecrets;
+using Integration.Contracts.V1;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Integration.Application;
@@ -35,6 +39,11 @@ public static class DependencyInjection
         services.AddScoped<ListBindingsQueryHandler>();
         services.AddScoped<SetBindingCommandHandler>();
         services.AddScoped<ReEncryptSecretsCommandHandler>();
+        services.AddScoped<ListCallsQueryHandler>();
+        services.AddScoped<GetCallQueryHandler>();
+
+        // The capability contracts' request checks (step 3 of the sync pipeline).
+        services.AddSingleton<ISyncRequestValidator<VerifyRequest>, VerifyRequestValidator>();
         return services;
     }
 }

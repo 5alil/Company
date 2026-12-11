@@ -56,6 +56,37 @@ public sealed class ConnectorRegistryTests
         Assert.Contains(problems, p => p.Contains("InboundEvent handler is registered for 'undeclared'", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void A_sync_operation_without_its_handler_or_with_the_wrong_messages_is_a_problem()
+    {
+        var missing = Build(s => s.AddConnector<VerifyConnector>()).Registry.Validate();
+        Assert.Contains(missing, p => p.Contains("declares the sync operation 'party-verification.verify' but registers no sync handler", StringComparison.Ordinal));
+
+        var wrong = Build(s => s.AddConnector<WrongVerifyConnector>()).Registry.Validate();
+        Assert.Contains(wrong, p => p.Contains("must be an ISyncHandler<VerifyRequest, VerifyPartyResult>", StringComparison.Ordinal));
+    }
+
+    /// <summary>Declares party-verification.verify and registers nothing for it.</summary>
+    private class VerifyConnector : IConnector
+    {
+        public ConnectorDescriptor Descriptor { get; } = new MockPartnerConnector().Descriptor with
+        {
+            Id = "verifier",
+            Operations = [IntegrationOperations.PartyVerificationVerify],
+        };
+
+        public virtual void ConfigureServices(ConnectorServices services)
+        {
+        }
+    }
+
+    /// <summary>Registers a handler for party-verification.verify over the wrong message types.</summary>
+    private sealed class WrongVerifyConnector : VerifyConnector
+    {
+        public override void ConfigureServices(ConnectorServices services) =>
+            services.AddSyncHandler<string, string, Handler>(IntegrationOperations.PartyVerificationVerify);
+    }
+
     private sealed class BadConnector : IConnector
     {
         public ConnectorDescriptor Descriptor { get; } = new()

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **In progress** (2026-12-11). I0 (this plan) done, revised the same day: internal sync calls between services use **gRPC** with client-side load balancing (D22–D24, §5). **I1 done** (2026-12-11): service tokens and the gRPC transport, load balancing proven on compose (see Phase I1, As built). **I2 done** (2026-12-11): Integration skeleton, `INTEGRATION` schema, connector SDK and registry, encrypted secrets with key rotation, config cache, management API, MockPartner (see Phase I2, As built); I3–I9 not started |
+| Status | **In progress** (2026-12-11). I0 (this plan) done, revised the same day: internal sync calls between services use **gRPC** with client-side load balancing (D22–D24, §5). **I1 done** (2026-12-11): service tokens and the gRPC transport, load balancing proven on compose (see Phase I1, As built). **I2 done** (2026-12-11): Integration skeleton, `INTEGRATION` schema, connector SDK and registry, encrypted secrets with key rotation, config cache, management API, MockPartner (see Phase I2, As built). **I3 done** (2026-12-12): the outbound sync path (`PartyVerification` over gRPC, the shared invoke pipeline, calls log API), `Platform.Integration.Client`, and Sales' tax-number verification with its React screens (see Phase I3, As built); I4–I9 not started |
 | Date | 2026-12-11 |
 | Branch | `feature/integration-service` (from `main` @ `11043fd`) |
 | Scope | A platform **Integration service** that owns every conversation with third parties: outbound **sync** calls (the caller waits for the answer), outbound **async** requests (the caller continues, the result comes back as an event), inbound **webhooks** and inbound **sync queries** from partners. Business services use it only through a client package (`Platform.Integration.Client`). Connections are managed (enable, disable, settings, secrets, test, logs, replay) from React through `Web.Bff` |
@@ -747,6 +747,75 @@ Plan written and committed on `feature/integration-service`.
 - Calls log endpoints (`GET /integration/calls`).
 - Tests: every outcome of the table in §7 (valid, invalid, 503 → `Unavailable`, slow → `Timeout` with the vendor call cancelled at the deadline, disabled, not bound, forbidden caller, circuit open after N failures, Integration down → `Unavailable`), idempotency of a repeated write, and Sales → Integration spread over 2 Integration pods.
 - **Exit:** creating a customer waits for the mock registry and stops with the right message in each failure case (checked in the browser).
+
+#### As built (phase I3, 2026-12-12)
+
+**Built**
+
+- **Contracts.** `Integration.Contracts/Protos/integration/v1/common.proto` (`Outcome`, `Rejection`, `CallInfo` with `outcome`, `call_id`, `error_id`, `rejection`, `outcome_unknown`) and `party_verification.proto` (`PartyVerification/Verify`, `idempotency_level = NO_SIDE_EFFECTS`; `VerifyRequest{tax_number, country_code}`, `VerifyResponse{info, result}`, `VerifyPartyResult{is_valid, legal_name, status}`), a second module in `buf.yaml`; `buf lint` and `buf format` clean. `OperationInfo` names its request and result message types; `IntegrationMetadata` holds the `idempotency-key` header and the `error-id` / `call-id` trailers.
+- **Pipeline** (`Integration.Infrastructure/Invocation/SyncInvoker.cs`, one for every sync capability), in order: caller allow-list `Integration:Callers:<client_id>:Capabilities` (else `PERMISSION_DENIED` with both trailers) → binding and connection from the config cache (missing → `NotConfigured`, connector without the operation → `NotConfigured`, disabled binding or connection → `Disabled`) → the contract's validators (`ISyncRequestValidator<T>`; `VerifyRequestValidator`) → idempotency key required for a non-idempotent operation → the connector's keyed handler and its settings → kept reply for a repeated key (`IDEMPOTENCY_KEYS`, key = SHA-256 of caller, operation and key) → budget = min(policy timeout, caller deadline − 250 ms), none left → `Timeout` without a vendor call → per-pod circuit breaker (Polly; counts only transient failures and timeouts) around at most two attempts (the retry only for idempotent operations, only after a transient failure, only when the rest of the budget fits another attempt plus 100 ms) → concurrency limiter and token-bucket rate limiter (both without a queue: past the limit → `Unavailable`). The vendor call gets a token cancelled at the budget or when the caller cancels. Every call writes one `INT_CALLS` row (bodies only at the `Masked` level, protobuf JSON with the connector's sensitive fields and every `taxNumber` / `nationalId` masked to the last 4 characters; a failed row write is logged and does not change the reply), the metrics `integration_calls_total{connection,operation,direction,outcome}`, `integration_call_duration_seconds` and the gauge `integration_circuit_state`, and one log line with `labels.integration_*` and `error.id`. Every outcome but `Success` carries an error id. Business outcomes are returned in `CallInfo` with status OK.
+- **gRPC service** `PartyVerificationGrpcService` on the gRPC port, `RequireServiceCaller("integration.invoke")`; the start-up check now refuses a connector whose declared sync operation has no handler of exactly `ISyncHandler<RequestType, ResultType>`. **mockpartner** registers `MockPartnerVerifyHandler` (`POST /registry/verify` with `X-Api-Key`; 401/403 → permanent, 5xx/429 → transient, 400 → invalid).
+- **Calls log API**: `GET /integration/calls` (filters connection, operation, direction, outcome, caller, correlation id, from/to; keyset cursor on `AT_UTC` and id; page size ≤ 200) and `GET /integration/calls/{callId}` (View or Manage; bodies only with `Integration.Payloads.View` and only when stored).
+- **`Platform.Integration.Client`**: `AddPlatformIntegrationClient(configuration)` (BB.Grpc client `integration`, audience `integration`, scope `integration.invoke`, `dns:///` round-robin), `IIntegrationClient.PartyVerification.VerifyAsync(request[, InvokeOptions])`, `IntegrationResult<T>` from `CallInfo` or from the gRPC status (`INVALID_ARGUMENT` → Invalid, `DEADLINE_EXCEEDED` → Timeout, `PERMISSION_DENIED`/`UNAUTHENTICATED` → Forbidden, anything else → Unavailable; the trailer ids when present, else an error id made and logged by the client), `InvokeOptions` (idempotency key, timeout), per-capability timeouts `Integration:Client:Timeouts`, `ToProblem()`.
+- **Building blocks**: `ErrorType.Unprocessable` → 422 validation problem; `ErrorType.Unavailable` → 503 problem with the error's `errorId` (it wins over every other error); `Error.ErrorId`.
+- **Sales**: `Customer.TaxNumber`, `TaxNumberStatus` (Unverified / Verified / Revoked), `VerifiedLegalName`, `TaxNumberVerifiedAtUtc`, migration `CustomerTaxNumber` (4 nullable columns + `IX_CUSTOMERS_TAX_NUMBER`). Create and Update normalise the number (upper case, `^[A-Z0-9-]{3,30}$`), run every local check first, then `TaxNumberRule`: unchanged → nothing asked; removed → cleared; `Off` → stored Unverified; else `ITaxNumberVerifier` (Infrastructure: `IntegrationTaxNumberVerifier` over `Platform.Integration.Client`) and wait: valid → Verified with the legal name; not valid or Rejected → 422 `Customer.TaxNumber.Rejected` on `TaxNumber`; Timeout → 503 `Customer.TaxNumber.VerificationTimedOut`; anything else → 503 `Customer.TaxNumber.VerificationUnavailable`; both 503s carry Integration's error id; nothing is saved on any error. `Sales:Customers:TaxNumberVerification` = `Required` (default) / `Off`; `Sales:Customers:TaxRegistry:CountryCode` (default `SA`). The customer cache key version moved to 2.
+- **React** (Sales → Customers): tax number field (optional, checked format), a column with the number and a status chip (Verified / Not verified / Revoked, legal name as tooltip), 422 shown on the field, the two 503 messages above the form with the error reference; en/ar; regenerated orval client.
+- **Deploy and tools**: compose `sales-api` gets `ServiceClient` (`sales-api`) and `dns:///integration-api:8081`, `integration-api` gets `Integration:Callers`; Helm values the same (`dns:///integration-api-grpc:8081`); MockPartner counts `registry.verify.cancelled`; `Grpc.LoadBalancing.Probe` mode `integration`; HOW-TO-RUN and `backend/README.md`.
+
+**Exit checks**
+
+Live (`Integration.IntegrationTests`, `COMPANY_INTEGRATION_LIVE_TESTS=1`, the real Integration.Api on Oracle/Redis/Kafka, gRPC over the in-memory server with a test service token, the real MockPartner app in memory; 10 new, 19/19 pass):
+
+| §7 row | Result |
+|---|---|
+| Valid | `Success`, `is_valid`, legal name "Mock Trading Company 0003", no error id; the `INT_CALLS` row readable through `GET /integration/calls/{id}` |
+| Not valid (`…000`) | `Success` with `is_valid = false` (Sales turns it into 422) |
+| Registry 503 (`all503`) | `Unavailable` with an error id after **2** vendor requests (one retry); the row has `attempt = 2` and the same error id |
+| Slow (`…999`), caller deadline 2 s | `Timeout` after **1,769 ms**, `outcome_unknown = false`; MockPartner counted `registry.verify.cancelled = 1` (the vendor call was cancelled) |
+| Disabled connection | `Disabled` with an error id, 0 vendor requests |
+| Forbidden caller (`inventory-api`) | `PERMISSION_DENIED` with an `error-id` trailer, 0 vendor requests; no token → `UNAUTHENTICATED`, wrong scope → `PERMISSION_DENIED` |
+| Invalid request | `Invalid`, 0 vendor requests |
+| Circuit open | policy min. throughput 3, no retry, `all503`: 3 × `Unavailable` (3 vendor requests), the 4th `Unavailable` "circuit … open" with no vendor request; the default policy again → `Success` |
+| Calls log | list filtered by operation and caller, paged with the cursor (page size 1, newest first); details with the tax number masked (`***********0003`) at the `Masked` level |
+
+Unit (`SyncInvokerTests`, 29, every dependency faked): the rows above plus not bound → `NotConfigured`, stale settings → `NotConfigured`, the deadline cap (700 ms deadline → vendor call cancelled at ≈ 450 ms, not at the 10 s policy), a deadline already too close → `Timeout` without a call, caller cancellation, 503 then success on the retry, concurrency and rate limits, a throwing connector, a changed policy resetting the breaker, business answers not opening it, and idempotency: a repeated key replays the kept reply (same call id, one vendor call), another caller's equal key is another call, a key reused with another request → `Invalid`, a failed or timed-out write releases its key (the timeout is marked `outcome_unknown`), writes are never retried, writes need a key. Client (`Platform.Integration.Client.Tests`, 31): every `CallInfo` outcome and gRPC status, trailer ids, metadata and deadline, a write without a key refused, cancellation, `ToProblem()`, and **Integration down** (the real registration against a closed port) → `Unavailable` with an error id.
+
+**Spread on docker compose** (`docker-compose.multipod.yml`, Production settings: `integration-api` ×2, `mockpartner`, Identity; the probe's `integration` mode through `Platform.Integration.Client` with Sales' machine client, 2,000 calls at concurrency 8, counts from each pod's `grpc_server_calls_total`):
+
+| Run | Pod A | Pod B | Outcomes | Token requests |
+|---|---|---|---|---|
+| 1 (stack just started) | 1,004 (50.2 %) | 996 (49.8 %) | 1,992 `Success`, 8 `Timeout` at the client | 1 |
+| 2 | 1,004 (50.2 %) | 996 (49.8 %) | 2,000 `Success`, 12.8 s | 1 |
+
+In run 1 all 2,000 calls were answered `Success` by Integration (2,000 `INT_CALLS` rows, average 27 ms, max 1,661 ms), but the first eight came back after the probe's 5 s default deadline: the first token request and the first calls of freshly started containers. Sales uses a 10 s deadline (`Grpc:Clients:integration:Timeout`).
+
+**Browser exit check: not done, needs the user's sign-in.** The compose stack (nginx 5180 → Web.Bff ×3 → Sales ×3 → `integration-api` ×2 → `mockpartner`, frontend `dist` built from this branch) was up and answered, but the seeded `admin` password has been changed on the shared `IDENTITY` schema, so nobody could sign in during this session (no other password was tried, nothing was reset). Steps still to do once signed in at http://localhost:5180 → Sales → Customers → New customer (mock partner controls: `PUT http://mockpartner:8080/admin/mode` inside the compose network, or the connection's enable/disable):
+
+1. Tax number `300123456700003` → saved; the list shows the number with the **Verified** chip (legal name "Mock Trading Company 0003" as tooltip).
+2. Tax number ending `000` (e.g. `300123456789000`) → 422, the message on the tax number field, nothing saved.
+3. MockPartner in `all503` mode, or the mockpartner connection disabled → 503 "Tax number verification is unavailable…" with the error reference, nothing saved.
+4. Tax number ending `999` → after about 10 s, 503 "The tax registry did not answer in time…" with the error reference, nothing saved.
+
+The same paths are covered below the UI: Sales' rule and handlers (`CustomerTaxNumberTests`), the React screen against the API's problem shapes (`customers.test.tsx`), the client mapping, and Integration's live §7 table.
+
+**Tests:** `dotnet build Company.sln` 0 warnings, 0 errors; `dotnet test Company.sln` (39 projects) **962 passed, 25 skipped, 0 failed** after two fixes found by the first full run: `CachedCustomerReadStoreTests.The_key_is_versioned` expected the old `customers:v1` key (now `v2`, the DTO gained the tax-number fields), and `ElasticsearchUnavailableTests` failed once under load (passes alone, as noted in I1/I2). Skipped = live tests without their variable; `Integration.IntegrationTests` with `COMPANY_INTEGRATION_LIVE_TESTS=1`: **19/19** (16 live + 3). New: `SyncInvokerTests` 29 (+1 registry test), `Platform.Integration.Client.Tests` 31 (new project), `CustomerTaxNumberTests` 10 (11 cases), `ResultHttpExtensionsTests` 4, `SyncCallLiveTests` 10. Architecture tests unchanged and green (`Solution.ArchitectureTests` 108, Sales 12). Frontend: `npm run typecheck` and `npm run lint` clean, `vitest` **180/180** (customers: 22, 5 new); in one run with the Docker build going, 4 tests of other modules timed out and passed when run again. `buf lint` / `buf format -d` clean.
+
+**Deviations from the plan**
+
+- Buf STANDARD lint requires `<Method>Request/Response` names, so the messages are `VerifyRequest` / `VerifyResponse` (the result message is `VerifyPartyResult`), not `VerifyPartyRequest` / `VerifyPartyReply`.
+- `ToProblem()` is in `Platform.Integration.Client` (`IntegrationResultHttpExtensions`), not in BB.Web, so BB.Web does not depend on Integration.
+- The start-up check requires handlers for sync operations only; async handler presence comes with I4 (mockpartner declares `crm.upsert-customer` without one yet).
+- Resilience wraps the connector's handler (breaker → attempts → limits), not the named `HttpClient`, so connectors keep a plain `HttpClient` and the pipeline sees business outcomes; the sync retry is one fixed 100 ms pause, at most one retry.
+- Only definite replies (`Success`, `Rejected`, `Invalid`) of a non-idempotent call are kept for its key; anything else releases the key, so a retry with the same key runs again.
+- `Rejected` also gets an error id (the plan lists error ids for failures only); `TaxNumberStatus` is a string in the Sales DTO.
+- In the live tests the service token is a test scheme (`Bearer test-service:<client>:<scope>`); real token validation stays covered by `BB.Grpc.Tests` and the compose run.
+
+**Left / caveats**
+
+- The circuit breaker, limits and kept replies are per pod (§15); a shared breaker is §19.
+- The calls list has no React screen yet (I8 dashboard); Web.Bff has no route to Integration's management API.
+- Sales has no Revoked flow yet (I5 webhook); `Revoked` only exists as a status.
+- The mockpartner connection in the shared `INTEGRATION` schema was pointed to `http://mockpartner:8080` for the compose run; the live tests and the development seed use `http://localhost:5099` (allowed hosts differ by environment, see I2).
 
 ### Phase I4: Outbound async path and the CRM flow (§8, §16.2)
 - `EnqueueAsync` (outbox), `integration.requests.v1`, worker consumer, `INT_ASYNC_REQUESTS`, retry pump, back-off, `Paused` on disabled, ordering per key, results topic per caller, `AddIntegrationResultHandler`.

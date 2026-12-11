@@ -132,6 +132,11 @@ services:
     environment:
       <<: *dotnet-env
       ConnectionStrings__SalesDb: User Id=SALES;Password=SalesDev123;Data Source=host.docker.internal:1521/FREEPDB1
+      # Tax numbers are verified through Integration (phase I3): the sales-api machine client, round-robin over every
+      # integration-api replica.
+      ServiceClient__ClientId: sales-api
+      ServiceClient__ClientSecret: sales-api-dev-secret
+      Grpc__Clients__integration__Address: dns:///integration-api:8081
 
   # Background jobs (phase J4): two Sales job servers on the SALES schema's HF_ tables. Every recurring occurrence runs
   # once, on one of them. As Production they do not migrate at start: run the worker once with --migrate (or start it
@@ -202,6 +207,8 @@ services:
       Integration__Secrets__Keys__0__Id: dev-1
       Integration__Secrets__Keys__0__Key: ZGV2LW9ubHktaW50ZWdyYXRpb24ta2V5LTMyYnl0ZXM=
       Integration__Secrets__Keys__0__Active: "true"
+      Integration__Callers__sales-api__Capabilities__0: party-verification
+      Integration__Callers__sales-api__Capabilities__1: crm
 
   integration-worker:
     <<: *dotnet-service

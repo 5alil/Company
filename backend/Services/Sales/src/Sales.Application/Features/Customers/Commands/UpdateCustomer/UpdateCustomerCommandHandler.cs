@@ -6,9 +6,13 @@ using Sales.Domain.Warehouses;
 
 namespace Sales.Application.Features.Customers.Commands.UpdateCustomer;
 
-/// <summary>Handles <see cref="UpdateCustomerCommand"/>.</summary>
+/// <summary>
+/// Handles <see cref="UpdateCustomerCommand"/>. A changed tax number is checked with the registry and the save waits for
+/// it (<see cref="TaxNumberRule"/>); an unchanged one is not checked again. Nothing is saved when any step fails.
+/// </summary>
 public sealed class UpdateCustomerCommandHandler(
-    ICustomerRepository customers, IWarehouseRepository warehouses, IUnitOfWork unitOfWork, IClock clock, ICacheInvalidator cache)
+    ICustomerRepository customers, IWarehouseRepository warehouses, IUnitOfWork unitOfWork, IClock clock, ICacheInvalidator cache,
+    ITaxNumberVerifier taxNumbers, CustomerOptions options)
 {
     public async Task<Result<CustomerDto>> Handle(UpdateCustomerCommand command, CancellationToken cancellationToken)
     {
@@ -28,15 +32,23 @@ public sealed class UpdateCustomerCommandHandler(
 
         var warehouse = await DefaultWarehouseRule.CheckAsync(warehouses, command.DefaultWarehouseId, customer.DefaultWarehouseId, cancellationToken);
         var warehouseId = command.DefaultWarehouseId is { } wid ? new WarehouseId(wid) : (WarehouseId?)null;
+        var taxNumber = Customer.NormalizeTaxNumber(command.TaxNumber);
         var updated = customer.Update(command.Name, command.Email, command.Phone, warehouseId, clock.UtcNow);
-        if (updated.IsFailure || warehouse.IsFailure)
+        if (updated.IsFailure || warehouse.IsFailure || taxNumber.IsFailure)
         {
-            return Result.Failure<CustomerDto>([.. updated.Errors, .. warehouse.Errors]);
+            return Result.Failure<CustomerDto>([.. updated.Errors, .. warehouse.Errors, .. taxNumber.Errors]);
         }
 
         if (await customers.EmailExistsAsync(customer.Email, excludeId: id, cancellationToken))
         {
             return CustomerErrors.EmailTaken;
+        }
+
+        // The tracked customer is already changed in memory; returning a failure saves nothing.
+        var verified = await TaxNumberRule.ApplyAsync(customer, taxNumber.Value, taxNumbers, options, clock.UtcNow, cancellationToken);
+        if (verified.IsFailure)
+        {
+            return Result.Failure<CustomerDto>([.. verified.Errors]);
         }
 
         await unitOfWork.SaveChangesAsync(cancellationToken);

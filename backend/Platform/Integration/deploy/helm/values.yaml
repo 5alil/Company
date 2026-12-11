@@ -15,6 +15,9 @@ migrations:
 envFromSecrets: [integration-api-settings]
 env:
   Database__MaxPoolSize: "20"
+  # Who may call which capability (Integration:Callers, by the service token's client_id). Anyone else: PERMISSION_DENIED.
+  Integration__Callers__sales-api__Capabilities__0: party-verification
+  Integration__Callers__sales-api__Capabilities__1: crm
 # Capability services for other services (integration.v1.*, service tokens, audience "integration") on 8081: headless
 # Service integration-api-grpc, preStop drain, NetworkPolicy (§5, §17). Phase I3 maps the first one.
 grpc:
