@@ -75,6 +75,7 @@ jobs:
           - { name: authz-api, context: backend, file: backend/Platform/Authorization/deploy/Dockerfile }
           - { name: audit-api, context: backend, file: backend/Platform/Audit/deploy/Dockerfile }
           - { name: notification-api, context: backend, file: backend/Platform/Notification/deploy/Dockerfile }
+          - { name: workflow-api, context: backend, file: backend/Platform/Workflow/deploy/Dockerfile }
           - { name: web-bff, context: backend, file: backend/BFF/deploy/Dockerfile }
           - { name: frontend, context: frontend, file: frontend/deploy/Dockerfile }
     steps:

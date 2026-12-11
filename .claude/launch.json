@@ -156,6 +156,19 @@
       "port": 5065
     },
     {
+      "name": "workflow-api",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": [
+        "run",
+        "--project",
+        "backend/Platform/Workflow/src/Workflow.Api",
+        "--no-build",
+        "--launch-profile",
+        "http"
+      ],
+      "port": 5067
+    },
+    {
       "name": "web-bff",
       "runtimeExecutable": "dotnet",
       "runtimeArgs": [

@@ -1,0 +1,530 @@
+using System.Collections.Frozen;
+using BB.Messaging.Inbox;
+using BB.Messaging.Outbox;
+using Microsoft.EntityFrameworkCore;
+using Workflow.Application.Ports;
+using Workflow.Domain.Administration;
+using Workflow.Domain.Cases;
+using Workflow.Domain.Definitions;
+using Workflow.Domain.Definitions.Model;
+using Workflow.Domain.Directory;
+using Workflow.Domain.Engine;
+
+namespace Workflow.Infrastructure.Persistence;
+
+/// <summary>The store over the service's own schema. The scoped context is the unit of work.</summary>
+internal sealed class EfWorkflowStore(WorkflowDbContext db) : IWorkflowStore
+{
+    public void Add(Definition definition) => db.Definitions.Add(definition);
+
+    public Task<Definition?> FindDefinitionAsync(Guid id, CancellationToken cancellationToken) =>
+        db.Definitions.FirstOrDefaultAsync(definition => definition.Id == id, cancellationToken);
+
+    public Task<Definition?> FindLiveDefinitionAsync(string key, string scope, CancellationToken cancellationToken)
+    {
+        var slot = key + "|" + scope;
+        return db.Definitions.FirstOrDefaultAsync(definition => definition.LiveSlot == slot, cancellationToken);
+    }
+
+    public Task<Definition?> FindDefinitionVersionAsync(string key, string scope, int version, CancellationToken cancellationToken) =>
+        db.Definitions.FirstOrDefaultAsync(definition => definition.Key == key && definition.Scope == scope && definition.Version == version, cancellationToken);
+
+    public Task<Definition?> FindNewestDefinitionAsync(string key, string scope, CancellationToken cancellationToken) =>
+        db.Definitions.Where(definition => definition.Key == key && definition.Scope == scope)
+            .OrderByDescending(definition => definition.Version)
+            .FirstOrDefaultAsync(cancellationToken);
+
+    public Task<string?> OwnerOfKeyAsync(string key, CancellationToken cancellationToken) =>
+        db.Definitions.Where(definition => definition.Key == key).Select(definition => definition.Owner).FirstOrDefaultAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<Definition>> ListDefinitionsAsync(CancellationToken cancellationToken) =>
+        await db.Definitions.AsNoTracking()
+            .OrderBy(definition => definition.Key).ThenBy(definition => definition.Scope).ThenByDescending(definition => definition.Version)
+            .ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<string>> PublishedKeysAsync(CancellationToken cancellationToken) =>
+        await db.Definitions.Where(definition => definition.Status == DefinitionStatus.Published)
+            .Select(definition => definition.Key).Distinct().ToListAsync(cancellationToken);
+
+    public async Task<CaseWork?> LoadCaseAsync(Guid caseId, CancellationToken cancellationToken)
+    {
+        var target = await db.Cases.FirstOrDefaultAsync(candidate => candidate.Id == caseId, cancellationToken);
+        if (target is null)
+        {
+            return null;
+        }
+
+        // The open cases of its tree come with it: a command on one of them may move its parent or stop its children.
+        var others = await db.Cases
+            .Where(candidate => candidate.RootCaseId == target.RootCaseId && candidate.Id != caseId && (candidate.Status == CaseStatus.Running || candidate.Status == CaseStatus.Suspended))
+            .ToListAsync(cancellationToken);
+        var members = others.Append(target)
+            .OrderBy(member => member.Depth).ThenBy(member => member.StartedAt).ThenBy(member => member.BranchCode, StringComparer.Ordinal)
+            .ToList();
+        var works = new Dictionary<Guid, CaseWork>();
+        foreach (var member in members)
+        {
+            works[member.Id] = await WorkOfAsync(member, cancellationToken);
+        }
+
+        foreach (var member in members)
+        {
+            if (member.ParentCaseId is { } parentId && works.TryGetValue(parentId, out var parent))
+            {
+                parent.Attach(works[member.Id]);
+            }
+        }
+
+        return works[caseId];
+    }
+
+    private async Task<CaseWork> WorkOfAsync(WorkflowCase @case, CancellationToken cancellationToken)
+    {
+        var caseId = @case.Id;
+        var tasks = await db.Tasks
+            .Where(task => task.CaseId == caseId && (task.Status == WorkTaskStatus.Ready || task.Status == WorkTaskStatus.Reserved || task.Status == WorkTaskStatus.Suspended))
+            .OrderBy(task => task.CreatedAt)
+            .ToListAsync(cancellationToken);
+        var jobs = await db.Jobs
+            .Where(job => job.CaseId == caseId
+                && (job.Status == WorkJobStatus.Ready || job.Status == WorkJobStatus.Waiting || job.Status == WorkJobStatus.Leased || job.Status == WorkJobStatus.Incident))
+            .ToListAsync(cancellationToken);
+
+        // A timer that was given up comes too: the incident about it can put it back.
+        var timers = await db.Timers
+            .Where(timer => timer.CaseId == caseId && (timer.Status == TimerStatus.Pending || timer.Status == TimerStatus.Held || timer.Status == TimerStatus.Failed))
+            .ToListAsync(cancellationToken);
+        var messages = await db.KeptMessages.Where(message => message.CaseId == caseId).ToListAsync(cancellationToken);
+        var work = new CaseWork(@case, tasks, jobs, timers, messages);
+        work.Adopt(await db.Incidents.Where(incident => incident.CaseId == caseId && incident.Status == IncidentStatus.Open).ToListAsync(cancellationToken));
+        return work;
+    }
+
+    public Task<Guid?> FindOpenCaseIdAsync(string openSlot, CancellationToken cancellationToken) =>
+        db.Cases.Where(@case => @case.OpenSlot == openSlot).Select(@case => (Guid?)@case.Id).FirstOrDefaultAsync(cancellationToken);
+
+    public Task<Guid?> CaseIdOfTaskAsync(Guid taskId, CancellationToken cancellationToken) =>
+        db.Tasks.Where(task => task.Id == taskId).Select(task => (Guid?)task.CaseId).FirstOrDefaultAsync(cancellationToken);
+
+    public Task<Guid?> CaseIdOfJobAsync(Guid jobId, CancellationToken cancellationToken) =>
+        db.Jobs.Where(job => job.Id == jobId).Select(job => (Guid?)job.CaseId).FirstOrDefaultAsync(cancellationToken);
+
+    public Task<Guid?> CaseIdOfIncidentAsync(Guid incidentId, CancellationToken cancellationToken) =>
+        db.Incidents.Where(incident => incident.Id == incidentId).Select(incident => (Guid?)incident.CaseId).FirstOrDefaultAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<Incident>> ListIncidentsAsync(Guid? caseId, bool openOnly, int take, CancellationToken cancellationToken) =>
+        await db.Incidents.AsNoTracking()
+            .Where(incident => (caseId == null || incident.CaseId == caseId) && (!openOnly || incident.Status == IncidentStatus.Open))
+            .OrderByDescending(incident => incident.LastSeenAt)
+            .Take(take)
+            .ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<WorkJob>> ActivateJobsAsync(string jobType, string worker, DateTime now, DateTime until, int max, CancellationToken cancellationToken)
+    {
+        var open = await db.Jobs.AsNoTracking()
+            .Where(job => job.JobType == jobType && job.Parked == null
+                && (job.Status == WorkJobStatus.Ready || (job.Status == WorkJobStatus.Leased && job.LeaseUntil < now)))
+            .OrderBy(job => job.CreatedAt)
+            .Take(max)
+            .Select(job => job.Id)
+            .ToListAsync(cancellationToken);
+        var taken = new List<WorkJob>(open.Count);
+        foreach (var id in open)
+        {
+            // The eligibility is repeated on the row itself: of several workers that saw the job, one takes it.
+            var token = Guid.NewGuid();
+            var rows = await db.Jobs
+                .Where(row => row.Id == id && row.Parked == null
+                    && (row.Status == WorkJobStatus.Ready || (row.Status == WorkJobStatus.Leased && row.LeaseUntil < now)))
+                .ExecuteUpdateAsync(
+                    set => set
+                        .SetProperty(row => row.Status, WorkJobStatus.Leased)
+                        .SetProperty(row => row.LeaseOwner, worker)
+                        .SetProperty(row => row.LeaseToken, (Guid?)token)
+                        .SetProperty(row => row.LeaseUntil, (DateTime?)until)
+                        .SetProperty(row => row.Version, row => row.Version + 1),
+                    cancellationToken);
+            if (rows == 1 && await db.Jobs.AsNoTracking().FirstOrDefaultAsync(row => row.Id == id, cancellationToken) is { } job)
+            {
+                taken.Add(job);
+            }
+        }
+
+        return taken;
+    }
+
+    public async Task<bool> ExtendJobAsync(Guid jobId, Guid leaseToken, DateTime until, CancellationToken cancellationToken) =>
+        await db.Jobs
+            .Where(row => row.Id == jobId && row.Status == WorkJobStatus.Leased && row.LeaseToken == leaseToken)
+            .ExecuteUpdateAsync(
+                set => set.SetProperty(row => row.LeaseUntil, (DateTime?)until).SetProperty(row => row.Version, row => row.Version + 1),
+                cancellationToken) == 1;
+
+    public void Track(CaseWork work, bool isNew)
+    {
+        ArgumentNullException.ThrowIfNull(work);
+        foreach (var member in work.Root.Tree())
+        {
+            if (member.IsNew || (isNew && ReferenceEquals(member, work)))
+            {
+                db.Cases.Add(member.Case);
+            }
+
+            db.Tasks.AddRange(member.NewTasks);
+            db.Jobs.AddRange(member.NewJobs);
+            db.History.AddRange(member.History);
+            db.Incidents.AddRange(member.NewIncidents);
+
+            // A timer armed and cancelled by the same command never existed for anyone else.
+            db.Timers.AddRange(member.NewTimers.Where(timer => timer.Status != TimerStatus.Cancelled));
+            db.KeptMessages.AddRange(member.NewMessages);
+            db.KeptMessages.RemoveRange(member.RemovedMessages);
+        }
+    }
+
+    public async Task<IReadOnlyList<KeptMessage>> KeptForKeyAsync(string definitionKey, string scope, string businessKey, CancellationToken cancellationToken) =>
+        await db.KeptMessages
+            .Where(message => message.CaseId == null && message.DefinitionKey == definitionKey && message.Scope == scope && message.BusinessKey == businessKey)
+            .OrderBy(message => message.ReceivedAt)
+            .ToListAsync(cancellationToken);
+
+    public void Add(KeptMessage message) => db.KeptMessages.Add(message);
+
+    public void Add(AppliedRequest request) => db.AppliedRequests.Add(request);
+
+    public Task<bool> WasAppliedAsync(string requestKey, CancellationToken cancellationToken) =>
+        db.AppliedRequests.AnyAsync(request => request.RequestKey == requestKey, cancellationToken);
+
+    public async Task<IReadOnlyList<(Guid TimerId, Guid CaseId)>> ClaimDueTimersAsync(string owner, DateTime now, DateTime until, int batch, CancellationToken cancellationToken)
+    {
+        var due = await db.Timers.AsNoTracking()
+            .Where(timer => timer.Status == TimerStatus.Pending && timer.DueAt <= now && (timer.LeaseUntil == null || timer.LeaseUntil < now))
+            .OrderBy(timer => timer.DueAt)
+            .Take(batch)
+            .Select(timer => new { timer.Id, timer.CaseId })
+            .ToListAsync(cancellationToken);
+        var claimed = new List<(Guid, Guid)>(due.Count);
+        foreach (var timer in due)
+        {
+            // The eligibility is repeated on the row itself: a pod that read the same row a moment later takes none.
+            var rows = await db.Timers
+                .Where(row => row.Id == timer.Id && row.Status == TimerStatus.Pending && (row.LeaseUntil == null || row.LeaseUntil < now))
+                .ExecuteUpdateAsync(
+                    set => set
+                        .SetProperty(row => row.LeaseOwner, owner)
+                        .SetProperty(row => row.LeaseUntil, (DateTime?)until)
+                        .SetProperty(row => row.Version, row => row.Version + 1),
+                    cancellationToken);
+            if (rows == 1)
+            {
+                claimed.Add((timer.Id, timer.CaseId));
+            }
+        }
+
+        return claimed;
+    }
+
+    public Task ReleaseTimerAsync(Guid timerId, string owner, CancellationToken cancellationToken) =>
+        db.Timers
+            .Where(row => row.Id == timerId && row.LeaseOwner == owner && row.Status == TimerStatus.Pending)
+            .ExecuteUpdateAsync(
+                set => set
+                    .SetProperty(row => row.LeaseOwner, (string?)null)
+                    .SetProperty(row => row.LeaseUntil, (DateTime?)null)
+                    .SetProperty(row => row.Version, row => row.Version + 1),
+                cancellationToken);
+
+    public async Task<bool> PostponeTimerAsync(Guid timerId, DateTime now, TimeSpan backoff, TimeSpan maxBackoff, int maxAttempts, string error, CancellationToken cancellationToken)
+    {
+        var timer = await db.Timers.FirstOrDefaultAsync(row => row.Id == timerId && row.Status == TimerStatus.Pending, cancellationToken);
+        if (timer is null)
+        {
+            return false;
+        }
+
+        timer.Postpone(now, backoff, maxBackoff, maxAttempts, error);
+        await db.SaveChangesAsync(cancellationToken);
+        return timer.Status == TimerStatus.Failed;
+    }
+
+    public async Task<IReadOnlyList<(string DefinitionKey, string Scope, string BusinessKey)>> KeysWithKeptMessagesAsync(int take, CancellationToken cancellationToken)
+    {
+        var keys = await db.KeptMessages.AsNoTracking()
+            .Where(message => message.CaseId == null && message.BusinessKey != null)
+            .Select(message => new { message.DefinitionKey, message.Scope, message.BusinessKey })
+            .Distinct()
+            .Take(take)
+            .ToListAsync(cancellationToken);
+        return [.. keys.Select(key => (key.DefinitionKey, key.Scope, key.BusinessKey!))];
+    }
+
+    public Task<int> DeleteExpiredMessagesAsync(DateTime now, CancellationToken cancellationToken) =>
+        db.KeptMessages.Where(message => message.ExpiresAt <= now).ExecuteDeleteAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<WorkflowCase>> ListCasesAsync(Guid? startedBy, int take, CancellationToken cancellationToken) =>
+        await db.Cases.AsNoTracking()
+            .Where(@case => @case.ParentCaseId == null && (startedBy == null || @case.StartedBy == startedBy))
+            .OrderByDescending(@case => @case.StartedAt)
+            .Take(take)
+            .ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<WorkflowCase>> ListReadableCasesAsync(Actor actor, IReadOnlyCollection<Guid> definitions, int take, CancellationToken cancellationToken)
+    {
+        var id = actor.Id.ToString("D");
+        var groups = actor.Groups.ToList();
+        var permissions = actor.Permissions.ToList();
+        var open = definitions.ToList();
+        var person = actor.Id;
+        return await db.Cases.AsNoTracking()
+            .Where(root => root.ParentCaseId == null
+                && (root.StartedBy == person
+                    || open.Contains(root.DefinitionId)
+                    || db.Tasks.Any(task =>
+                        db.Cases.Any(member => member.Id == task.CaseId && member.RootCaseId == root.Id)
+                        && (task.Assignee == person
+                            || task.CompletedBy == person
+                            || task.Candidates.Any(candidate =>
+                                (candidate.Kind == CandidateKind.User && candidate.Value == id)
+                                || (candidate.Kind == CandidateKind.Group && groups.Contains(candidate.Value))
+                                || (candidate.Kind == CandidateKind.Permission && permissions.Contains(candidate.Value)))))))
+            .OrderByDescending(root => root.StartedAt)
+            .Take(take)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<HistoryEntry>> HistoryAsync(Guid caseId, CancellationToken cancellationToken) =>
+        await db.History.AsNoTracking().Where(line => line.CaseId == caseId).OrderBy(line => line.Seq).ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<WorkTask>> TasksOfCaseAsync(Guid caseId, CancellationToken cancellationToken) =>
+        await db.Tasks.AsNoTracking().Where(task => task.CaseId == caseId).OrderBy(task => task.CreatedAt).ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<WorkTask>> ListTasksAsync(TaskView view, Actor actor, int take, CancellationToken cancellationToken)
+    {
+        var id = actor.Id.ToString("D");
+        var groups = actor.Groups.ToList();
+        var permissions = actor.Permissions.ToList();
+        var tasks = view == TaskView.Mine
+            ? db.Tasks.Where(task => task.Status == WorkTaskStatus.Reserved && task.Assignee == actor.Id)
+            : db.Tasks.Where(task => task.Status == WorkTaskStatus.Ready && task.Candidates.Any(candidate =>
+                (candidate.Kind == CandidateKind.User && candidate.Value == id)
+                || (candidate.Kind == CandidateKind.Group && groups.Contains(candidate.Value))
+                || (candidate.Kind == CandidateKind.Permission && permissions.Contains(candidate.Value))));
+        return await tasks.AsNoTracking()
+            .OrderByDescending(task => task.Priority).ThenBy(task => task.CreatedAt)
+            .Take(take)
+            .ToListAsync(cancellationToken);
+    }
+
+    public void Add(MigrationPlan plan) => db.MigrationPlans.Add(plan);
+
+    public void Add(MigrationRefusal refusal) => db.MigrationRefusals.Add(refusal);
+
+    public Task<MigrationPlan?> FindMigrationAsync(Guid id, CancellationToken cancellationToken) =>
+        db.MigrationPlans.FirstOrDefaultAsync(plan => plan.Id == id, cancellationToken);
+
+    public async Task<IReadOnlyList<MigrationPlan>> ListMigrationsAsync(int take, CancellationToken cancellationToken) =>
+        await db.MigrationPlans.AsNoTracking().OrderByDescending(plan => plan.CreatedAt).Take(take).ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<MigrationRefusal>> ListMigrationRefusalsAsync(Guid planId, int take, CancellationToken cancellationToken) =>
+        await db.MigrationRefusals.AsNoTracking().Where(refusal => refusal.PlanId == planId).OrderBy(refusal => refusal.At).Take(take).ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<Guid>> RunningMigrationsAsync(CancellationToken cancellationToken) =>
+        await db.MigrationPlans.AsNoTracking()
+            .Where(plan => plan.Status == MigrationStatus.Running)
+            .OrderBy(plan => plan.StartedAt)
+            .Select(plan => plan.Id)
+            .ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<Guid>> TreesToMoveAsync(Guid fromDefinitionId, Guid? planId, int take, CancellationToken cancellationToken) =>
+        await db.Cases.AsNoTracking()
+            .Where(@case => @case.DefinitionId == fromDefinitionId
+                && (@case.Status == CaseStatus.Running || @case.Status == CaseStatus.Suspended)
+                && (planId == null || !db.MigrationRefusals.Any(refusal => refusal.PlanId == planId && refusal.RootCaseId == @case.RootCaseId)))
+            .Select(@case => @case.RootCaseId)
+            .Distinct()
+            .OrderBy(root => root)
+            .Take(take)
+            .ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyDictionary<Guid, QueueLoad>> QueueLoadsAsync(string definitionKey, string queueCode, CancellationToken cancellationToken)
+    {
+        var rows = await db.Tasks.AsNoTracking()
+            .Where(task => task.DefinitionKey == definitionKey && task.QueueCode == queueCode && task.Assignee != null)
+            .GroupBy(task => task.Assignee)
+            .Select(group => new
+            {
+                Person = group.Key,
+                Held = group.Count(task => task.Status == WorkTaskStatus.Reserved),
+                Last = group.Max(task => task.AssignedAt),
+            })
+            .ToListAsync(cancellationToken);
+        return rows.ToDictionary(row => row.Person!.Value, row => new QueueLoad(row.Held, row.Last));
+    }
+
+    public async Task<IReadOnlyList<(Guid TaskId, Guid CaseId)>> TasksAwaitingAllocationAsync(int take, CancellationToken cancellationToken) =>
+        [.. (await db.Tasks.AsNoTracking()
+            .Where(task => task.AwaitsAllocation && task.Status == WorkTaskStatus.Ready
+                && db.Cases.Any(@case => @case.Id == task.CaseId && @case.Status == CaseStatus.Running))
+            .OrderByDescending(task => task.Priority).ThenBy(task => task.CreatedAt)
+            .Take(take)
+            .Select(task => new { task.Id, task.CaseId })
+            .ToListAsync(cancellationToken)).Select(row => (row.Id, row.CaseId))];
+
+    public async Task<IReadOnlyList<WorkTask>> ListOpenTasksAsync(string? definitionKey, string? queueCode, int take, CancellationToken cancellationToken) =>
+        await db.Tasks.AsNoTracking()
+            .Where(task => (task.Status == WorkTaskStatus.Ready || task.Status == WorkTaskStatus.Reserved || task.Status == WorkTaskStatus.Suspended)
+                && (definitionKey == null || task.DefinitionKey == definitionKey)
+                && (queueCode == null || task.QueueCode == queueCode))
+            .OrderByDescending(task => task.Priority).ThenBy(task => task.CreatedAt)
+            .Take(take)
+            .ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<(string DefinitionKey, string QueueCode, int Ready, int Held)>> QueueCountsAsync(CancellationToken cancellationToken) =>
+        [.. (await db.Tasks.AsNoTracking()
+            .Where(task => task.QueueCode != null && (task.Status == WorkTaskStatus.Ready || task.Status == WorkTaskStatus.Reserved))
+            .GroupBy(task => new { task.DefinitionKey, task.QueueCode })
+            .Select(group => new
+            {
+                group.Key.DefinitionKey,
+                group.Key.QueueCode,
+                Ready = group.Count(task => task.Status == WorkTaskStatus.Ready),
+                Held = group.Count(task => task.Status == WorkTaskStatus.Reserved),
+            })
+            .ToListAsync(cancellationToken)).Select(row => (row.DefinitionKey, row.QueueCode!, row.Ready, row.Held))];
+
+    public async Task<IReadOnlySet<string>> GroupsOfAsync(Guid subject, CancellationToken cancellationToken) =>
+        (await db.Memberships.AsNoTracking().Where(membership => membership.Subject == subject).ToListAsync(cancellationToken))
+            .Select(membership => membership.Qualified)
+            .ToFrozenSet(StringComparer.Ordinal);
+
+    public async Task<IReadOnlyList<ManagerLink>> ManagersOfAsync(IReadOnlyCollection<Guid> subjects, CancellationToken cancellationToken)
+    {
+        if (subjects.Count == 0)
+        {
+            return [];
+        }
+
+        var ids = subjects.ToList();
+        return await db.Managers.AsNoTracking()
+            .Where(relation => ids.Contains(relation.Subject))
+            .Select(relation => new ManagerLink(relation.Subject, relation.Source, relation.Relation, relation.Manager))
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task ReplacePersonAsync(PersonRecord person, DateTime now, CancellationToken cancellationToken)
+    {
+        var row = await db.People.FirstOrDefaultAsync(candidate => candidate.Subject == person.Subject, cancellationToken);
+        if (row is null)
+        {
+            db.People.Add(new Person(person.Subject, person.DisplayName, now));
+        }
+        else
+        {
+            row.DisplayName = person.DisplayName ?? row.DisplayName;
+            row.UpdatedAt = now;
+        }
+
+        var memberships = await db.Memberships
+            .Where(membership => membership.Source == person.Source && membership.Subject == person.Subject)
+            .ToListAsync(cancellationToken);
+        var wanted = person.Groups.Distinct().ToList();
+        db.Memberships.RemoveRange(memberships.Where(membership => !wanted.Contains((membership.GroupCode, membership.Scope))));
+        db.Memberships.AddRange(wanted
+            .Where(group => !memberships.Any(membership => membership.GroupCode == group.Code && membership.Scope == group.Scope))
+            .Select(group => new GroupMembership(person.Source, person.Subject, group.Code, group.Scope)));
+
+        var managers = await db.Managers
+            .Where(relation => relation.Source == person.Source && relation.Subject == person.Subject)
+            .ToListAsync(cancellationToken);
+        db.Managers.RemoveRange(managers.Where(relation => person.Managers.All(manager => manager.Relation != relation.Relation)));
+        foreach (var manager in person.Managers.DistinctBy(manager => manager.Relation))
+        {
+            if (managers.FirstOrDefault(relation => relation.Relation == manager.Relation) is { } existing)
+            {
+                existing.Manager = manager.Manager;
+            }
+            else
+            {
+                db.Managers.Add(new ManagerRelation(person.Source, person.Subject, manager.Relation, manager.Manager));
+            }
+        }
+    }
+
+    public async Task<IReadOnlyList<Setting>> ListSettingsAsync(CancellationToken cancellationToken) =>
+        await db.Settings.AsNoTracking().OrderBy(setting => setting.Owner).ThenBy(setting => setting.Key).ThenBy(setting => setting.Scope).ToListAsync(cancellationToken);
+
+    public Task<Setting?> FindSettingAsync(string owner, string key, string scope, CancellationToken cancellationToken) =>
+        db.Settings.FirstOrDefaultAsync(setting => setting.Owner == owner && setting.Key == key && setting.Scope == scope, cancellationToken);
+
+    public void Add(Setting setting) => db.Settings.Add(setting);
+
+    public void Remove(Setting setting) => db.Settings.Remove(setting);
+
+    public async Task<IReadOnlyList<CalendarRecord>> ListCalendarsAsync(CancellationToken cancellationToken) =>
+        await db.Calendars.AsNoTracking().OrderBy(calendar => calendar.Owner).ThenBy(calendar => calendar.Code).ToListAsync(cancellationToken);
+
+    public Task<CalendarRecord?> FindCalendarAsync(string owner, string code, CancellationToken cancellationToken) =>
+        db.Calendars.FirstOrDefaultAsync(calendar => calendar.Owner == owner && calendar.Code == code, cancellationToken);
+
+    public void Add(CalendarRecord calendar) => db.Calendars.Add(calendar);
+
+    public async Task<IReadOnlyDictionary<string, IReadOnlyList<Guid>>> MembersOfAsync(IReadOnlyCollection<string> groups, CancellationToken cancellationToken)
+    {
+        if (groups.Count == 0)
+        {
+            return new Dictionary<string, IReadOnlyList<Guid>>();
+        }
+
+        var codes = groups.Select(group => group[(group.IndexOf(':', StringComparison.Ordinal) + 1)..]).Distinct().ToList();
+        var rows = await db.Memberships.AsNoTracking()
+            .Where(membership => codes.Contains(membership.GroupCode)
+                && db.People.Any(person => person.Subject == membership.Subject && person.Active))
+            .ToListAsync(cancellationToken);
+        return rows
+            .Where(membership => groups.Contains(membership.Qualified))
+            .GroupBy(membership => membership.Qualified, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, IReadOnlyList<Guid> (group) => [.. group.Select(membership => membership.Subject).Distinct().Order()], StringComparer.Ordinal);
+    }
+
+    public async Task<RetentionSwept> DeleteExpiredAsync(DateTime historyBefore, DateTime technicalBefore, DateTime incidentsBefore, int trees, CancellationToken cancellationToken)
+    {
+        // A tree goes as a whole, and only when its root is closed: a call that still runs keeps its parent's history.
+        var roots = await db.Cases.AsNoTracking()
+            .Where(@case => @case.ParentCaseId == null && @case.ClosedAt != null && @case.ClosedAt <= historyBefore)
+            .OrderBy(@case => @case.ClosedAt)
+            .Select(@case => @case.Id)
+            .Take(trees)
+            .ToListAsync(cancellationToken);
+        var cases = 0;
+        if (roots.Count > 0)
+        {
+            await using var transaction = db.Database.CurrentTransaction is null
+                ? await db.Database.BeginTransactionAsync(cancellationToken)
+                : null;
+            var doomed = db.Cases.Where(@case => roots.Contains(@case.RootCaseId));
+            await db.Timers.Where(row => doomed.Any(@case => @case.Id == row.CaseId)).ExecuteDeleteAsync(cancellationToken);
+            await db.KeptMessages.Where(row => row.CaseId != null && doomed.Any(@case => @case.Id == row.CaseId)).ExecuteDeleteAsync(cancellationToken);
+            await db.Incidents.Where(row => doomed.Any(@case => @case.Id == row.CaseId)).ExecuteDeleteAsync(cancellationToken);
+            await db.History.Where(row => doomed.Any(@case => @case.Id == row.CaseId)).ExecuteDeleteAsync(cancellationToken);
+            await db.Jobs.Where(row => doomed.Any(@case => @case.Id == row.CaseId)).ExecuteDeleteAsync(cancellationToken);
+            await db.Tasks.Where(row => doomed.Any(@case => @case.Id == row.CaseId)).ExecuteDeleteAsync(cancellationToken);
+            cases = await db.Cases.Where(@case => roots.Contains(@case.RootCaseId)).ExecuteDeleteAsync(cancellationToken);
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+        }
+
+        var technical = await db.AppliedRequests.Where(request => request.AppliedAt <= technicalBefore).ExecuteDeleteAsync(cancellationToken)
+            + await db.Set<InboxMessage>().Where(message => message.HandledAtUtc <= technicalBefore).ExecuteDeleteAsync(cancellationToken)
+            + await db.Set<OutboxMessage>().Where(message => message.ProcessedAtUtc != null && message.ProcessedAtUtc <= technicalBefore).ExecuteDeleteAsync(cancellationToken);
+        var incidents = await db.Incidents
+            .Where(incident => incident.Status != IncidentStatus.Open && incident.ResolvedAt != null && incident.ResolvedAt <= incidentsBefore)
+            .ExecuteDeleteAsync(cancellationToken);
+        return new RetentionSwept(cases, technical, incidents);
+    }
+
+    public Task SaveAsync(CancellationToken cancellationToken) => db.SaveChangesAsync(cancellationToken);
+
+    public void Discard() => db.ChangeTracker.Clear();
+}
