@@ -8,7 +8,7 @@ Backend solution organised by Domain-Driven Design: one isolated service per bou
 | `Services/` | Business services (Sales, Inventory, Payments). Each has `docs/`, `src/`, `tests/`, `deploy/`. |
 | `Platform/` | Platform services (Identity, Authorization, Audit, ...) + the `Platform.*.Client` packages used by services. |
 | `BFF/` | `Web.Bff`: Backend for Frontend built on YARP. |
-| `Tests/` | `Solution.ArchitectureTests`: enforces isolation between services. |
+| `Tests/` | `Solution.ArchitectureTests`: enforces isolation between services; building-block tests; `Grpc.LoadBalancing.Probe` (a test gRPC caller). |
 
 Per service: `Domain` → `BB.Domain` only; `Contracts` → nothing; `Application` → `Domain` + `Contracts` + `BB.Application`;
 `Infrastructure` → `Application` + `BB.Infrastructure` + `BB.Messaging`; `Api` (host) → `Application` + `Infrastructure` + `BB.Web/Security/Observability`.
@@ -181,6 +181,65 @@ group.MapGet("/", ListCustomers).RequirePermission(SalesPermissions.CustomersVie
   not start. Mark a public one with `.AllowAnonymous()` (as `/health`).
 - Several Web.Bff pods share their state in the Coordination Redis (no sticky sessions; see "Web.Bff and Identity on
   several pods" below).
+
+## Service-to-service calls: the communication standard and gRPC (`BB.Grpc`)
+
+Who talks to whom, and how ([docs/INTEGRATION-PLAN.md](../docs/INTEGRATION-PLAN.md) D22). It applies to every service.
+
+| From → to | Need | Transport |
+|---|---|---|
+| Service → service | The caller **cannot continue without the answer now** | **gRPC** (`BB.Grpc`: service token, deadline, client-side round-robin over every pod) |
+| Service → service | Tell others something happened, or ask for work that can finish later | **Kafka** events and requests through the outbox (`BB.Messaging`). **This is the default**; choose gRPC only when the line above is true |
+| Browser → backend | Screens | **REST/JSON** through `Web.Bff` (YARP), orval clients |
+| Service → third party | Any | Only through **Integration** (`Platform.Integration.Client`): a capability, sync (gRPC) or async (Kafka) |
+| Third party → us | Webhooks and queries | Only through **`Integration.Gateway`** (REST/JSON + API key + HMAC); never directly to a business service |
+| Kubernetes, Prometheus → service | Probes, metrics | HTTP/1.1 on port 8080 |
+
+Avoid chains of sync calls (A → B → C): each link lowers availability and adds latency. A design that needs one is
+reviewed; usually B should keep a Kafka-fed copy of what it needs from C (as Sales keeps its copy of warehouses).
+
+**Serving gRPC** (Sales is the first: `sales.internal.v1.SalesInternal`, proto in `Sales.Contracts/Protos`):
+
+```csharp
+builder.AddPlatformGrpcServer();       // Grpc:Port (8081 in containers, 5086 for Sales locally), HTTP/2 only
+...
+app.MapPlatformGrpcService<SalesInternalGrpcService>().RequireServiceCaller("sales.internal");
+```
+
+- Its own port, HTTP/2 only (h2c). REST, health and `/metrics` stay on 8080; each port answers 404 to the other kind of
+  request. No ingress and no Web.Bff route ever reaches it (architecture test).
+- Service tokens only: `Authentication:ServiceAudience` (`sales`) and the scope; a user token is refused
+  (`UNAUTHENTICATED` / `PERMISSION_DENIED`). `VerifyEveryEndpointRequiresAPermission()` accepts `RequireServiceCaller`.
+- Interceptors: per-pod metrics `grpc_server_calls_total{service,method,status,pod}` and log labels
+  `labels.grpc_service` / `labels.grpc_method`; an unexpected exception → `INTERNAL` with an `error-id` trailer and
+  one error log; `IGrpcRequestValidator<T>` → `INVALID_ARGUMENT` with field errors.
+- Development only: reflection and `grpc.health.v1` for `grpcurl` (HOW-TO-RUN §2.5).
+
+**Calling gRPC** (`AddPlatformGrpcClient`, the only way; an architecture test forbids `GrpcChannel` and
+`AddGrpcClient` elsewhere):
+
+```csharp
+builder.Services.AddPlatformGrpcClient<SalesInternal.SalesInternalClient>("sales", audience: "sales", scope: "sales.internal");
+```
+
+| Setting | Value |
+|---|---|
+| `Grpc:Clients:<target>:Address` | `dns:///<release>-grpc.<namespace>.svc.cluster.local:8081` (the **headless** Service: every ready pod); compose `dns:///sales-api:8081`; `http://localhost:<port>` in Development only, anything else stops the start |
+| Balancing | round-robin **per call** over every resolved pod, DNS refreshed every 15 s and at once on a failed connection |
+| `Grpc:Clients:<target>:Timeout` | deadline of a call that sets none (5 s); inside a gRPC call the incoming deadline and cancellation apply |
+| Retries | `UNAVAILABLE` only, only methods marked `option idempotency_level = NO_SIDE_EFFECTS` / `IDEMPOTENT`, up to `MaxAttempts` (3), on another pod |
+| Circuit breaker | per target: 50 % failures of ≥ 20 calls in 30 s → `UNAVAILABLE` at once for 15 s |
+| `ServiceClient:ClientId` / `ClientSecret` | the deployable's machine client at Identity; tokens (5 min) are cached and renewed at 80 % |
+
+Identity seeds the machine clients and their scopes from `Identity:MachineClients` / `Identity:ServiceScopes`
+(development values in its appsettings.Development.json, two secrets per client while one is rotated). Contracts are
+linted and checked for breaking changes by Buf (`backend/buf.yaml`, CI job `protos`).
+
+**Proof that calls spread over every pod** (phase I1): `sh multipod/grpc-lb-check.sh` from `backend/` starts Identity
+and three Sales replicas of `docker-compose.multipod.yml`, then runs two callers (`Tests/Grpc.LoadBalancing.Probe`,
+profile `grpc-probe`) through the checks of the plan's §5.3: the spread of 3,000 calls, a scale-out from 2 to 3 under
+load, one pod stopped under load and a rolling restart under load (no failed call), and the service-token checks
+against the real Identity. Results of the last run are in the plan's "As built (phase I1)".
 
 ## Kafka example: Inventory → Sales (warehouse events)
 
@@ -407,7 +466,7 @@ Several pods of every scaled service on one machine, behind an nginx that plays 
 ```
 browser ──► http://localhost:5180  nginx (multipod/nginx.conf)
               ├─ /hubs/*                 ──► notification-api ×3   (WebSockets, read timeout 120 s)
-              ├─ /api, /bff, /identity   ──► web-bff ×3 ──YARP──► inventory-api ×3, sales-api ×2, identity-api, authz-api
+              ├─ /api, /bff, /identity   ──► web-bff ×3 ──YARP──► inventory-api ×3, sales-api ×3, identity-api, authz-api
               └─ everything else         ──► frontend/dist (the SPA)
 ```
 

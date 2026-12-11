@@ -29,7 +29,7 @@ on top of that.
 | `AuthZ.Api` | Permissions, roles, user roles | 5063 | Oracle `AUTHZ`, Kafka |
 | `Audit.Api` | Audit trail | 5097 | Oracle `AUDITLOG`, Kafka, Redis |
 | `Notification.Api` | Realtime hub (SignalR) `/hubs/notification` | 5065 | Kafka, Redis |
-| `Sales.Api` | Customers (+ copy of warehouses) | 5087 | Oracle `SALES`, Kafka, Redis |
+| `Sales.Api` | Customers (+ copy of warehouses); internal gRPC API on its own port | 5087, gRPC 5086 | Oracle `SALES`, Kafka, Redis |
 | `Sales.Worker` | Sales background jobs (Hangfire): message purge, job history purge | 5088 | Oracle `SALES` (+ `HF_*` tables), Kafka, Redis |
 | `Inventory.Api` | Warehouses | 5071 | Oracle `INVENTORY`, Kafka, Redis |
 | `Inventory.Worker` | Inventory background jobs (Hangfire): message purge, job history purge | 5072 | Oracle `INVENTORY` (+ `HF_*` tables), Kafka, Redis |
@@ -176,6 +176,27 @@ cd ../frontend && npm install
 | Logs (if started) | Kibana http://localhost:5601 → data view **Company logs** |
 | Metrics (if started) | Prometheus http://localhost:9090 → Status → Targets: every running service **up**; Grafana http://localhost:3000 → Dashboards → Company → **Company services** |
 
+**Internal gRPC (Sales' `sales.internal.v1`, port 5086).** With [grpcurl](https://github.com/fullstorydev/grpcurl)
+(or its image, `docker run --rm fullstorydev/grpcurl ...` with `host.docker.internal` instead of `localhost`).
+Reflection and the health service answer in Development only, without a token:
+
+```bash
+grpcurl -plaintext localhost:5086 list                                        # grpc.health.v1.Health, grpc.reflection..., sales.internal.v1.SalesInternal
+grpcurl -plaintext localhost:5086 describe sales.internal.v1.SalesInternal
+grpcurl -plaintext localhost:5086 grpc.health.v1.Health/Check                 # SERVING
+grpcurl -plaintext -d '{"note":"hi"}' localhost:5086 sales.internal.v1.SalesInternal/Ping   # Unauthenticated: no token
+```
+
+`Ping` needs a **service token** (a user's token is refused). Get one for a development machine client
+(Identity's appsettings.Development.json, `Identity:MachineClients`) and pass it as metadata:
+
+```bash
+TOKEN=$(curl -s -d grant_type=client_credentials -d client_id=grpc-probe -d client_secret=grpc-probe-dev-secret \
+  -d scope=sales.internal http://localhost:5061/connect/token | sed -E 's/.*"access_token":"([^"]+)".*/\1/')
+grpcurl -plaintext -H "authorization: Bearer $TOKEN" -d '{"note":"hi"}' localhost:5086 sales.internal.v1.SalesInternal/Ping
+# { "pod": "<your machine>", "caller": "grpc-probe", "servedAt": "...", "note": "hi" }
+```
+
 ### 2.6 Common problems
 
 | Symptom | Cause | Fix |
@@ -206,7 +227,8 @@ also deletes the key ring, so everyone has to sign in again.
 ### 2.8 Several pods on one machine (optional)
 
 `backend/docker-compose.multipod.yml` runs 2–3 copies of each service behind an nginx that behaves like the Kubernetes
-ingress (http://localhost:5180). Use it to test anything that depends on several pods. Steps and checks:
+ingress (http://localhost:5180). Use it to test anything that depends on several pods (`sh multipod/grpc-lb-check.sh` checks that gRPC calls spread
+over every Sales pod). Steps and checks:
 [backend/README.md](backend/README.md#many-pods-locally-docker-composemultipodyml-phase-c6). Stop your `dotnet run`
 processes first, because they share the Kafka consumer groups and Oracle schemas. Remove it afterwards with
 `docker compose -f docker-compose.multipod.yml down -v --rmi all`.
@@ -330,6 +352,18 @@ secrets store, never from the image.**
 | `AuthZ:Seed:AdministratorUserName` | AuthZ | the same user name (gets the Platform Administrator role) |
 | `ForwardedHeaders:KnownNetworks` | Web.Bff, Identity (and every service behind the ingress) | the pod network CIDR, so client IPs and HTTPS are taken from the ingress |
 | `ReverseProxy:Clusters:<name>:Destinations:primary:Address` | Web.Bff | in-cluster service URLs (defaults are `http://<service>-api:8080/`) |
+
+**Needed for internal gRPC calls (service tokens, [docs/INTEGRATION-PLAN.md](docs/INTEGRATION-PLAN.md) §5):**
+
+| Setting | Services | Value |
+|---|---|---|
+| `Identity:MachineClients:<n>:ClientId` / `Secrets:0` (`Secrets:1` while rotating) / `Scopes:<n>` | Identity | one machine client per calling deployable (`sales-api`, `integration-gateway`, …); seeded by the migration Job; a client removed from the list is deleted |
+| `ServiceClient:ClientId`, `ServiceClient:ClientSecret` | every calling deployable | **the same** client id and secret as in Identity's list (a generated secret per client) |
+| `Grpc:Clients:<target>:Address` | every caller | `dns:///<release>-grpc.<namespace>.svc.cluster.local:8081` (the headless Service); any other address stops the start |
+| `Authentication:ServiceAudience` | every gRPC server (Sales) | its short name (`sales`, set in appsettings.json); the Helm chart's `grpc.enabled: true` sets `Grpc:Port` |
+
+To rotate a machine client's secret: add the new one as `Secrets:1` in Identity (migration Job), give it to the caller,
+then remove the old one.
 
 **Recommended:** `Observability:*` (Elasticsearch shipping or stdout + Filebeat), `Audit:Retention:Days`,
 `RateLimiting:*`.

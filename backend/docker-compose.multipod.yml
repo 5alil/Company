@@ -5,13 +5,13 @@
 #   docker compose -f docker-compose.multipod.yml up -d --build
 #   open http://localhost:5180
 #
-# Several replicas of Inventory, Sales, the Sales and Inventory job servers, Notification and Web.Bff, built from their Dockerfiles,
-# behind one nginx that plays the production ingress (multipod/nginx.conf): /hubs straight to Notification, everything
-# else to Web.Bff, the SPA from frontend/dist. Identity and Authorization run once. The containers run as **Production**
-# (the settings C5 requires outside Development: a Data Protection certificate, a Redis password; Identity also needs
-# its signing and encryption certificates): certs-init creates one self-signed test certificate in the volume
-# company-multipod-certs and every container reads it from /certs. Test values only; never a real certificate or
-# password here.
+# Several replicas of Inventory, Sales (3: the gRPC balancing check), the Sales and Inventory job servers, Notification
+# and Web.Bff, built from their Dockerfiles, behind one nginx that plays the production ingress (multipod/nginx.conf):
+# /hubs straight to Notification, everything else to Web.Bff, the SPA from frontend/dist. Identity and Authorization run
+# once. The containers run as **Production** (the settings C5 requires outside Development: a Data Protection
+# certificate, a Redis password; Identity also needs its signing and encryption certificates): certs-init creates one
+# self-signed test certificate in the volume company-multipod-certs and every container reads it from /certs. Test
+# values only; never a real certificate or password here.
 #
 # Needs, already running: Oracle (company-oracle, published on the host's 1521), Kafka (docker-compose.kafka.yml) and
 # Redis (docker-compose.redis.yml). The containers join their compose networks. Redis keys and channels use the
@@ -87,6 +87,18 @@ services:
       Identity__Keys__SigningCertificatePassword: MultipodTest123
       Identity__Keys__EncryptionCertificatePath: /certs/multipod-test.pfx
       Identity__Keys__EncryptionCertificatePassword: MultipodTest123
+      # Machine clients for service tokens (docs/INTEGRATION-PLAN.md §5.1). Like the web-bff client, they are seeded by
+      # the migrate step: `docker compose -f docker-compose.multipod.yml run --rm identity-api --migrate`.
+      Identity__MachineClients__0__ClientId: sales-api
+      Identity__MachineClients__0__Secrets__0: sales-api-dev-secret
+      Identity__MachineClients__0__Scopes__0: integration.invoke
+      Identity__MachineClients__1__ClientId: integration-gateway
+      Identity__MachineClients__1__Secrets__0: integration-gateway-dev-secret
+      Identity__MachineClients__1__Scopes__0: sales.internal
+      Identity__MachineClients__2__ClientId: grpc-probe
+      Identity__MachineClients__2__Secrets__0: grpc-probe-dev-secret
+      Identity__MachineClients__2__Secrets__1: grpc-probe-dev-secret-next
+      Identity__MachineClients__2__Scopes__0: sales.internal
 
   authz-api:
     <<: *dotnet-service
@@ -108,13 +120,15 @@ services:
       <<: *dotnet-env
       ConnectionStrings__InventoryDb: User Id=INVENTORY;Password=InventoryDev123;Data Source=host.docker.internal:1521/FREEPDB1
 
+  # Also serves its internal gRPC API on 8081 (h2c, service tokens only). gRPC callers use dns:///sales-api:8081: the
+  # compose DNS returns every replica, as the headless Service does in Kubernetes (docs/INTEGRATION-PLAN.md §5.3).
   sales-api:
     <<: *dotnet-service
     build:
       context: .
       dockerfile: Services/Sales/deploy/Dockerfile
     deploy:
-      replicas: 2
+      replicas: 3
     environment:
       <<: *dotnet-env
       ConnectionStrings__SalesDb: User Id=SALES;Password=SalesDev123;Data Source=host.docker.internal:1521/FREEPDB1
@@ -168,6 +182,27 @@ services:
       BffAuth__RedirectUris__0: http://localhost:5180/auth/callback
       # Plain HTTP on localhost here; production serves HTTPS and keeps the default (true).
       BffAuth__SecureCookies: "false"
+
+  # Phase I1 load-balancing check (multipod/grpc-lb-check.sh): a caller of Sales' gRPC Ping through BB.Grpc, as any
+  # service would call it. Only with `--profile grpc-probe`; Probe__Mode, Probe__Calls, ... set per run.
+  grpc-probe:
+    <<: *dotnet-service
+    profiles: [grpc-probe]
+    build:
+      context: .
+      dockerfile: Tests/Grpc.LoadBalancing.Probe/Dockerfile
+    restart: "no"
+    deploy:
+      replicas: 2
+    environment:
+      <<: *dotnet-env
+      ServiceClient__ClientId: grpc-probe
+      ServiceClient__ClientSecret: grpc-probe-dev-secret
+      Grpc__Clients__sales__Address: dns:///sales-api:8081
+      Probe__SecondSecret: grpc-probe-dev-secret-next
+      Probe__OtherClientId: sales-api
+      Probe__OtherClientSecret: sales-api-dev-secret
+    networks: [multipod]
 
   # The ingress: round robin, /hubs straight to Notification (WebSockets), passive failure detection.
   nginx:

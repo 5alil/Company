@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Planned** (2026-12-11). I0 (this plan) done, revised the same day: internal sync calls between services use **gRPC** with client-side load balancing (D22–D24, §5); I1–I9 not started |
+| Status | **In progress** (2026-12-11). I0 (this plan) done, revised the same day: internal sync calls between services use **gRPC** with client-side load balancing (D22–D24, §5). **I1 done** (2026-12-11): service tokens and the gRPC transport, load balancing proven on compose (see Phase I1, As built); I2–I9 not started |
 | Date | 2026-12-11 |
 | Branch | `feature/integration-service` (from `main` @ `11043fd`) |
 | Scope | A platform **Integration service** that owns every conversation with third parties: outbound **sync** calls (the caller waits for the answer), outbound **async** requests (the caller continues, the result comes back as an event), inbound **webhooks** and inbound **sync queries** from partners. Business services use it only through a client package (`Platform.Integration.Client`). Connections are managed (enable, disable, settings, secrets, test, logs, replay) from React through `Web.Bff` |
@@ -640,6 +640,47 @@ Plan written and committed on `feature/integration-service`.
 - Architecture tests of §4 (only `BB.Grpc` builds channels; gRPC services only on the gRPC port).
 - Probe: `sales.internal.v1.SalesInternal/Ping` on Sales and a small test caller host (`backend/Tests/Grpc.LoadBalancing.Probe`) that calls it with a service token; refused with a user token or without the scope.
 - **Exit:** the token tests (expiry, cache, refusal) pass, and the **load-balancing checks of §5.3 pass on compose** (3 target replicas, 2 callers): even spread (25–42 % per pod over 3,000 calls), new replica receives calls within 20 s, one replica stopped under load → no failed idempotent calls, rolling restart → no failed idempotent calls. Results recorded in "As built".
+
+#### As built (phase I1, 2026-12-11)
+
+**What was built**
+
+- **Identity.** The token endpoint handles `client_credentials`. It accepts only clients listed in `Identity:MachineClients` (`unauthorized_client` otherwise) and only scopes that are both granted to the client and mapped in `Identity:ServiceScopes`; each scope maps to the audience of its target service (`sales.internal` → `sales`, `integration.invoke` → `integration`). The token carries `sub` = `client_id`, `token_use=service`, the scopes and `aud`, and lives `Identity:Tokens:ServiceTokenLifetime` (5 minutes). The seeder upserts machine clients from configuration (confidential, token endpoint + client-credentials permissions only, marked with `machine_client=true`, removed when no longer configured). **Two secrets per client:** `RotatingSecretApplicationManager<T>` (in `Identity.Infrastructure/Clients/`) also accepts the hash in the `secondary_client_secret` property. Start-up validation refuses a machine client without secrets, with more than two, with an unmapped scope, a duplicate id, or the id `web-bff`. Development clients: `sales-api`, `integration-gateway`, `grpc-probe` (two secrets).
+- **BB.Security.** `ServiceTokens/`: `IServiceTokenProvider` (`AddServiceTokenProvider`, section `ServiceClient`): one cache entry per client + audience + scope, renewal in the background at 80 % of the lifetime while the old token is still served, one request in flight per key, the old token kept and a 5 s pause after a failed renewal, `ServiceTokenException` when there is no usable token. `ServiceCallers/`: a second JwtBearer scheme `ServiceBearer` (audience `Authentication:ServiceAudience`), `RequireServiceCaller(scope)` (an `[Authorize]` attribute with its own requirement: `token_use=service` and the scope). `VerifyEveryEndpointRequiresAPermission` accepts it.
+- **BB.Grpc** (new, + `BB.Grpc.Tests`). Server: `AddPlatformGrpcServer()` adds the gRPC port (`Grpc:Port`, 8081; HTTP/2 only) beside the configured HTTP addresses, the interceptors (observability with `grpc_service`/`grpc_method` log fields, exceptions → `INTERNAL` with an `error-id` trailer, request validation → `INVALID_ARGUMENT` with `google.rpc.BadRequest`), a port guard (gRPC only on the gRPC port, nothing else on it), service-caller authentication, an optional in-app drain, and reflection + health in Development. `MapPlatformGrpcService<T>()` maps a service with `RequireHost("*:<grpc port>")`. Client: `AddPlatformGrpcClient<TClient>(target, audience, scope)` with one long-lived `GrpcChannel` per target: `dns:///` + round-robin, `DnsResolverFactory` with a 15 s refresh, call credentials from `IServiceTokenProvider`, `SocketsHttpHandler` with keep-alive pings and multiple HTTP/2 connections, a default deadline (5 s; a call without one gets it, and a server call's own deadline and cancellation flow into outgoing calls), a retry policy on `UNAVAILABLE` only for methods whose proto says `NO_SIDE_EFFECTS` or `IDEMPOTENT` (read from the generated descriptor), a Polly circuit breaker per target, and metrics (`grpc.server.calls`, `grpc.client.calls`, two duration histograms, meter `Company.Grpc`, with a `pod` label). Outside Development, start-up refuses an address that is not `dns:///`.
+- **Helm** (shared chart): `grpc.enabled`, `grpc.port`, `grpc.drainDelaySeconds`, `grpc.networkPolicy`; headless Service `<release>-grpc` (`publishNotReadyAddresses: false`, `appProtocol: kubernetes.io/h2c`), container port, `preStop` sleep and a longer `terminationGracePeriodSeconds`, `Grpc__Port`, and a NetworkPolicy that lets only pods of the namespace (plus listed namespaces) reach the gRPC port. Enabled for `sales-api`. `helm template` / `helm lint` checked for Sales and for Inventory (unchanged).
+- **Sales.** `Sales.Contracts/Protos/sales/internal/v1/sales_internal.proto`: `SalesInternal/Ping` (`NO_SIDE_EFFECTS`), served on 8081 (local 5086) with `RequireServiceCaller("sales.internal")`; it answers with the pod name and the calling client.
+- **Probe.** `backend/Tests/Grpc.LoadBalancing.Probe` (modes `count`, `load`, `auth`) and `backend/multipod/grpc-lb-check.sh` (checks `auth spread scale stop rolling` on `docker-compose.multipod.yml`: 3 × `sales-api`, 2 × `grpc-probe` calling `dns:///sales-api:8081`).
+- **Buf** (`backend/buf.yaml`, CI job `protos`: `buf lint`; on pull requests `buf breaking` against `main` once `main` has a `buf.yaml`). `grpcurl` examples and gRPC settings in HOW-TO-RUN, the communication standard and `BB.Grpc` usage in `backend/README.md`, the gRPC row in `docs/METRICS.md`.
+- **Architecture tests** (`GrpcRulesTests`, 7): only `BB.Grpc` builds channels or references the gRPC client/server packages; no bare `MapGrpcService`; every gRPC service requires a service caller; `Web.Bff` never calls a gRPC port; the chart has the headless Service, `preStop` and NetworkPolicy; compose callers use `dns:///`.
+
+**Measured on docker compose** (3 × `sales-api`, 2 × `grpc-probe`, `dns:///sales-api:8081`; `sh multipod/grpc-lb-check.sh`)
+
+| Check | Result |
+|---|---|
+| Auth (real Identity) | 8/8: token with the primary secret → 200, `exp - iat` = 300 s, `token_use=service`, `aud=sales`; Ping with it → ok; second secret → 200; wrong secret → `invalid_client`; scope not granted → `invalid_request`; no token, garbage token, token for audience `integration` → `UNAUTHENTICATED` |
+| Spread, 2 × 1,500 calls (concurrency 8) | 1,003 / 1,003 / 994 = **33.4 / 33.4 / 33.1 %**, 0 failed, 1 token request per caller |
+| Scale 2 → 3 under load (callers not restarted) | first call on the new pod **3.8 s** after it listened (**8.0 s** after the scale command); 43,819 calls, 0 failed |
+| Stop one pod under load (`docker stop -t 30`) | 24,145 calls, **0 failed** |
+| Rolling restart under load (each pod in turn, 15 s apart) | 88,431 calls, **0 failed**; afterwards 33.0 / 33.7 / 33.2 % |
+
+**Tests:** `dotnet build Company.sln` 0 warnings, 0 errors; `dotnet test Company.sln` **787 passed, 9 skipped** (34 projects), of them new: `BB.Grpc.Tests` 28, `BB.Security.Tests` 20, `GrpcRulesTests` 7. Three timing- or IO-sensitive tests from earlier phases (`ElasticsearchUnavailableTests`, `ForwardedHeadersTests`, `MetricsDeployRulesTests`) each failed once while the docker load checks or a parallel build ran, and pass when run again.
+
+**Deviations from the plan**
+
+- `BB.Grpc` builds its own `GrpcChannel` per target instead of using `Grpc.Net.ClientFactory`: one channel that lives as long as the process keeps its subchannels and DNS state (the factory's handler rotation would drop them), and context propagation (deadline, cancellation) is a small interceptor instead of `EnableCallContextPropagation`.
+- Retry `MaxAttempts` defaults to **3** (the original call + 2 retries); §5.2 said "max 2 attempts". Configurable per target.
+- Buf lint is `STANDARD` except `SERVICE_SUFFIX` (`SalesInternal`, not `SalesInternalService`).
+- A scope the client has no permission for is refused by OpenIddict's own check with `invalid_request`, before the endpoint's `invalid_scope`; the endpoint's check remains for a scope that is permitted but no longer in `MachineClients`.
+- The in-app drain (`Grpc:Shutdown:DrainDelay`) defaults to 0 because Helm's `preStop` sleep does the drain; compose relies on retries alone, and the stop/rolling checks pass with that.
+
+**Left / caveats**
+
+- Docker DNS lists a container before it listens, so the scale-out time is shown both from "listening" and from the scale command; Kubernetes (`publishNotReadyAddresses: false`) lists only ready pods.
+- Only an idempotent method exists, so "a non-idempotent call fails with `UNAVAILABLE` and is not retried" is covered by `BB.Grpc.Tests`, not live; the same for the refusal of a user token (tests use signed test tokens).
+- Identity has no unit tests for `client_credentials`; it is covered by the live `auth` check.
+- Prometheus may rename the `pod` metric label to `exported_pod` when the scrape adds its own; the dashboard panel and alert for gRPC are in I9.
+- The compose migrate step seeds the shared `IDENTITY` schema, machine clients included.
 
 ### Phase I2: Integration skeleton, storage and connector SDK
 - Projects of §4 (Api, Worker, Gateway as empty hosts with health/readiness), schema `INTEGRATION`, EF migrations for §10 tables, `--migrate`.

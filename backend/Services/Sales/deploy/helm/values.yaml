@@ -12,3 +12,7 @@ migrations:
 envFromSecrets: [sales-api-settings]
 env:
   Database__MaxPoolSize: "20"
+# Internal gRPC API (sales.internal.v1) on 8081: headless Service sales-api-grpc, preStop drain, NetworkPolicy
+# (docs/INTEGRATION-PLAN.md §5, §17). Callers: dns:///sales-api-grpc.<namespace>.svc.cluster.local:8081.
+grpc:
+  enabled: true
