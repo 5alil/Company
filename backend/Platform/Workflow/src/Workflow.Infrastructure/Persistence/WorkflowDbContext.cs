@@ -1,0 +1,36 @@
+using BB.Infrastructure.Idempotency;
+using BB.Infrastructure.Jobs;
+using BB.Messaging.Inbox;
+using BB.Messaging.Outbox;
+using Microsoft.EntityFrameworkCore;
+
+namespace Workflow.Infrastructure.Persistence;
+
+/// <summary>
+/// EF Core DbContext of the Workflow service. Every table lives in the WORKFLOW schema, which only this service reads or
+/// writes (docs/WORKFLOW-PLAN.md §4). For now it holds the platform tables alone, unchanged from the building blocks;
+/// the engine's own tables come with their configurations in this assembly, and the first migration is created then.
+/// </summary>
+public sealed class WorkflowDbContext(DbContextOptions<WorkflowDbContext> options) : DbContext(options)
+{
+    public const string Schema = "WORKFLOW";
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.HasDefaultSchema(Schema);
+        modelBuilder.ApplyConfigurationsFromAssembly(typeof(WorkflowDbContext).Assembly);
+
+        // OUTBOX_MESSAGES and OUTBOX_LOCK: events, audit entries and realtime changes leave in the transaction of the change.
+        modelBuilder.ApplyConfiguration(new OutboxMessageConfiguration());
+        modelBuilder.ApplyConfiguration(new OutboxLockConfiguration());
+
+        // IDEMPOTENCY_KEYS: the first answer of a POST with an Idempotency-Key, replayed for a repeat.
+        modelBuilder.ApplyConfiguration(new IdempotencyRecordConfiguration());
+
+        // INBOX_MESSAGES: commands already applied, so a redelivered one does nothing.
+        modelBuilder.ApplyConfiguration(new InboxMessageConfiguration());
+
+        // JOB_LOCK: one row for each job that must run on one pod at a time (WorkflowJobs).
+        modelBuilder.ApplyConfiguration(new JobLockConfiguration(WorkflowJobs.Retention));
+    }
+}

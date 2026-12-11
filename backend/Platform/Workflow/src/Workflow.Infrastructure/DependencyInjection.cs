@@ -1,0 +1,71 @@
+using BB.Infrastructure.Health;
+using BB.Infrastructure.Idempotency;
+using BB.Infrastructure.Jobs;
+using BB.Infrastructure.Persistence;
+using BB.Messaging;
+using BB.Messaging.Outbox;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using Platform.Audit.Client;
+using Platform.Audit.Client.Capture;
+using Workflow.Application.Configuration;
+using Workflow.Infrastructure.Configuration;
+using Workflow.Infrastructure.Persistence;
+
+namespace Workflow.Infrastructure;
+
+/// <summary>
+/// Registers the Workflow infrastructure: the settings of the service, Oracle persistence (WORKFLOW schema), the outbox
+/// that sends events to Kafka, the idempotency store, the job lock and the audit of data changes.
+/// </summary>
+public static class DependencyInjection
+{
+    public const string ConnectionStringName = "WorkflowDb";
+
+    public static IServiceCollection AddWorkflowInfrastructure(this IServiceCollection services, IConfiguration configuration)
+    {
+        var connectionString = configuration.GetPlatformConnectionString(ConnectionStringName);
+        var database = configuration.GetDatabaseOptions();
+
+        // The Workflow section (docs/WORKFLOW-PLAN.md §6.7): every key has a default; a wrong value stops the start.
+        services.AddOptions<WorkflowOptions>()
+            .Bind(configuration.GetSection(WorkflowOptions.SectionName))
+            .ValidateOnStart();
+        services.AddSingleton<IValidateOptions<WorkflowOptions>, WorkflowOptionsValidator>();
+        // The application layer has no options package: its handlers take the settings themselves.
+        services.AddSingleton(provider => provider.GetRequiredService<IOptions<WorkflowOptions>>().Value);
+
+        // Readiness fails while this pod cannot reach Oracle, and while a migration of this build is not applied yet
+        // (docs/WORKFLOW-PLAN.md §6.7): a pod never serves a schema older than its code.
+        services.AddPlatformDatabaseReadiness<WorkflowDbContext>(configuration);
+        services.AddHealthChecks().AddCheck<SchemaReadinessCheck>(SchemaReadinessCheck.Name, tags: [PlatformHealth.ReadinessTag]);
+        services.AddDbContext<WorkflowDbContext>((sp, options) => options
+            .UseOracle(connectionString, oracle =>
+            {
+                oracle.MigrationsHistoryTable("__EFMigrationsHistory", WorkflowDbContext.Schema);
+                oracle.CommandTimeout(database.CommandTimeoutSeconds());
+                oracle.UseOracleSQLCompatibility(OracleSQLCompatibility.DatabaseVersion23);
+            })
+            // Audit entries go into the outbox of the same save (before the outbox interceptor looks for new rows); a
+            // commit that adds outbox rows wakes the Kafka publisher at once.
+            .AddInterceptors(sp.GetRequiredService<AuditSaveChangesInterceptor>(), sp.GetRequiredService<OutboxSaveChangesInterceptor>()));
+
+        services.AddIdempotencyStore<WorkflowDbContext>(configuration);
+
+        // Events: written to OUTBOX_MESSAGES by the use cases, sent to the workflow.*.v1 topics in the background.
+        services.AddKafkaMessaging(configuration);
+        services.AddKafkaOutbox<WorkflowDbContext>();
+
+        // Who changed an audited entity and when goes to audit.entries.v1, through the same outbox.
+        services.AddPlatformAudit(configuration, serviceName: "Workflow");
+
+        // Single-holder jobs: the retention sweep runs on one pod at a time (WorkflowJobs).
+        services.AddJobLock<WorkflowDbContext>();
+
+        // Time is TimeProvider everywhere (a fake clock in tests). The registrations above already add
+        // TimeProvider.System when none is registered, so it is not added again here.
+        return services;
+    }
+}

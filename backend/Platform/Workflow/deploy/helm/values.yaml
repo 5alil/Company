@@ -1,0 +1,15 @@
+# Workflow API on the shared chart (backend/deploy/helm/platform-service). It keeps the chart's two pods at least
+# (2 replicas, autoscaling from 2): the workers claim their rows in Oracle, so any number of pods run without a leader.
+service: workflow-api
+image:
+  repository: registry.example.com/company/workflow-api
+kafka:
+  user: workflow-api
+migrations:
+  enabled: true
+# Secret keys: ConnectionStrings__WorkflowDb, plus the observability settings. Workflow does not use Redis.
+envFromSecrets: [workflow-api-settings]
+# The organisation's working week (docs/WORKFLOW-PLAN.md, A8) goes here, as Workflow__Calendars__Default__*, once the
+# service reads those settings.
+env:
+  Database__MaxPoolSize: "20"

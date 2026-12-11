@@ -14,7 +14,7 @@ Per service: `Domain` → `BB.Domain` only; `Contracts` → nothing; `Applicatio
 `Infrastructure` → `Application` + `BB.Infrastructure` + `BB.Messaging`; `Api` (host) → `Application` + `Infrastructure` + `BB.Web/Security/Observability`.
 Cross-service references are allowed **only** to another service's `*.Contracts` or a `Platform.*.Client` package.
 
-Solution filters: `Sales.slnf`, `Inventory.slnf`, `Payments.slnf`, `Identity.slnf`, `Authorization.slnf`, `Audit.slnf`, `Notification.slnf`.
+Solution filters: `Sales.slnf`, `Inventory.slnf`, `Payments.slnf`, `Identity.slnf`, `Authorization.slnf`, `Audit.slnf`, `Notification.slnf`, `Workflow.slnf`.
 
 ```
 dotnet build Company.sln
@@ -97,7 +97,7 @@ dotnet run --project Platform/Authorization/src/AuthZ.Api            # migration
 
 - Bootstrapping: `AuthZ:Seed:AdministratorUserName` (`admin`) gets the system role "Platform Administrator" when
   Identity registers that local user; `AuthZ:Seed:Roles` lists extra ordinary roles for them (Development: the
-  four Sales/Inventory permissions, spelled out).
+  four Sales/Inventory permissions and the Workflow permissions, spelled out).
 - Start Identity's events flowing first: AuthZ learns users only from `identity.users.v1`.
 
 ### Platform service: Audit (who did what, when)
@@ -129,6 +129,28 @@ dotnet run --project Platform/Audit/src/Audit.Api            # migrations, then 
 - The filter values (`GET /facets`) are cached in memory for 5 minutes: a new service or action appears in the filter
   lists within that time.
 
+### Platform service: Workflow (generic workflow engine)
+
+`Platform/Workflow`, being built as [docs/WORKFLOW-PLAN.md](../docs/WORKFLOW-PLAN.md) (read its section 0 first). Same
+layering, plus the client package a host references: `Workflow.Domain`, `Workflow.Contracts` (`WorkflowTopics`),
+`Workflow.Application`, `Workflow.Infrastructure` (Oracle `WORKFLOW` schema, outbox, job lock; no Redis),
+`Workflow.Api` (`Permissions/WorkflowPermissions.cs`, `Permissions/WorkflowRealtimeTopics.cs`) and
+`Platform.Workflow.Client`. Own API on :5067, routed by Web.Bff as `/api/workflow/*`. So far it is the host only: no
+endpoint, no migration and no Kafka consumer yet.
+
+```
+docker exec company-oracle createAppUser WORKFLOW WorkflowDev123 FREEPDB1   # once
+dotnet run --project Platform/Workflow/src/Workflow.Api      # publishes its permission manifest
+```
+
+- Kafka: it will publish `workflow.cases.v1`, `workflow.tasks.v1`, `workflow.jobs.v1` and `workflow.definitions.v1`
+  through its outbox and read `workflow.commands.v1` (group `workflow-service`, dead-letter twin
+  `workflow.commands.v1.dlq`). The topics and the user `workflow-api` are declared in `deploy/kafka` and
+  `docker-compose.kafka.yml`; a client system gets its own ACLs when it is registered (plan §7).
+- Permissions: the `Workflow.*` codes of the plan. In Development the seed role "Sales and Inventory (local demo)"
+  lists them for `admin`; a seed role is created once, so on an existing `AUTHZ` schema add them to that role by hand.
+- Build and test it alone with `Workflow.slnf`.
+
 ### Enforcing permissions in a service (`Platform.Authorization.Client`)
 
 ```csharp
@@ -154,8 +176,8 @@ group.MapGet("/", ListCustomers).RequirePermission(SalesPermissions.CustomersVie
 | URL | What |
 |---|---|
 | http://localhost:5016/swagger | All services on one page (gateway), pick one in "Select a definition" |
-| http://localhost:5016/api/sales/swagger, http://localhost:5016/api/inventory/swagger, http://localhost:5016/api/identity/swagger, http://localhost:5016/api/authz/swagger, http://localhost:5016/api/audit/swagger | One service, through the gateway |
-| http://localhost:5087/swagger, http://localhost:5071/swagger, http://localhost:5061/swagger, http://localhost:5063/swagger, http://localhost:5097/swagger | One service, direct |
+| http://localhost:5016/api/sales/swagger, http://localhost:5016/api/inventory/swagger, http://localhost:5016/api/identity/swagger, http://localhost:5016/api/authz/swagger, http://localhost:5016/api/audit/swagger, http://localhost:5016/api/workflow/swagger | One service, through the gateway |
+| http://localhost:5087/swagger, http://localhost:5071/swagger, http://localhost:5061/swagger, http://localhost:5063/swagger, http://localhost:5097/swagger, http://localhost:5067/swagger | One service, direct |
 | `<service>/openapi/v1.json` | The OpenAPI document (also what orval reads) |
 
 - Set up once in `BB.Web/ApiDocumentationExtensions.cs` (`AddServiceApiDocs`, `UseGatewayForwardedHeaders`, `MapServiceApiDocs`); a new service calls these three in `Program.cs`.
@@ -407,7 +429,7 @@ Several pods of every scaled service on one machine, behind an nginx that plays 
 ```
 browser ──► http://localhost:5180  nginx (multipod/nginx.conf)
               ├─ /hubs/*                 ──► notification-api ×3   (WebSockets, read timeout 120 s)
-              ├─ /api, /bff, /identity   ──► web-bff ×3 ──YARP──► inventory-api ×3, sales-api ×2, identity-api, authz-api
+              ├─ /api, /bff, /identity   ──► web-bff ×3 ──YARP──► inventory-api ×3, sales-api ×2, workflow-api ×2, identity-api, authz-api
               └─ everything else         ──► frontend/dist (the SPA)
 ```
 
@@ -451,7 +473,7 @@ Checks (how C6 ran them; the browser console snippets need a signed-in tab on :5
 | Realtime on different pods | three tabs (customers form open, two warehouse lists); `docker exec company-multipod-nginx-1 netstat -tn` shows one WebSocket per Notification pod; create a warehouse: all three tabs show it without a reload |
 | Stop one pod of each kind | keep the app busy, `docker stop company-multipod-{inventory-api,sales-api,notification-api,web-bff}-1`, then `docker start` them |
 | Redis restart | `docker stop company-redis`, wait, `docker start company-redis`: reads keep working, refresh answers 503 meanwhile, every pod logs one failed / restored per role, Notification logs `sent resync to N local connections`, tabs refetch; `mp:dp:*` survive (AOF) |
-| Rolling restart | `sh multipod/rolling-restart.sh web-bff notification-api inventory-api sales-api` (one pod at a time, waits for ready) |
+| Rolling restart | `sh multipod/rolling-restart.sh web-bff notification-api inventory-api sales-api workflow-api` (one pod at a time, waits for ready) |
 | Empty key ring, pods starting together | stop the three `web-bff` pods, `DEL mp:dp:web-bff`, start the three at once (everyone signs in again); `sh multipod/keyring-probe.sh` makes each pod write a sign-in cookie and asks every pod to read it |
 | Kill a BFF pod during a refresh | `docker pause company-multipod-identity-api-1`, send two refreshes (nginx gives them to consecutive pods), `docker kill` the first one's pod, `docker unpause`: the other waits for the lock (25 s) and answers 401 |
 
@@ -535,7 +557,7 @@ kinds of reference are found the same way. No code knowledge is needed for these
    production); widen it if the user reports an old error.
 3. **Read the one `Error` document** (expand it with the arrow on the left). Each error id has exactly one:
    - `service.name` (where it failed: `sales`, `inventory`, `payments`, `identity`, `authorization`, `audit`,
-     `web-bff`, or **`web-frontend`**: the browser, see below),
+     `workflow`, `web-bff`, or **`web-frontend`**: the browser, see below),
      `@timestamp`, `host.name` (which instance), `user.id` (the user's id, never a name or email);
    - `message`: `Unhandled exception for GET /customers/{id}` (a service), `Proxy error Request for GET
      /api/sales/{**catch-all}: cluster sales, destination http://…` (`web-bff` could not reach a service: the
