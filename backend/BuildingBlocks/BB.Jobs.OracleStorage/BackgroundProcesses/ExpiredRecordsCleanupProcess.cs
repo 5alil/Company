@@ -15,7 +15,10 @@ namespace Hangfire.Oracle.Core.BackgroundProcesses;
 /// <c>locks:expirationmanager</c> and skips quietly (debug log) when another server holds it — upstream logged a
 /// warning on every busy run; expired jobs are deleted with their queue rows (states and parameters cascade);
 /// expired distributed-lock rows (owners that crashed) are removed; EXPIRE_AT is compared with the application's
-/// UTC clock, which wrote it; each batch is its own short statement.
+/// UTC clock, which wrote it; each batch is its own short statement. A batch of jobs locks the JOB rows it deletes
+/// (<c>FOR UPDATE SKIP LOCKED</c>, rechecking EXPIRE_AT) before it touches their queue rows, in the lock order of
+/// <see cref="OracleWriteOnlyTransaction"/>, so a retry that persists and requeues a job between the selection and the
+/// delete keeps its queue row (PR 9 review finding 4).
 /// </remarks>
 #pragma warning disable CS0618 // IServerComponent is obsolete but kept for Hangfire before 1.8
 internal sealed class ExpiredRecordsCleanupProcess : IBackgroundProcess, IServerComponent
@@ -33,6 +36,12 @@ internal sealed class ExpiredRecordsCleanupProcess : IBackgroundProcess, IServer
     private readonly OracleStorage _storage;
     private readonly TimeSpan _cleanupInterval;
     private readonly int _batchSize;
+
+    /// <summary>
+    /// Tests only: called inside a batch's transaction with <c>"selected"</c> and the candidate ids (nothing locked
+    /// yet), then with <c>"locked"</c> and the ids whose JOB rows the batch now holds.
+    /// </summary>
+    internal Action<string, IReadOnlyList<long>>? BatchHook { get; set; }
 
     /// <summary>
     /// Creates a new expired records cleanup process.
@@ -154,19 +163,40 @@ internal sealed class ExpiredRecordsCleanupProcess : IBackgroundProcess, IServer
     }
 
     /// <summary>
-    /// One batch of expired jobs: their queue rows first (no foreign key), then the jobs (states and parameters
-    /// cascade), in one transaction.
+    /// One batch of expired jobs, in one transaction: lock the candidates' JOB rows (skipping rows another
+    /// transaction holds, rechecking EXPIRE_AT under the lock), delete their queue rows (no foreign key), then the
+    /// jobs (states and parameters cascade).
     /// </summary>
     private int DeleteExpiredJobs(OracleConnection connection, string table, DateTime now)
     {
         using var transaction = connection.BeginTransaction(System.Data.IsolationLevel.ReadCommitted);
         try
         {
-            var ids = connection.Query<long>(
+            var candidates = connection.Query<long>(
                 $@"SELECT ID FROM {_storage.GetTableName("JOB")}
                    WHERE EXPIRE_AT < :pNow
                    FETCH FIRST :pBatchSize ROWS ONLY",
                 new { pNow = now, pBatchSize = _batchSize },
+                transaction: transaction,
+                commandTimeout: _storage.Options.CommandTimeout).ToArray();
+
+            if (candidates.Length == 0)
+            {
+                transaction.Commit();
+                return 0;
+            }
+
+            BatchHook?.Invoke("selected", candidates);
+
+            // The shared lock order: JOB rows first. A row a state change holds is skipped (the next run sees it
+            // again); a row that changed since the selection is rechecked, so a job a retry persisted is left alone.
+            var (candidateList, candidateParameters) = IdList(candidates);
+            candidateParameters.Add("pNow", now);
+            var ids = connection.Query<long>(
+                $@"SELECT ID FROM {_storage.GetTableName("JOB")}
+                   WHERE ID IN ({candidateList}) AND EXPIRE_AT < :pNow
+                   FOR UPDATE SKIP LOCKED",
+                candidateParameters,
                 transaction: transaction,
                 commandTimeout: _storage.Options.CommandTimeout).ToArray();
 
@@ -176,30 +206,25 @@ internal sealed class ExpiredRecordsCleanupProcess : IBackgroundProcess, IServer
                 return 0;
             }
 
-            var parameters = new DynamicParameters();
-            var names = new string[ids.Length];
-            for (var index = 0; index < ids.Length; index++)
-            {
-                names[index] = $":pId{index}";
-                parameters.Add($"pId{index}", ids[index]);
-            }
+            BatchHook?.Invoke("locked", ids);
 
-            var list = string.Join(", ", names);
+            var (list, parameters) = IdList(ids);
             connection.Execute(
                 $"DELETE FROM {_storage.GetTableName("JOB_QUEUE")} WHERE JOB_ID IN ({list})",
                 parameters,
                 transaction: transaction,
                 commandTimeout: _storage.Options.CommandTimeout);
 
-            parameters.Add("pNow", now);
             var deleted = connection.Execute(
-                $"DELETE FROM {_storage.GetTableName("JOB")} WHERE ID IN ({list}) AND EXPIRE_AT < :pNow",
+                $"DELETE FROM {_storage.GetTableName("JOB")} WHERE ID IN ({list})",
                 parameters,
                 transaction: transaction,
                 commandTimeout: _storage.Options.CommandTimeout);
 
             transaction.Commit();
-            return ids.Length >= _batchSize ? Math.Max(deleted, _batchSize) : deleted;
+
+            // A full batch of candidates means there may be more; skipped rows alone end the run.
+            return candidates.Length >= _batchSize && deleted > 0 ? Math.Max(deleted, _batchSize) : deleted;
         }
         catch
         {
@@ -214,6 +239,19 @@ internal sealed class ExpiredRecordsCleanupProcess : IBackgroundProcess, IServer
 
             throw;
         }
+    }
+
+    private static (string List, DynamicParameters Parameters) IdList(IReadOnlyList<long> ids)
+    {
+        var parameters = new DynamicParameters();
+        var names = new string[ids.Count];
+        for (var index = 0; index < ids.Count; index++)
+        {
+            names[index] = $":pId{index}";
+            parameters.Add($"pId{index}", ids[index]);
+        }
+
+        return (string.Join(", ", names), parameters);
     }
 
     private int DeleteExpiredKeys(OracleConnection connection, string table, DateTime now)

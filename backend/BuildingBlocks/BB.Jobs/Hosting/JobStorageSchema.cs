@@ -17,6 +17,9 @@ public static partial class JobStorageSchema
     /// Installs or upgrades the <c>HF_</c> objects to <see cref="OracleSchemaManager.CurrentSchemaVersion"/> (idempotent):
     /// what <c>&lt;Service&gt;.Worker --migrate</c> runs as the Helm pre-install/pre-upgrade Job, and what a worker may
     /// run at start in Development. Stop the old workers first when the version changes (the provider's upgrade rule).
+    /// A schema newer than this build supports is refused before any change
+    /// (<see cref="SchemaVersionNotSupportedException"/>), so an older image's migration Job fails the release instead
+    /// of restamping the schema.
     /// </summary>
     public static async Task MigrateJobStorageAsync(this IServiceProvider services, CancellationToken cancellationToken = default)
     {
@@ -54,6 +57,14 @@ internal sealed class JobStorageReadinessCheck(JobStorageTarget target, IOptions
             await using var connection = new OracleConnection(target.ConnectionString);
             await connection.OpenAsync(cancel.Token);
             var version = await Task.Run(() => OracleSchemaManager.GetSchemaVersion(connection, target.TablePrefix, target.SchemaName), cancel.Token);
+            if (version > OracleSchemaManager.CurrentSchemaVersion)
+            {
+                // A newer build migrated this schema: --migrate of this build refuses it, so do not suggest it.
+                return HealthCheckResult.Unhealthy(
+                    $"The {target.TablePrefix} job storage in {target.SchemaName} is at schema version {version}, newer than "
+                    + $"this build supports ({OracleSchemaManager.CurrentSchemaVersion}). Deploy a build that supports it.");
+            }
+
             return version == OracleSchemaManager.CurrentSchemaVersion
                 ? HealthCheckResult.Healthy()
                 : HealthCheckResult.Unhealthy(

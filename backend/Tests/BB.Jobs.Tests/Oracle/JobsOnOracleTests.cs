@@ -6,6 +6,7 @@ using BB.Jobs.Hosting;
 using BB.Jobs.Scheduling;
 using BB.Jobs.Tests.Support;
 using Hangfire;
+using Hangfire.Oracle.Core.Schema;
 using Hangfire.States;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -311,6 +312,42 @@ public sealed partial class JobsOnOracleTests(ITestOutputHelper output)
         }
 
         Assert.Empty(OracleJobsDatabase.Objects(prefix));
+    }
+
+    /// <summary>
+    /// PR 9 review finding 9: an older build pointed at a schema a newer build migrated neither restamps it through
+    /// --migrate nor becomes ready, and its readiness message does not suggest --migrate.
+    /// </summary>
+    [OracleFact]
+    public async Task Migrate_and_readiness_refuse_a_job_storage_schema_newer_than_this_build()
+    {
+        await using var host = await JobsTestHost.CreateAsync(jobs => { }, migrate: true, start: false, output: output);
+        var newer = OracleSchemaManager.CurrentSchemaVersion + 1;
+        using (var db = OracleJobsDatabase.Open())
+        using (var command = db.CreateCommand())
+        {
+            command.CommandText = $"UPDATE {host.Prefix}HASH SET VALUE = :pValue WHERE KEY_NAME = 'schema:version' AND FIELD = 'Version'";
+            command.Parameters.Add(new global::Oracle.ManagedDataAccess.Client.OracleParameter("pValue", newer.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            Assert.Equal(1, command.ExecuteNonQuery());
+        }
+
+        var objects = OracleJobsDatabase.Objects(host.Prefix);
+        var health = host.Services.GetRequiredService<HealthCheckService>();
+        var ready = await health.CheckHealthAsync(c => c.Tags.Contains("ready"));
+        Assert.Equal(HealthStatus.Unhealthy, ready.Status);
+        var description = ready.Entries["jobs-storage"].Description!;
+        Assert.Contains($"schema version {newer}, newer than this build supports", description, StringComparison.Ordinal);
+        Assert.DoesNotContain("--migrate", description, StringComparison.Ordinal);
+
+        var error = await Assert.ThrowsAsync<SchemaVersionNotSupportedException>(() => host.Services.MigrateJobStorageAsync(CancellationToken.None));
+        Assert.Equal(newer, error.InstalledVersion);
+
+        using (var db = OracleJobsDatabase.Open())
+        {
+            Assert.Equal(newer, OracleSchemaManager.GetSchemaVersion(db, host.Prefix));
+        }
+
+        Assert.Equal(objects, OracleJobsDatabase.Objects(host.Prefix));
     }
 
     private static JobRun Run(JobStateChange change)

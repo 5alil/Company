@@ -21,7 +21,7 @@ Hangfire 1.8 job storage on Oracle, used by `BB.Jobs` and the `*.Worker` hosts
 
 Go back to the `DevDad.Hangfire.Oracle` NuGet package (and delete this folder) only when **both** hold:
 
-1. An upstream release contains the fixes listed below that matter to us (at least 1–7, 10–16, 19, 21 and the
+1. An upstream release contains the fixes listed below that matter to us (at least 1–7, 10–16, 19, 21, 28, 29 and the
    features in "Hangfire 1.8 features added"), and
 2. `backend/Tests/BB.Jobs.OracleStorage.Tests`, pointed at that package instead of this project, passes in full three
    times in a row against real Oracle.
@@ -61,6 +61,8 @@ Until then, fix bugs here, add a test for each one in the test project, and list
 | 25 | Counters | Two servers aggregating at once could fail with ORA-00001 or deadlock; one `MERGE` per row. | Aggregation runs under `locks:counters:aggregate`; one set-based `MERGE` per batch with ORA-00001 handling. |
 | 26 | Options | `SlidingInvisibilityTimeout >= InvisibilityTimeout` was accepted (a long job would be fetched twice). | `Validate()` (now public) rejects it. |
 | 27 | Queues (found in J4) | Hangfire 1.8's worker calls `IFetchedJob.RemoveFromQueue()` after every state change, also when the change's transaction already removed the queue row (transactional acknowledge, J2). The second `DELETE` found nothing and logged "no longer owned by this fetch" for every successful run, hiding real lost fetches. | `RemoveFromQueue()` after a committed transactional acknowledge does nothing; the warning stays for a fetch that really was lost. Test: `RemoveFromQueue_after_a_transactional_acknowledge_is_a_quiet_no_op`. |
+| 28 | Expiration (PR 9 review, finding 4) | The expiration manager selected expired job ids without locking them, deleted their queue rows by job id, and rechecked `EXPIRE_AT` only when deleting the job. A retry that persisted and requeued a cancelled job in between lost its new queue row: the job stayed Enqueued with nothing to fetch. | A batch locks the candidates' JOB rows (`FOR UPDATE SKIP LOCKED`, rechecking `EXPIRE_AT` under the lock) before it deletes their queue rows and the jobs, in one transaction. Every write transaction first locks the JOB rows it touches, one at a time in ascending id, so both paths take JOB, then JOB_QUEUE / JOB_STATE / JOB_PARAMETER. `AddToQueue` inserts only for a job that still exists. Tests: `CleanupRetryRaceTests`. |
+| 29 | Schema (PR 9 review, finding 9) | `EnsureSchemaCreated` ran the migrations and the install DDL, stamped version 3 and only then verified the objects, without reading the installed version. An older build pointed at a newer schema rewrote it and restamped it as version 3, so that build's readiness check passed. | The installed version is read before the first change: a newer version (or an unreadable marker) throws `SchemaVersionNotSupportedException` with nothing changed. An install or upgrade verifies every version 3 object and change (tables, sequences, the unique parameter index, the queue-by-job index, column widths, lock columns) before it writes the marker. The worker's readiness check reports a newer schema without suggesting `--migrate`. Tests: `SchemaVersionGuardTests`, `JobsOnOracleTests.Migrate_and_readiness_refuse_a_job_storage_schema_newer_than_this_build`. |
 
 ### Hangfire 1.8 features added
 
@@ -88,7 +90,8 @@ All advertised through `JobStorage.HasFeature`:
 - New `IX_<prefix>JOB_QUEUE_JOB_ID` (the expiration manager deletes queue rows by job).
 - 1.0.3 lock table: `OWNER_ID` and `EXPIRE_AT` added and filled.
 
-Running it again changes nothing (idempotent; covered by a test).
+Running it again changes nothing (idempotent; covered by a test). A schema whose marker is newer than 3 is refused
+before any change, and the marker is written only after the version 3 objects are verified (bug 29).
 
 ### Not supported
 

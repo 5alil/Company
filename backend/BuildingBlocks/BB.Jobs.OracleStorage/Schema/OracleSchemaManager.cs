@@ -10,7 +10,10 @@ namespace Hangfire.Oracle.Core.Schema;
 /// <remarks>
 /// Fork changes (see README.md): schema version 3 (wider server id and lock resource, unique job parameter,
 /// queue index by job), migrations from 1.0.3 (version 1) and 1.0.4 (version 2), the caller's
-/// <c>CURRENT_SCHEMA</c> is restored afterwards, and the version can be read for a named schema.
+/// <c>CURRENT_SCHEMA</c> is restored afterwards, and the version can be read for a named schema. The installed
+/// version is read before anything changes: a schema newer than <see cref="CurrentSchemaVersion"/> is refused
+/// untouched, and an install or upgrade writes the version marker only after the version's objects are verified
+/// (PR 9 review finding 9).
 /// </remarks>
 public static class OracleSchemaManager
 {
@@ -46,6 +49,9 @@ public static class OracleSchemaManager
     /// Creates missing objects and applies data-preserving migrations using the specified command timeout.
     /// Safe to run again (idempotent). The connection's <c>CURRENT_SCHEMA</c> is restored afterwards.
     /// </summary>
+    /// <exception cref="SchemaVersionNotSupportedException">
+    /// The installed schema is newer than this code supports (or its version marker is unreadable); nothing was changed.
+    /// </exception>
     public static void EnsureSchemaCreated(
         OracleConnection connection,
         string tablePrefix,
@@ -68,6 +74,17 @@ public static class OracleSchemaManager
         {
             var owner = schema ?? originalSchema;
 
+            // Before the first change: an older build must never rewrite (or restamp) a newer schema.
+            var installed = ReadInstalledVersion(connection, prefix, owner, commandTimeout);
+            if (installed > CurrentSchemaVersion)
+            {
+                throw new SchemaVersionNotSupportedException(
+                    $"The Hangfire objects {prefix}* in schema {owner} are at schema version {installed}; this build supports "
+                    + $"version {CurrentSchemaVersion} at most and changed nothing. Run the migration of a build that "
+                    + "supports the installed version.",
+                    installed);
+            }
+
             // Migrations that must run before the install script (it would otherwise fail on the old objects).
             MigrateBeforeInstall(connection, prefix, owner, commandTimeout);
 
@@ -78,8 +95,10 @@ public static class OracleSchemaManager
             }
 
             MigrateFromVersionOne(connection, prefix, owner, commandTimeout);
-            SetSchemaVersion(connection, prefix, commandTimeout);
+
+            // The marker says "version N is complete": only after every object and change of version N is there.
             VerifySchema(connection, prefix, owner, commandTimeout);
+            SetSchemaVersion(connection, prefix, commandTimeout);
         }
         finally
         {
@@ -304,11 +323,7 @@ public static class OracleSchemaManager
         string owner,
         int commandTimeout)
     {
-        var current = connection.ExecuteScalar<int?>(
-            @"SELECT CHAR_LENGTH FROM ALL_TAB_COLUMNS
-              WHERE OWNER = :pOwner AND TABLE_NAME = :pTable AND COLUMN_NAME = :pColumn",
-            new { pOwner = owner.ToUpperInvariant(), pTable = tableName.ToUpperInvariant(), pColumn = columnName },
-            commandTimeout: commandTimeout);
+        var current = CharLength(connection, tableName, columnName, owner, commandTimeout);
 
         if (current is not null && current < length)
         {
@@ -352,6 +367,42 @@ public static class OracleSchemaManager
             commandTimeout: commandTimeout);
     }
 
+    /// <summary>
+    /// The installed version before any change: 0 when there are no tables or no marker yet (a fresh install, or
+    /// 1.0.3, which wrote none). An unreadable marker is refused, since its version cannot be compared.
+    /// </summary>
+    private static int ReadInstalledVersion(OracleConnection connection, string prefix, string owner, int commandTimeout)
+    {
+        if (!ObjectExists(connection, "TABLE", prefix + "HASH", owner, commandTimeout))
+        {
+            return 0;
+        }
+
+        var value = connection.ExecuteScalar<string?>(
+            $"SELECT VALUE FROM {prefix}HASH WHERE KEY_NAME = :pKey AND FIELD = 'Version'",
+            new { pKey = SchemaVersionKey },
+            commandTimeout: commandTimeout);
+        if (value is null)
+        {
+            return 0;
+        }
+
+        if (!int.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var version))
+        {
+            throw new SchemaVersionNotSupportedException(
+                $"The Hangfire objects {prefix}* in schema {owner} have an unreadable schema version marker '{value}'; "
+                + "nothing was changed.",
+                null);
+        }
+
+        return version;
+    }
+
+    /// <summary>
+    /// Every object and change of <see cref="CurrentSchemaVersion"/>: the tables and sequences, the version 3 unique
+    /// parameter index and queue-by-job index, the wider server id and lock resource, and the lock owner and lease
+    /// columns of version 2.
+    /// </summary>
     private static void VerifySchema(
         OracleConnection connection,
         string prefix,
@@ -364,12 +415,64 @@ public static class OracleSchemaManager
             .Concat(_requiredSequences
                 .Where(name => !ObjectExists(connection, "SEQUENCE", prefix + name, owner, commandTimeout))
                 .Select(name => prefix + name))
-            .ToArray();
+            .ToList();
 
-        if (missing.Length > 0)
+        // By columns, not by name: the install script accepts an equivalent index under another name (ORA-01408).
+        if (!IndexExists(connection, prefix + "JOB_PARAMETER", "JOB_ID,NAME", unique: true, owner, commandTimeout))
         {
-            throw new InvalidOperationException($"Oracle schema installation is incomplete. Missing: {string.Join(", ", missing)}.");
+            missing.Add($"a unique index on {prefix}JOB_PARAMETER (JOB_ID, NAME)");
         }
+
+        if (!IndexExists(connection, prefix + "JOB_QUEUE", "JOB_ID", unique: false, owner, commandTimeout))
+        {
+            missing.Add($"an index on {prefix}JOB_QUEUE (JOB_ID)");
+        }
+
+        foreach (var (table, column, length) in new[] { ("SERVER", "ID", 200), ("DISTRIBUTED_LOCK", "RESOURCE_NAME", 255) })
+        {
+            if (CharLength(connection, prefix + table, column, owner, commandTimeout) is not { } actual || actual < length)
+            {
+                missing.Add($"{prefix}{table}.{column} of {length} characters");
+            }
+        }
+
+        foreach (var column in new[] { "OWNER_ID", "EXPIRE_AT" })
+        {
+            if (!ColumnExists(connection, prefix + "DISTRIBUTED_LOCK", column, owner, commandTimeout))
+            {
+                missing.Add($"{prefix}DISTRIBUTED_LOCK.{column}");
+            }
+        }
+
+        if (missing.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"Oracle schema installation is incomplete; the version marker was not written. Missing: {string.Join(", ", missing)}.");
+        }
+    }
+
+    /// <summary>An index on exactly these columns, in this order (a unique one when <paramref name="unique"/>).</summary>
+    private static bool IndexExists(OracleConnection connection, string tableName, string columns, bool unique, string owner, int commandTimeout)
+    {
+        return connection.ExecuteScalar<int>(
+            @"SELECT COUNT(*) FROM (
+                SELECT i.OWNER, i.INDEX_NAME
+                FROM ALL_INDEXES i
+                JOIN ALL_IND_COLUMNS c ON c.INDEX_OWNER = i.OWNER AND c.INDEX_NAME = i.INDEX_NAME
+                WHERE i.TABLE_OWNER = :pOwner AND i.TABLE_NAME = :pTable AND (:pUnique = 0 OR i.UNIQUENESS = 'UNIQUE')
+                GROUP BY i.OWNER, i.INDEX_NAME
+                HAVING LISTAGG(c.COLUMN_NAME, ',') WITHIN GROUP (ORDER BY c.COLUMN_POSITION) = :pColumns)",
+            new { pOwner = owner.ToUpperInvariant(), pTable = tableName.ToUpperInvariant(), pUnique = unique ? 1 : 0, pColumns = columns },
+            commandTimeout: commandTimeout) > 0;
+    }
+
+    private static int? CharLength(OracleConnection connection, string tableName, string columnName, string owner, int commandTimeout)
+    {
+        return connection.ExecuteScalar<int?>(
+            @"SELECT CHAR_LENGTH FROM ALL_TAB_COLUMNS
+              WHERE OWNER = :pOwner AND TABLE_NAME = :pTable AND COLUMN_NAME = :pColumn",
+            new { pOwner = owner.ToUpperInvariant(), pTable = tableName.ToUpperInvariant(), pColumn = columnName },
+            commandTimeout: commandTimeout);
     }
 
     private static bool ObjectExists(
@@ -456,4 +559,24 @@ public static class OracleSchemaManager
         using var reader = new StreamReader(stream);
         return reader.ReadToEnd();
     }
+}
+
+/// <summary>
+/// The installed Hangfire schema is newer than this code supports, or its version marker cannot be read. Thrown before
+/// any change, so the schema and its marker are as they were.
+/// </summary>
+public sealed class SchemaVersionNotSupportedException : InvalidOperationException
+{
+    /// <summary>Creates the exception.</summary>
+    public SchemaVersionNotSupportedException(string message, int? installedVersion)
+        : base(message)
+    {
+        InstalledVersion = installedVersion;
+    }
+
+    /// <summary>The installed version, or null when the marker is unreadable.</summary>
+    public int? InstalledVersion { get; }
+
+    /// <summary>The highest version this code installs and supports.</summary>
+    public int SupportedVersion => OracleSchemaManager.CurrentSchemaVersion;
 }

@@ -23,6 +23,12 @@ namespace Hangfire.Oracle.Core;
 /// upstream failed with ORA-12899); NCLOB binds for long values; lists trimmed newest first; upserts that survive a
 /// concurrent insert (ORA-00001); a commit that hits a deadlock is rolled back and run again.
 /// </para>
+/// <para>
+/// Lock order (PR 9 review finding 4): a commit first locks the JOB rows of every job it touches, one at a time in
+/// ascending id, before it writes any JOB, JOB_STATE, JOB_PARAMETER or JOB_QUEUE row. The expiration manager locks
+/// the same JOB rows (<c>FOR UPDATE SKIP LOCKED</c>) before it deletes their queue rows and the jobs, so a requeue and
+/// an expiration of the same job never interleave. A queue row is only inserted for a job that still exists.
+/// </para>
 /// </remarks>
 public class OracleWriteOnlyTransaction : JobStorageTransaction
 {
@@ -33,6 +39,7 @@ public class OracleWriteOnlyTransaction : JobStorageTransaction
     private readonly List<CommandAction> _commands = new();
     private readonly List<IDisposable> _acquiredLocks = new();
     private readonly List<FetchedJobContext> _removedFetchedJobs = new();
+    private readonly SortedSet<long> _jobIds = new();
     private readonly int _commandTimeout;
     private bool _committed;
     private bool _locksReleased;
@@ -109,6 +116,7 @@ public class OracleWriteOnlyTransaction : JobStorageTransaction
 
             try
             {
+                LockJobRows(connection, transaction);
                 foreach (var command in _commands)
                 {
                     command.Execute(connection, transaction);
@@ -142,6 +150,22 @@ public class OracleWriteOnlyTransaction : JobStorageTransaction
 
             _logger.TraceFormat("Committed transaction with {0} commands.", _commands.Count);
             return;
+        }
+    }
+
+    /// <summary>
+    /// Locks the JOB row of every job this transaction touches, in ascending id (the shared lock order, see the class
+    /// remarks). A job created by this transaction or already removed has no row to lock yet; that is fine.
+    /// </summary>
+    private void LockJobRows(OracleConnection connection, OracleTransaction transaction)
+    {
+        foreach (var id in _jobIds)
+        {
+            connection.Query<long>(
+                $"SELECT ID FROM {_storage.GetTableName("JOB")} WHERE ID = :pId FOR UPDATE",
+                new { pId = id },
+                transaction: transaction,
+                commandTimeout: _commandTimeout).AsList();
         }
     }
 
@@ -195,7 +219,7 @@ public class OracleWriteOnlyTransaction : JobStorageTransaction
     {
         ArgumentNullException.ThrowIfNull(jobId);
         ArgumentNullException.ThrowIfNull(name);
-        var id = OracleSql.ParseJobId(jobId);
+        var id = TouchJob(jobId);
 
         QueueCommand("SetJobParameter", (connection, transaction) =>
             OracleStorageConnection.UpsertJobParameter(_storage, connection, transaction, id, name, value, _commandTimeout));
@@ -216,6 +240,7 @@ public class OracleWriteOnlyTransaction : JobStorageTransaction
         }
 
         _removedFetchedJobs.Add(fetched);
+        TouchJob(fetched.JobId);
         QueueCommand("RemoveFromQueue", (connection, transaction) =>
         {
             connection.Execute(
@@ -230,7 +255,7 @@ public class OracleWriteOnlyTransaction : JobStorageTransaction
     /// <inheritdoc />
     public override void ExpireJob(string jobId, TimeSpan expireIn)
     {
-        var id = OracleSql.ParseJobId(jobId);
+        var id = TouchJob(jobId);
         QueueCommand("ExpireJob", (connection, transaction) =>
         {
             connection.Execute(
@@ -246,7 +271,7 @@ public class OracleWriteOnlyTransaction : JobStorageTransaction
     /// <inheritdoc />
     public override void PersistJob(string jobId)
     {
-        var id = OracleSql.ParseJobId(jobId);
+        var id = TouchJob(jobId);
         QueueCommand("PersistJob", (connection, transaction) =>
         {
             connection.Execute(
@@ -263,7 +288,7 @@ public class OracleWriteOnlyTransaction : JobStorageTransaction
     public override void SetJobState(string jobId, IState state)
     {
         ArgumentNullException.ThrowIfNull(state);
-        var id = OracleSql.ParseJobId(jobId);
+        var id = TouchJob(jobId);
         var data = SerializeStateData(state);
         var createdAt = OracleStorage.UtcNow();
 
@@ -300,7 +325,7 @@ public class OracleWriteOnlyTransaction : JobStorageTransaction
     public override void AddJobState(string jobId, IState state)
     {
         ArgumentNullException.ThrowIfNull(state);
-        var id = OracleSql.ParseJobId(jobId);
+        var id = TouchJob(jobId);
         var data = SerializeStateData(state);
         var createdAt = OracleStorage.UtcNow();
 
@@ -326,13 +351,17 @@ public class OracleWriteOnlyTransaction : JobStorageTransaction
     public override void AddToQueue(string queue, string jobId)
     {
         ArgumentNullException.ThrowIfNull(queue);
-        var id = OracleSql.ParseJobId(jobId);
+        var id = TouchJob(jobId);
 
+        // JOB_QUEUE has no foreign key: only a job that still exists (its row locked by this commit) gets a queue row,
+        // so a requeue that lost the race with the expiration manager leaves no orphan entry.
         QueueCommand("AddToQueue", (connection, transaction) =>
         {
             connection.Execute(
                 $@"INSERT INTO {_storage.GetTableName("JOB_QUEUE")} (ID, JOB_ID, QUEUE, FETCHED_AT)
-                   VALUES ({_storage.GetTableName("JOB_QUEUE_SEQ")}.NEXTVAL, :pJobId, :pQueue, NULL)",
+                   SELECT {_storage.GetTableName("JOB_QUEUE_SEQ")}.NEXTVAL, j.ID, :pQueue, NULL
+                   FROM {_storage.GetTableName("JOB")} j
+                   WHERE j.ID = :pJobId",
                 new { pJobId = id, pQueue = queue },
                 transaction: transaction,
                 commandTimeout: _commandTimeout);
@@ -610,6 +639,14 @@ public class OracleWriteOnlyTransaction : JobStorageTransaction
     {
         var data = state.SerializeData();
         return data.Count > 0 ? SerializationHelper.Serialize(data) : null;
+    }
+
+    /// <summary>Parses a job id and records it for <see cref="LockJobRows"/>.</summary>
+    private long TouchJob(string jobId)
+    {
+        var id = OracleSql.ParseJobId(jobId);
+        _jobIds.Add(id);
+        return id;
     }
 
     /// <summary>
