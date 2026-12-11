@@ -3,6 +3,9 @@ using BB.Infrastructure.Jobs;
 using BB.Messaging.Inbox;
 using BB.Messaging.Outbox;
 using Microsoft.EntityFrameworkCore;
+using Workflow.Domain.Cases;
+using Workflow.Domain.Definitions;
+using Workflow.Domain.Directory;
 
 namespace Workflow.Infrastructure.Persistence;
 
@@ -14,6 +17,22 @@ namespace Workflow.Infrastructure.Persistence;
 public sealed class WorkflowDbContext(DbContextOptions<WorkflowDbContext> options) : DbContext(options)
 {
     public const string Schema = "WORKFLOW";
+
+    public DbSet<Definition> Definitions => Set<Definition>();
+
+    public DbSet<WorkflowCase> Cases => Set<WorkflowCase>();
+
+    public DbSet<WorkTask> Tasks => Set<WorkTask>();
+
+    public DbSet<WorkJob> Jobs => Set<WorkJob>();
+
+    public DbSet<HistoryEntry> History => Set<HistoryEntry>();
+
+    public DbSet<Person> People => Set<Person>();
+
+    public DbSet<GroupMembership> Memberships => Set<GroupMembership>();
+
+    public DbSet<ManagerRelation> Managers => Set<ManagerRelation>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

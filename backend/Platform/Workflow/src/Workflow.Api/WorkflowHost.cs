@@ -5,8 +5,10 @@ using Microsoft.EntityFrameworkCore;
 using Platform.Authorization.Client;
 using Platform.Authorization.Client.Enforcement;
 using Platform.Notification.Client;
+using Workflow.Api.Endpoints;
 using Workflow.Api.Permissions;
 using Workflow.Application;
+using Workflow.Application.Ports;
 using Workflow.Infrastructure;
 
 namespace Workflow.Api;
@@ -32,6 +34,8 @@ public static class WorkflowHost
         builder.Services.AddServiceApiDocs(ApiTitle, "Workflow service: definitions, cases, tasks and jobs. Errors are RFC 7807 problem details.");
         builder.Services.AddWorkflowApplication();
         builder.Services.AddWorkflowInfrastructure(builder.Configuration, database);
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.AddScoped<ICallerPermissions, CallerPermissions>();
         // Every endpoint needs a valid access token from the Identity service (BB.Security); health and OpenAPI opt out.
         builder.Services.AddPlatformAuthentication(builder.Configuration);
         // Every endpoint also needs a permission: declared here (manifest to Authorization), checked from the Kafka snapshot cache.
@@ -49,6 +53,7 @@ public static class WorkflowHost
         app.UsePlatformAuthentication();
         app.MapGet("/health", () => TypedResults.Ok(new { status = "ok", service = "workflow" })).ExcludeFromDescription().AllowAnonymous();
         app.MapPlatformReadiness();
+        app.MapWorkflowEndpoints();
         app.VerifyEveryEndpointRequiresAPermission();
 
         return app;

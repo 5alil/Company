@@ -1,0 +1,211 @@
+using System.Collections.Concurrent;
+using BB.Application.Messaging;
+using BB.Domain;
+using Workflow.Application.Configuration;
+using Workflow.Application.Ports;
+using Workflow.Contracts;
+using Workflow.Contracts.Events;
+using Workflow.Domain;
+using Workflow.Domain.Data;
+using Workflow.Domain.Definitions;
+using Workflow.Domain.Definitions.Graph;
+using Workflow.Domain.Definitions.Model;
+using Workflow.Domain.Engine;
+
+namespace Workflow.Application.Cases;
+
+/// <summary>Compiled documents by version id. A published version never changes, so an entry is never stale.</summary>
+public sealed class DefinitionCache
+{
+    private readonly ConcurrentDictionary<Guid, CompiledDefinition> _compiled = new();
+
+    public CompiledDefinition Compile(Definition definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        return definition.Status == DefinitionStatus.Draft
+            ? Read(definition)
+            : _compiled.GetOrAdd(definition.Id, _ => Read(definition));
+    }
+
+    private static CompiledDefinition Read(Definition definition)
+    {
+        var parsed = DefinitionParser.Parse(definition.Document);
+        return parsed.IsSuccess
+            ? new CompiledDefinition(parsed.Document)
+            : throw new InvalidOperationException($"The stored document of definition {definition.Id} cannot be read.");
+    }
+}
+
+/// <summary>
+/// The one path every case command takes: load the case, build the engine's context, run the command, and write
+/// the case, its new work, its history and its events in one transaction — or nothing at all.
+/// </summary>
+public sealed class CaseRunner(
+    IWorkflowStore store,
+    DefinitionCache definitions,
+    IOutbox outbox,
+    ICallerPermissions permissions,
+    TimeProvider time,
+    WorkflowOptions options)
+{
+    /// <summary>True when someone else saves the unit of work (the Kafka consumer saves with its inbox row).</summary>
+    public bool DeferSave { get; set; }
+
+    public DateTime Now => time.GetUtcNow().UtcDateTime;
+
+    public async Task<Actor> ActorAsync(Guid subject, CancellationToken cancellationToken) =>
+        new(subject, await store.GroupsOfAsync(subject, cancellationToken), permissions.Current);
+
+    public async Task<EngineContext> ContextAsync(Definition definition, string? client, IReadOnlyCollection<Guid> people, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        return new EngineContext
+        {
+            Definition = definitions.Compile(definition),
+            DefinitionId = definition.Id,
+            DefinitionVersion = definition.Version,
+            Now = Now,
+            MaxAutomaticSteps = options.Engine.MaxAutomaticSteps,
+            JobTimeout = options.Jobs.GetDefaultTimeout(),
+            Managers = await store.ManagersOfAsync(people, cancellationToken),
+            Client = client,
+        };
+    }
+
+    /// <summary>The case with the context of its pinned definition version.</summary>
+    public async Task<(CaseWork Work, EngineContext Context)?> LoadAsync(Guid caseId, string? client, Actor? actor, CancellationToken cancellationToken)
+    {
+        var work = await store.LoadCaseAsync(caseId, cancellationToken);
+        if (work is null)
+        {
+            return null;
+        }
+
+        var definition = await store.FindDefinitionAsync(work.Case.DefinitionId, cancellationToken)
+            ?? throw new InvalidOperationException($"Case {caseId} is pinned to a definition that does not exist.");
+        Guid?[] people = [work.Case.StartedBy, actor?.Id];
+        return (work, await ContextAsync(definition, client, [.. people.OfType<Guid>().Distinct()], cancellationToken));
+    }
+
+    public async Task<Result<(CaseWork Work, EngineContext Context)>> RunAsync(
+        Guid caseId,
+        string? client,
+        Actor? actor,
+        Func<EngineContext, CaseWork, Result> command,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        var loaded = await LoadAsync(caseId, client, actor, cancellationToken);
+        if (loaded is not { } found)
+        {
+            return WorkflowErrors.Case.NotFound;
+        }
+
+        var result = command(found.Context, found.Work);
+        if (result.IsFailure)
+        {
+            store.Discard();
+            return Result.Failure<(CaseWork, EngineContext)>([.. result.Errors]);
+        }
+
+        await CommitAsync(found.Work, isNew: false, cancellationToken);
+        return found;
+    }
+
+    public async Task CommitAsync(CaseWork work, bool isNew, CancellationToken cancellationToken)
+    {
+        store.Track(work, isNew);
+        FactPublisher.Publish(outbox, work);
+        await SaveAsync(cancellationToken);
+    }
+
+    public Task SaveAsync(CancellationToken cancellationToken) => DeferSave ? Task.CompletedTask : store.SaveAsync(cancellationToken);
+
+    /// <summary>A JSON object as a map of values; null or empty text is an empty map.</summary>
+    public static bool TryReadMap(string? json, out OrderedMap<DataValue> map)
+    {
+        map = OrderedMap<DataValue>.Empty;
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return true;
+        }
+
+        if (DataValue.TryParse(json, out var value) && value.AsMap() is { } entries)
+        {
+            map = entries;
+            return true;
+        }
+
+        return false;
+    }
+}
+
+/// <summary>Turns what the engine reports into the events of the contract, in the outbox of the same transaction.</summary>
+public static class FactPublisher
+{
+    public static void Publish(IOutbox outbox, CaseWork work)
+    {
+        ArgumentNullException.ThrowIfNull(outbox);
+        ArgumentNullException.ThrowIfNull(work);
+        var c = work.Case;
+        var key = WorkflowKeys.Event(c.Id);
+        foreach (var fact in work.Facts)
+        {
+            var task = fact.Task;
+            var job = fact.Job;
+            switch (fact.Kind)
+            {
+                case FactKind.CaseStarted:
+                    outbox.Enqueue(WorkflowTopics.Cases, key, new CaseStarted(c.Id, c.Id, null, null, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
+                        c.CommandKey, fact.Seq, fact.At, c.Scope, fact.ToStep ?? c.Step, c.StartedBy, c.StartedByClient));
+                    break;
+                case FactKind.StepChanged:
+                    outbox.Enqueue(WorkflowTopics.Cases, key, new CaseStepChanged(c.Id, c.Id, null, null, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
+                        c.CommandKey, fact.Seq, fact.At, fact.FromStep ?? string.Empty, fact.ToStep ?? string.Empty, fact.Transition, fact.Trigger ?? string.Empty));
+                    break;
+                case FactKind.CaseCompleted:
+                    outbox.Enqueue(WorkflowTopics.Cases, key, new CaseCompleted(c.Id, c.Id, null, null, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
+                        c.CommandKey, fact.Seq, fact.At, fact.Outcome ?? string.Empty));
+                    break;
+                case FactKind.CaseCancelled:
+                    outbox.Enqueue(WorkflowTopics.Cases, key, new CaseCancelled(c.Id, c.Id, null, null, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
+                        c.CommandKey, fact.Seq, fact.At, fact.Reason ?? string.Empty));
+                    break;
+                case FactKind.SignalRaised:
+                    outbox.Enqueue(WorkflowTopics.Cases, key, new CaseSignalRaised(c.Id, c.Id, null, null, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
+                        c.CommandKey, fact.Seq, fact.At, fact.SignalType ?? string.Empty, fact.PayloadJson ?? "{}"));
+                    break;
+                case FactKind.TaskCreated when task is not null:
+                    outbox.Enqueue(WorkflowTopics.Tasks, key, new TaskCreated(c.Id, c.Id, null, null, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
+                        c.CommandKey, fact.Seq, fact.At, task.Id, task.Step, task.QueueCode, task.DueAt));
+                    break;
+                case FactKind.TaskAssigned when task is not null && fact.Subject is { } assignee:
+                    outbox.Enqueue(WorkflowTopics.Tasks, key, new TaskAssigned(c.Id, c.Id, null, null, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
+                        c.CommandKey, fact.Seq, fact.At, task.Id, assignee, null, fact.Cause ?? string.Empty));
+                    break;
+                case FactKind.TaskReleased when task is not null && fact.Subject is { } previous:
+                    outbox.Enqueue(WorkflowTopics.Tasks, key, new TaskReleased(c.Id, c.Id, null, null, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
+                        c.CommandKey, fact.Seq, fact.At, task.Id, previous, fact.Cause ?? string.Empty));
+                    break;
+                case FactKind.TaskCompleted when task is not null && fact.Subject is { } completedBy:
+                    outbox.Enqueue(WorkflowTopics.Tasks, key, new TaskCompleted(c.Id, c.Id, null, null, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
+                        c.CommandKey, fact.Seq, fact.At, task.Id, fact.Outcome ?? string.Empty, completedBy, null));
+                    break;
+                case FactKind.TaskCancelled when task is not null:
+                    outbox.Enqueue(WorkflowTopics.Tasks, key, new TaskCancelled(c.Id, c.Id, null, null, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
+                        c.CommandKey, fact.Seq, fact.At, task.Id));
+                    break;
+                case FactKind.JobCreated when job is not null:
+                    outbox.Enqueue(WorkflowTopics.Jobs, key, new JobCreated(c.Id, c.Id, null, null, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
+                        c.CommandKey, fact.Seq, fact.At, job.Id, job.JobType, job.Attempt, job.Input, job.DeadlineAt));
+                    break;
+                case FactKind.JobCancelled when job is not null:
+                    outbox.Enqueue(WorkflowTopics.Jobs, key, new JobCancelled(c.Id, c.Id, null, null, c.DefinitionKey, c.DefinitionVersion, c.BusinessKey,
+                        c.CommandKey, fact.Seq, fact.At, job.Id));
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+}

@@ -1,0 +1,142 @@
+using System.Text.Json;
+using Workflow.Domain.Cases;
+using Workflow.Domain.Definitions;
+using Workflow.Domain.Definitions.Model;
+
+namespace Workflow.Application.Models;
+
+public sealed record DefinitionDto(
+    Guid Id,
+    string Key,
+    int Version,
+    string Scope,
+    string Owner,
+    string Status,
+    string NameEn,
+    string NameAr,
+    DateTime CreatedAtUtc,
+    DateTime? PublishedAtUtc)
+{
+    public static DefinitionDto Of(Definition definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        return new(definition.Id, definition.Key, definition.Version, definition.Scope, definition.Owner, definition.Status.ToString(),
+            definition.NameEn, definition.NameAr, definition.CreatedAt, definition.PublishedAt);
+    }
+}
+
+/// <summary>A definition version with its document and what the validator says about it.</summary>
+public sealed record DefinitionDetailDto(DefinitionDto Definition, JsonElement Document, IReadOnlyList<FindingDto> Findings);
+
+public sealed record FindingDto(string Code, string Severity, string Path, string Message);
+
+public sealed record FormFieldDto(string Key, string LabelEn, string LabelAr, string Type, bool Required);
+
+/// <summary>A manual transition the caller may take now.</summary>
+public sealed record ActionDto(
+    string Code,
+    string NameEn,
+    string NameAr,
+    bool RequiresComment,
+    bool RequiresReason,
+    string? ReasonList,
+    IReadOnlyList<FormFieldDto> Form)
+{
+    public static ActionDto Of(Transition transition)
+    {
+        ArgumentNullException.ThrowIfNull(transition);
+        return new(
+            transition.Code,
+            transition.Name?.En ?? transition.Code,
+            transition.Name?.Ar ?? transition.Code,
+            transition.EffectiveRequiresComment,
+            transition.EffectiveRequiresReason,
+            transition.ReasonList,
+            [.. (transition.Form ?? []).Select(field => new FormFieldDto(
+                field.Key, field.Label.En, field.Label.Ar, DefinitionVocabulary.WordOf(field.Type), field.EffectiveRequired))]);
+    }
+}
+
+public sealed record TaskDto(
+    Guid Id,
+    Guid CaseId,
+    string DefinitionKey,
+    string Step,
+    string TitleEn,
+    string TitleAr,
+    string Status,
+    Guid? Assignee,
+    string? QueueCode,
+    DateTime? DueAtUtc,
+    int Priority,
+    DateTime CreatedAtUtc,
+    string? Outcome,
+    IReadOnlyList<ActionDto> Actions)
+{
+    public static TaskDto Of(WorkTask task, IReadOnlyList<ActionDto>? actions = null)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+        return new(task.Id, task.CaseId, task.DefinitionKey, task.Step, task.TitleEn, task.TitleAr, task.Status.ToString(), task.Assignee,
+            task.QueueCode, task.DueAt, task.Priority, task.CreatedAt, task.Outcome, actions ?? []);
+    }
+}
+
+public sealed record CaseDto(
+    Guid Id,
+    string DefinitionKey,
+    int DefinitionVersion,
+    string? BusinessKey,
+    string Scope,
+    string Status,
+    string Step,
+    string? Outcome,
+    int Priority,
+    JsonElement Variables,
+    Guid? StartedBy,
+    DateTime StartedAtUtc,
+    DateTime? ClosedAtUtc,
+    IReadOnlyList<TaskDto> Tasks,
+    IReadOnlyList<ActionDto> Actions);
+
+public sealed record CaseSummaryDto(
+    Guid Id,
+    string DefinitionKey,
+    string? BusinessKey,
+    string Status,
+    string Step,
+    string? Outcome,
+    DateTime StartedAtUtc,
+    DateTime? ClosedAtUtc)
+{
+    public static CaseSummaryDto Of(WorkflowCase @case)
+    {
+        ArgumentNullException.ThrowIfNull(@case);
+        return new(@case.Id, @case.DefinitionKey, @case.BusinessKey, @case.Status.ToString(), @case.Step, @case.Outcome, @case.StartedAt, @case.ClosedAt);
+    }
+}
+
+/// <summary>The answer to a start: the case, and whether this call made it or found it already open.</summary>
+public sealed record StartedCaseDto(CaseDto Case, bool Created);
+
+public sealed record HistoryDto(
+    long Seq,
+    string Kind,
+    string? Transition,
+    string? FromStep,
+    string? ToStep,
+    string? Trigger,
+    Guid? ActorId,
+    string? Client,
+    Guid? TaskId,
+    Guid? Subject,
+    string? Comment,
+    string? Reason,
+    DateTime AtUtc)
+{
+    public static HistoryDto Of(HistoryEntry line)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+        return new(line.Seq, line.Kind.ToString(), line.Transition, line.FromStep, line.ToStep, line.TriggerKind, line.ActorId, line.Client,
+            line.TaskId, line.Subject, line.CommentText, line.ReasonCode, line.At);
+    }
+}

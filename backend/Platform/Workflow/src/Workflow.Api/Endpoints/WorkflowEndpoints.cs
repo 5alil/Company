@@ -1,0 +1,195 @@
+using System.ComponentModel;
+using System.Text.Json;
+using BB.Application.Security;
+using BB.Domain;
+using BB.Web;
+using BB.Web.Idempotency;
+using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.AspNetCore.Mvc;
+using Platform.Authorization.Client.Enforcement;
+using Workflow.Api.Permissions;
+using Workflow.Application.Features;
+using Workflow.Application.Models;
+using Workflow.Application.Ports;
+using Workflow.Domain;
+
+namespace Workflow.Api.Endpoints;
+
+public sealed record ImportDefinitionRequest(JsonElement Document, string? Scope);
+
+public sealed record StartCaseRequest(string DefinitionKey, string? BusinessKey, string? Scope, int? Version, JsonElement? Variables);
+
+public sealed record ActionRequest(string? Transition, JsonElement? Inputs, string? Comment, string? Reason);
+
+public sealed record CancelCaseRequest(string? Reason);
+
+public sealed record VariablesRequest(JsonElement? Variables);
+
+public sealed record CompleteJobRequest(JsonElement? Result);
+
+public sealed record FailJobRequest(string? ErrorCode, string? Message);
+
+public sealed record PersonGroupRequest(string Code, string? Scope);
+
+public sealed record PersonManagerRequest(string Relation, Guid Subject);
+
+public sealed record PersonRequest(string? DisplayName, IReadOnlyList<PersonGroupRequest>? Groups, IReadOnlyList<PersonManagerRequest>? Managers);
+
+/// <summary>The HTTP door of the service (docs/WORKFLOW-PLAN.md §6.1). Every path starts with /v1.</summary>
+public static class WorkflowEndpoints
+{
+    public static IEndpointRouteBuilder MapWorkflowEndpoints(this IEndpointRouteBuilder app)
+    {
+        var v1 = app.MapGroup("/v1");
+
+        var definitions = v1.MapGroup("/definitions").WithTags("Definitions");
+        definitions.MapGet("/", async (DefinitionService service, CancellationToken ct) => TypedResults.Ok(await service.ListAsync(ct)))
+            .WithName("ListDefinitions").WithSummary("List the definition versions")
+            .RequirePermission(WorkflowPermissions.DefinitionsRead);
+        definitions.MapGet("/{id:guid}", async (Guid id, DefinitionService service, CancellationToken ct) => Ok(await service.GetAsync(id, ct)))
+            .WithName("GetDefinition").WithSummary("A definition version with its document and the findings of the validator")
+            .RequirePermission(WorkflowPermissions.DefinitionsRead);
+        definitions.MapPost("/", async (ImportDefinitionRequest request, DefinitionService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.ImportAsync(request.Document.GetRawText(), request.Scope, user.UserId, ct)))
+            .WithIdempotency()
+            .WithName("ImportDefinition").WithSummary("Store a document as a new draft version of its key")
+            .RequirePermission(WorkflowPermissions.DefinitionsManage);
+        definitions.MapPost("/{id:guid}/publish", async (Guid id, DefinitionService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.PublishAsync(id, user.UserId, ct)))
+            .WithIdempotency()
+            .WithName("PublishDefinition").WithSummary("Publish a draft that passes every rule; the live version of the key is retired")
+            .RequirePermission(WorkflowPermissions.DefinitionsPublish);
+
+        var cases = v1.MapGroup("/cases").WithTags("Cases");
+        cases.MapPost("/", StartCase)
+            .WithIdempotency()
+            .WithName("StartCase").WithSummary("Start a case of a published definition")
+            .WithDescription("201 for a new case. A business key that already has an open case answers that case with 200.")
+            .RequirePermission(WorkflowPermissions.CasesStart);
+        cases.MapGet("/", async (
+                [Description("true: only the cases the caller started.")] bool? mine,
+                [Description("Rows to return, 1-200. Default 50.")] int? take,
+                CaseService service, ICurrentUser user, CancellationToken ct) =>
+                TypedResults.Ok(await service.ListAsync(mine == true ? user.RequiredUserId : null, take ?? 50, ct)))
+            .WithName("ListCases").WithSummary("List cases, newest first")
+            .RequirePermission(WorkflowPermissions.CasesRead);
+        cases.MapGet("/{id:guid}", async (Guid id, CaseService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.GetAsync(id, user.UserId, ct)))
+            .WithName("GetCase").WithSummary("A case with its step, variables, open tasks and the actions the caller may take")
+            .RequirePermission(WorkflowPermissions.CasesRead);
+        cases.MapGet("/{id:guid}/history", async (Guid id, CaseService service, CancellationToken ct) => Ok(await service.HistoryAsync(id, ct)))
+            .WithName("GetCaseHistory").WithSummary("The record of a case, in order")
+            .RequirePermission(WorkflowPermissions.CasesRead);
+        cases.MapPost("/{id:guid}/actions/{code}", async (Guid id, string code, ActionRequest? request, CaseService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.ActAsync(id, user.RequiredUserId, Action(code, request), ct)))
+            .WithIdempotency()
+            .WithName("ActOnCase").WithSummary("Take an action the current step offers on the case itself")
+            .RequirePermission(WorkflowPermissions.CasesAct);
+        cases.MapPost("/{id:guid}/cancel", async (Guid id, CancelCaseRequest? request, CaseService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.CancelAsync(id, request?.Reason ?? string.Empty, user.UserId, null, ct)))
+            .WithIdempotency()
+            .WithName("CancelCase").WithSummary("Stop a case; its open tasks and jobs are cancelled")
+            .RequirePermission(WorkflowPermissions.CasesOperate);
+        cases.MapPost("/{id:guid}/variables", async (Guid id, VariablesRequest request, CaseService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.SetVariablesAsync(id, Raw(request.Variables), user.UserId, null, ct)))
+            .WithIdempotency()
+            .WithName("SetCaseVariables").WithSummary("Change variables of a case; the conditions of its step are evaluated again")
+            .RequirePermission(WorkflowPermissions.CasesOperate);
+
+        var tasks = v1.MapGroup("/tasks").WithTags("Tasks");
+        tasks.MapGet("/", async (
+                [Description("mine: the tasks the caller holds (default). available: the Ready tasks the caller may claim.")] string? view,
+                [Description("Rows to return, 1-200. Default 50.")] int? take,
+                TaskService service, ICurrentUser user, CancellationToken ct) =>
+                TypedResults.Ok(await service.ListAsync(
+                    string.Equals(view, "available", StringComparison.OrdinalIgnoreCase) ? TaskView.Available : TaskView.Mine, user.RequiredUserId, take ?? 50, ct)))
+            .WithName("ListTasks").WithSummary("The caller's tasks, most urgent first")
+            .RequirePermission(WorkflowPermissions.TasksWork);
+        tasks.MapGet("/{id:guid}", async (Guid id, TaskService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.GetAsync(id, user.RequiredUserId, ct)))
+            .WithName("GetTask").WithSummary("A task with the actions the caller may take on it")
+            .RequirePermission(WorkflowPermissions.TasksWork);
+        tasks.MapPost("/{id:guid}/claim", async (Guid id, TaskService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.ClaimAsync(id, user.RequiredUserId, ct)))
+            .WithIdempotency()
+            .WithName("ClaimTask").WithSummary("Take a Ready task the caller is a candidate of")
+            .RequirePermission(WorkflowPermissions.TasksWork);
+        tasks.MapPost("/{id:guid}/release", async (Guid id, TaskService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.ReleaseAsync(id, user.RequiredUserId, ct)))
+            .WithIdempotency()
+            .WithName("ReleaseTask").WithSummary("Give a held task back to its candidates")
+            .RequirePermission(WorkflowPermissions.TasksWork);
+        tasks.MapPost("/{id:guid}/complete", async (Guid id, ActionRequest request, TaskService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.CompleteAsync(id, user.RequiredUserId, Action(request.Transition ?? string.Empty, request), ct)))
+            .WithIdempotency()
+            .WithName("CompleteTask").WithSummary("Complete a task with one of its actions; the case moves on")
+            .RequirePermission(WorkflowPermissions.TasksWork);
+
+        var jobs = v1.MapGroup("/jobs").WithTags("Jobs");
+        jobs.MapPost("/{id:guid}/complete", async (Guid id, CompleteJobRequest? request, JobService service, CancellationToken ct) =>
+                Done(await service.CompleteAsync(id, Raw(request?.Result), null, ct)))
+            .WithIdempotency()
+            .WithName("CompleteJob").WithSummary("Report the result of a job; the case leaves the job step")
+            .RequirePermission(WorkflowPermissions.JobsWork);
+        jobs.MapPost("/{id:guid}/fail", async (Guid id, FailJobRequest request, JobService service, CancellationToken ct) =>
+                Done(await service.FailAsync(id, request.ErrorCode ?? "FAILED", request.Message, null, ct)))
+            .WithIdempotency()
+            .WithName("FailJob").WithSummary("Report that a job failed; the case takes the matching transition")
+            .RequirePermission(WorkflowPermissions.JobsWork);
+
+        v1.MapPut("/directory/{source}/people/{subject:guid}", async (string source, Guid subject, PersonRequest request, DirectoryService service, CancellationToken ct) =>
+                Done(await service.UpsertAsync(
+                    new PersonRecord(
+                        source,
+                        subject,
+                        request.DisplayName,
+                        [.. (request.Groups ?? []).Select(group => (group.Code, group.Scope ?? "*"))],
+                        [.. (request.Managers ?? []).Select(manager => (manager.Relation, manager.Subject))]),
+                    ct)))
+            .WithTags("Directory")
+            .WithName("UpsertPerson").WithSummary("Set a person's groups and managers as one client system knows them")
+            .RequirePermission(WorkflowPermissions.DirectoryManage);
+
+        return app;
+    }
+
+    private static async Task<Results<Created<StartedCaseDto>, Ok<StartedCaseDto>, ProblemHttpResult>> StartCase(
+        StartCaseRequest request, CaseService service, ICurrentUser user, CancellationToken cancellationToken)
+    {
+        var result = await service.StartAsync(
+            new StartCaseInput(request.DefinitionKey, request.BusinessKey, request.Scope, request.Version, Raw(request.Variables), user.UserId, null),
+            cancellationToken);
+        if (result.IsFailure)
+        {
+            return result.ToWorkflowProblem();
+        }
+
+        return result.Value.Created ? TypedResults.Created($"/v1/cases/{result.Value.Case.Id}", result.Value) : TypedResults.Ok(result.Value);
+    }
+
+    private static ActionInput Action(string code, ActionRequest? request) => new(code, Raw(request?.Inputs), request?.Comment, request?.Reason);
+
+    private static string? Raw(JsonElement? element) =>
+        element is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) } value ? value.GetRawText() : null;
+
+    private static Results<Ok<T>, ProblemHttpResult> Ok<T>(Result<T> result) =>
+        result.IsSuccess ? TypedResults.Ok(result.Value) : result.ToWorkflowProblem();
+
+    private static Results<Ok, ProblemHttpResult> Done(Result result) =>
+        result.IsSuccess ? TypedResults.Ok() : result.ToWorkflowProblem();
+
+    /// <summary>403 when a rule of the definition refuses this person; the platform's problem for everything else.</summary>
+    private static ProblemHttpResult ToWorkflowProblem(this Result result)
+    {
+        var first = result.Errors[0];
+        return WorkflowErrors.IsForbidden(first)
+            ? TypedResults.Problem(new ProblemDetails
+            {
+                Status = StatusCodes.Status403Forbidden,
+                Title = "Forbidden",
+                Detail = first.Message,
+                Extensions = { ["codes"] = new[] { first.Code } },
+            })
+            : result.ToProblem();
+    }
+}

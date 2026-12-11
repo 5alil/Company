@@ -11,7 +11,9 @@ using Microsoft.Extensions.Options;
 using Platform.Audit.Client;
 using Platform.Audit.Client.Capture;
 using Workflow.Application.Configuration;
+using Workflow.Application.Ports;
 using Workflow.Infrastructure.Configuration;
+using Workflow.Infrastructure.Messaging;
 using Workflow.Infrastructure.Persistence;
 
 namespace Workflow.Infrastructure;
@@ -73,6 +75,8 @@ public static class DependencyInjection
 
         // Single-holder jobs: the retention sweep runs on one pod at a time (WorkflowJobs).
         services.AddJobLock<WorkflowDbContext>();
+        services.AddScoped<IWorkflowStore, EfWorkflowStore>();
+        services.AddKafkaConsumer<WorkflowCommandsConsumer>();
 
         // Time is TimeProvider everywhere (a fake clock in tests). The registrations above already add
         // TimeProvider.System when none is registered, so it is not added again here.
