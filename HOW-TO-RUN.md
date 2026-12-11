@@ -29,6 +29,7 @@ on top of that.
 | `AuthZ.Api` | Permissions, roles, user roles | 5063 | Oracle `AUTHZ`, Kafka |
 | `Audit.Api` | Audit trail | 5097 | Oracle `AUDITLOG`, Kafka, Redis |
 | `Notification.Api` | Realtime hub (SignalR) `/hubs/notification` | 5065 | Kafka, Redis |
+| `Workflow.Api` | Workflow engine: cases, tasks, timers, jobs (`docs/WORKFLOW-PLAN.md`; being built, no endpoint yet) | 5067 | Oracle `WORKFLOW`, Kafka |
 | `Sales.Api` | Customers (+ copy of warehouses) | 5087 | Oracle `SALES`, Kafka, Redis |
 | `Inventory.Api` | Warehouses | 5071 | Oracle `INVENTORY`, Kafka, Redis |
 | Oracle Free 23 | One schema (user) per service | 1521 | — |
@@ -50,8 +51,8 @@ Every service except Identity also checks the access token against Identity (`Au
   Elasticsearch/Kibana).
 - **.NET SDK 10.0.404** or a later 10.0.x (`backend/global.json`).
 - **Node.js 22 LTS** or newer, with npm.
-- Free ports: 1521, 5016, 5061, 5063, 5065, 5071, 5087, 5097, 5173, 5540, 6379, 8080, 9092 (and 5601, 9200 for logs;
-  3000, 9090 for metrics).
+- Free ports: 1521, 5016, 5061, 5063, 5065, 5067, 5071, 5087, 5097, 5173, 5540, 6379, 8080, 9092 (and 5601, 9200 for
+  logs; 3000, 9090 for metrics).
 
 ### 2.2 One-time setup
 
@@ -70,6 +71,7 @@ docker exec company-oracle createAppUser INVENTORY InventoryDev123 FREEPDB1
 docker exec company-oracle createAppUser IDENTITY IdentityDev123 FREEPDB1
 docker exec company-oracle createAppUser AUTHZ AuthzDev123 FREEPDB1
 docker exec company-oracle createAppUser AUDITLOG AuditDev123 FREEPDB1
+docker exec company-oracle createAppUser WORKFLOW WorkflowDev123 FREEPDB1
 ```
 
 **Kafka, Redis (and optionally the logs stack)**, from `backend/`:
@@ -110,6 +112,7 @@ cd ../frontend && npm install
    dotnet run --project Services/Inventory/src/Inventory.Api --launch-profile http        # :5071
    dotnet run --project Services/Sales/src/Sales.Api --launch-profile http                # :5087
    dotnet run --project Platform/Audit/src/Audit.Api                                      # :5097
+   dotnet run --project Platform/Workflow/src/Workflow.Api                                # :5067
    dotnet run --project Platform/Notification/src/Notification.Api --launch-profile http  # :5065  realtime
    dotnet run --project BFF/Web.Bff --launch-profile http                                 # :5016  gateway
    ```
@@ -132,7 +135,9 @@ cd ../frontend && npm install
 - Open http://localhost:5173 and sign in as **`admin`**. On a fresh `IDENTITY` schema the first password is
   `ChangeMe-Admin1` (from `Identity:Seed` in `appsettings.Development.json`) and you must change it at the first
   sign-in. If someone already changed it on your database, ask them or recreate the `IDENTITY` user.
-- `admin` has the Platform Administrator role plus, in Development, "Sales and Inventory (local demo)".
+- `admin` has the Platform Administrator role plus, in Development, "Sales and Inventory (local demo)". That role also
+  lists the Workflow permissions. A seed role is created once: on an `AUTHZ` schema older than the Workflow service,
+  add them to the role by hand (Roles screen, after `Workflow.Api` has run once and sent its manifest).
 - First time only (or after `docker compose -f docker-compose.kafka.yml down`): copy the warehouses to Sales with
   `POST http://localhost:5016/api/inventory/warehouses/republish` (Swagger: http://localhost:5016/swagger → Inventory).
 
@@ -196,7 +201,7 @@ configuration and secrets, and real TLS.
 |---|---|---|
 | Kubernetes namespace | 1 namespace, an ingress controller (e.g. NGINX Ingress) with WebSocket support | One Helm chart for every service: `backend/deploy/helm/platform-service`, with each service's values in `<service>/deploy/helm/values.yaml` |
 | Container registry | One registry the cluster can pull from | Images built from each `deploy/Dockerfile` |
-| Oracle | One database with one user/schema per service: `SALES`, `INVENTORY`, `IDENTITY`, `AUTHZ`, `AUDITLOG` | Own passwords, never the dev ones |
+| Oracle | One database with one user/schema per service: `SALES`, `INVENTORY`, `IDENTITY`, `AUTHZ`, `AUDITLOG`, `WORKFLOW` | Own passwords, never the dev ones |
 | Kafka | 1 broker is acceptable for staging, 3 if you want to test failover | Topics must be created up front (auto-create is off), see 3.4 |
 | Redis-compatible server (Valkey or Redis) | One instance with a **password**, `maxmemory-policy noeviction`, `appendonly yes` | One instance can serve both roles in staging |
 | TLS certificate | For the public host name (e.g. `staging.company.example`) | All browser traffic over HTTPS |
@@ -214,6 +219,7 @@ docker build -f Platform/Identity/deploy/Dockerfile       -t <registry>/identity
 docker build -f Platform/Authorization/deploy/Dockerfile  -t <registry>/authz-api:<version> .
 docker build -f Platform/Audit/deploy/Dockerfile          -t <registry>/audit-api:<version> .
 docker build -f Platform/Notification/deploy/Dockerfile   -t <registry>/notification-api:<version> .
+docker build -f Platform/Workflow/deploy/Dockerfile       -t <registry>/workflow-api:<version> .
 docker build -f BFF/deploy/Dockerfile                     -t <registry>/web-bff:<version> .
 
 # frontend static files
@@ -237,8 +243,8 @@ dotnet ef migrations bundle --project Services/Sales/src/Sales.Infrastructure \
 ./efbundle-sales --connection "<SALES connection string>"
 ```
 
-Do the same for Inventory, Identity, Authorization and Audit. Notification has no database. Alternatively, produce an
-idempotent SQL script with `dotnet ef migrations script --idempotent` and let a DBA apply it.
+Do the same for Inventory, Identity, Authorization, Audit and Workflow. Notification has no database. Alternatively,
+produce an idempotent SQL script with `dotnet ef migrations script --idempotent` and let a DBA apply it.
 
 ### 3.4 Kafka topics
 
@@ -257,6 +263,11 @@ before the first deploy:
 | `authz.effective-permissions.v1` | 12 | `cleanup.policy=compact` |
 | `notification.realtime.v1` | 6 | `retention.ms=3600000` |
 | `notification.realtime-topics.v1` | 3 | `cleanup.policy=compact` |
+| `workflow.cases.v1` | 12 | — |
+| `workflow.tasks.v1` | 12 | — |
+| `workflow.jobs.v1` | 12 | — |
+| `workflow.definitions.v1` | 3 | — |
+| `workflow.commands.v1` | 12 | `retention.ms=604800000` |
 | every `<topic>.dlq` | 1 | — |
 
 The partition count limits how many pods of one consumer group do work, and raising it later breaks per-key ordering:
@@ -272,7 +283,7 @@ secrets store, never from the image.**
 
 | Setting | Services | Value |
 |---|---|---|
-| `ConnectionStrings:<Name>Db` | Sales (`SalesDb`), Inventory (`InventoryDb`), Identity (`IdentityDb`), AuthZ (`AuthZDb`), Audit (`AuditDb`) | Oracle connection string for the service's own user |
+| `ConnectionStrings:<Name>Db` | Sales (`SalesDb`), Inventory (`InventoryDb`), Identity (`IdentityDb`), AuthZ (`AuthZDb`), Audit (`AuditDb`), Workflow (`WorkflowDb`) | Oracle connection string for the service's own user |
 | `Kafka:BootstrapServers` | all | broker list |
 | `Authentication:Authority` | all except Identity | Identity's public issuer URL (HTTPS) |
 | `Redis:Environment` | Sales, Inventory, Audit, Identity, Web.Bff, Notification | key prefix, e.g. `stg` (never the same as another environment on the same Redis) |
@@ -317,7 +328,7 @@ PodDisruptionBudget on:
 |---|---|
 | Web.Bff, Notification | Their state is in Redis, and this is tested (phase C6) |
 | Identity | Key ring and refresh locks in Redis; the seeder runs once per release in the migration Job |
-| Inventory, Sales, AuthZ, Audit | One pod at a time publishes the outbox (`OUTBOX_LOCK`); the audit retention job and AuthZ's snapshot reconciler run on one pod (`JOB_LOCK`) |
+| Inventory, Sales, AuthZ, Audit, Workflow | One pod at a time publishes the outbox (`OUTBOX_LOCK`); the audit retention job and AuthZ's snapshot reconciler run on one pod (`JOB_LOCK`) |
 
 ### 3.8 Smoke test after each deploy
 
@@ -392,7 +403,7 @@ notifications, devices: [docs/CACHING-REALTIME-PLAN.md §12](docs/CACHING-REALTI
 **Developer machine**
 
 - [ ] Docker, .NET 10.0.404+, Node 22+
-- [ ] Oracle container + 5 users
+- [ ] Oracle container + 6 users
 - [ ] Kafka and Redis compose up
 - [ ] `dotnet build`, `npm install`
 - [ ] Identity, AuthZ, the services you need, Notification, Web.Bff, `npm run dev`

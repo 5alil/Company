@@ -1,0 +1,170 @@
+using BB.Domain;
+using Workflow.Application.Cases;
+using Workflow.Application.Configuration;
+using Workflow.Application.Models;
+using Workflow.Application.Ports;
+using Workflow.Domain;
+using Workflow.Domain.Cases;
+using Workflow.Domain.Data;
+using Workflow.Domain.Definitions;
+using Workflow.Domain.Definitions.Model;
+using Workflow.Domain.Engine;
+using Workflow.Domain.Rules;
+
+namespace Workflow.Application.Features;
+
+/// <summary>
+/// A named message for a case: addressed by the id of the case, or by a definition key with a business key. The
+/// message id makes it one business message whatever the door: a second delivery of it changes nothing.
+/// </summary>
+public sealed record MessageInput(
+    Guid MessageId,
+    string Name,
+    Guid? CaseId,
+    string? DefinitionKey,
+    string? BusinessKey,
+    string? Scope,
+    string? PayloadJson,
+    Guid? Sender,
+    string? Client);
+
+public sealed class MessageService(IWorkflowStore store, CaseRunner runner, WorkflowOptions options)
+{
+    public async Task<Result<DeliveryDto>> DeliverAsync(MessageInput input, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        var requestKey = "msg:" + input.MessageId.ToString("D");
+        if (await store.WasAppliedAsync(requestKey, cancellationToken))
+        {
+            return new DeliveryDto(DeliveryDto.Duplicate, null);
+        }
+
+        if (input.MessageId == Guid.Empty || !CaseRunner.TryReadMap(input.PayloadJson, out var payload))
+        {
+            return WorkflowErrors.Message.PayloadInvalid;
+        }
+
+        var message = new IncomingMessage(input.MessageId, input.Name, new DataMap(payload));
+        var scope = input.Scope ?? Definition.DefaultScope;
+        var applied = new AppliedRequest(requestKey, runner.Now);
+        var caseId = input.CaseId;
+        if (caseId is null)
+        {
+            // A message never finds its case by a business key alone: the definition key comes with it.
+            if (input.DefinitionKey is null || input.BusinessKey is null || !CaseService.IsBusinessKey(input.BusinessKey))
+            {
+                return WorkflowErrors.Case.BusinessKeyRequired;
+            }
+
+            caseId = await store.FindOpenCaseIdAsync($"{input.DefinitionKey}|{scope}|{input.BusinessKey}", cancellationToken);
+        }
+
+        if (caseId is { } open)
+        {
+            var outcome = DeliveryOutcome.Applied;
+            store.Add(applied);
+            var run = await runner.RunAsync(
+                open,
+                input.Client,
+                null,
+                (context, work) =>
+                {
+                    var delivered = CaseEngine.Deliver(context, work, message);
+                    if (delivered.IsFailure)
+                    {
+                        return Result.Failure([.. delivered.Errors]);
+                    }
+
+                    outcome = delivered.Value;
+                    return Result.Success();
+                },
+                cancellationToken);
+            if (run.IsFailure)
+            {
+                // A refusal writes nothing, so a refused message can be sent again with the same id.
+                store.Discard();
+                return Result.Failure<DeliveryDto>([.. run.Errors]);
+            }
+
+            return new DeliveryDto(outcome.ToString(), open);
+        }
+
+        // No open case for the key: the live definition says whether the message opens one, waits for one, or is refused.
+        var definition = await store.FindLiveDefinitionAsync(input.DefinitionKey!, scope, cancellationToken)
+            ?? await store.FindLiveDefinitionAsync(input.DefinitionKey!, Definition.DefaultScope, cancellationToken);
+        if (definition is null)
+        {
+            return WorkflowErrors.Definition.NotFound;
+        }
+
+        var sender = input.Sender is { } subject ? await runner.ActorAsync(subject, cancellationToken) : null;
+        var engine = await runner.ContextAsync(definition, scope, input.Client, sender is null ? [] : [sender.Id], [], cancellationToken);
+        var problems = CaseEngine.Problems(engine.Definition, message, out var declaration);
+        if (problems.Length > 0 || declaration is null)
+        {
+            return Result.Failure<DeliveryDto>(problems);
+        }
+
+        if (declaration.Starts is not null)
+        {
+            var kept = await store.KeptForKeyAsync(definition.Key, scope, input.BusinessKey!, cancellationToken);
+            var started = CaseEngine.StartByMessage(engine, message, new StartRequest(input.BusinessKey, scope, OrderedMap<DataValue>.Empty, sender) { Kept = kept });
+            if (started.IsFailure)
+            {
+                store.Discard();
+                return Result.Failure<DeliveryDto>([.. started.Errors]);
+            }
+
+            store.Add(applied);
+            await runner.CommitAsync(started.Value, isNew: true, cancellationToken);
+            return new DeliveryDto(DeliveryDto.Started, started.Value.Case.Id);
+        }
+
+        if (declaration.EffectiveWhenNotAwaited == WhenNotAwaited.Refuse)
+        {
+            return WorkflowErrors.Message.NotAwaited;
+        }
+
+        var keepFor = declaration.KeepFor is LiteralDuration literal ? literal.Period.Total : options.Messages.GetKeepFor();
+        store.Add(KeptMessage.ForKey(input.MessageId, input.Name, definition.Key, scope, input.BusinessKey!, message.Payload.ToJson(), runner.Now, keepFor));
+        store.Add(applied);
+        await runner.SaveAsync(cancellationToken);
+        return new DeliveryDto(nameof(DeliveryOutcome.Kept), null);
+    }
+}
+
+/// <summary>What the background rounds do to one case, each in its own unit of work.</summary>
+public sealed class TimerService(IWorkflowStore store, CaseRunner runner)
+{
+    /// <summary>Fires one due timer of a case. A timer that is no longer pending is left alone.</summary>
+    public async Task<Result> FireAsync(Guid caseId, Guid timerId, CancellationToken cancellationToken)
+    {
+        var run = await runner.RunAsync(caseId, null, null, (context, work) => CaseEngine.FireTimer(context, work, timerId), cancellationToken);
+        return run.IsSuccess ? Result.Success() : Result.Failure([.. run.Errors]);
+    }
+
+    /// <summary>A timer was given up after too many failures: an incident on its case says so.</summary>
+    public async Task GiveUpAsync(Guid caseId, Guid timerId, string? error, CancellationToken cancellationToken) =>
+        await runner.RunAsync(caseId, null, null, (context, work) => CaseEngine.GiveUpTimer(context, work, timerId, error), cancellationToken);
+
+    /// <summary>
+    /// Messages kept for a business key before its case existed come under the case that is open for the key now.
+    /// False when no case is open for it yet.
+    /// </summary>
+    public async Task<bool> AdoptKeptAsync(string definitionKey, string scope, string businessKey, CancellationToken cancellationToken)
+    {
+        if (await store.FindOpenCaseIdAsync($"{definitionKey}|{scope}|{businessKey}", cancellationToken) is not { } caseId)
+        {
+            return false;
+        }
+
+        var kept = await store.KeptForKeyAsync(definitionKey, scope, businessKey, cancellationToken);
+        if (kept.Count == 0)
+        {
+            return false;
+        }
+
+        var run = await runner.RunAsync(caseId, null, null, (context, work) => CaseEngine.Adopt(context, work, kept), cancellationToken);
+        return run.IsSuccess;
+    }
+}
