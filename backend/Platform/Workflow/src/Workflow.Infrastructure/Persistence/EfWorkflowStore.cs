@@ -410,6 +410,25 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
             .Take(take)
             .ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyDictionary<string, QueueDeclaration>> QueuePoliciesAsync(string definitionKey, string scope, IReadOnlyCollection<string> queues, CancellationToken cancellationToken)
+    {
+        var policies = new Dictionary<string, QueueDeclaration>(StringComparer.Ordinal);
+        if (queues.Count == 0) return policies;
+        var versions = db.Definitions.AsNoTracking().Where(d => d.Key == definitionKey && d.Scope == scope && d.Status != DefinitionStatus.Draft)
+            .OrderByDescending(d => d.Version).AsAsyncEnumerable();
+        await foreach (var version in versions.WithCancellation(cancellationToken))
+        {
+            foreach (var queue in definitions.Compile(version).Document.Queues.OrEmpty().Where(q => queues.Contains(q.Code)))
+            {
+                policies.TryAdd(queue.Code, queue);
+            }
+            if (policies.Count == queues.Count) break;
+        }
+        return policies;
+    }
+
+    private sealed record LedgerLoad(Guid Person, DateTime LastAllocation);
+
     public async Task<IReadOnlyDictionary<Guid, QueueLoad>> QueueLoadsAsync(string definitionKey, string scope, string queueCode, CancellationToken cancellationToken)
     {
         var rows = await db.Tasks.AsNoTracking()
@@ -423,7 +442,20 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
                 Last = group.Max(task => task.AssignedAt),
             })
             .ToListAsync(cancellationToken);
-        return rows.ToDictionary(row => row.Person!.Value, row => new QueueLoad(row.Held, row.Last));
+        var loads = rows.ToDictionary(row => row.Person!.Value, row => new QueueLoad(row.Held, row.Last));
+        if (db.Database.IsOracle())
+        {
+            var ledger = await db.Database.SqlQuery<LedgerLoad>($"""
+                SELECT PERSON AS "Person", LAST_ALLOCATED_AT AS "LastAllocation"
+                FROM WORKFLOW.QUEUE_LEDGER WHERE DEF_KEY={definitionKey} AND DEF_SCOPE={scope} AND QUEUE_CODE={queueCode}
+                """).ToListAsync(cancellationToken);
+            foreach (var row in ledger)
+            {
+                var previous = loads.GetValueOrDefault(row.Person);
+                loads[row.Person] = previous with { LastAllocatedAt = row.LastAllocation };
+            }
+        }
+        return loads;
     }
 
     public async Task<IReadOnlyList<(Guid TaskId, Guid CaseId)>> TasksAwaitingAllocationAsync(int take, CancellationToken cancellationToken)
@@ -503,6 +535,24 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
             .OrderBy(task => task.CreatedAt).ThenBy(task => task.Id).Skip(offset).Take(take)
             .Select(task => new { task.Id, task.CaseId, Holder = task.Assignee!.Value }).ToListAsync(cancellationToken))
             .Select(task => (task.Id, task.CaseId, task.Holder))];
+
+    public async Task<T> WithRootLockAsync<T>(Guid caseId, int waitSeconds, Func<Task<T>> operation, CancellationToken cancellationToken)
+    {
+        if (!db.Database.IsOracle()) return await operation();
+        await using var transaction = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        var root = await db.Cases.AsNoTracking().Where(c => c.Id == caseId).Select(c => (Guid?)c.RootCaseId).SingleOrDefaultAsync(cancellationToken);
+        if (root.HasValue)
+        {
+            // Oracle's WAIT accepts an integer literal. Only the validated configuration is embedded; the root id is bound.
+            var sql = System.Runtime.CompilerServices.FormattableStringFactory.Create(
+                "SELECT ID AS \"Value\" FROM WORKFLOW.CASES WHERE ID = {0} FOR UPDATE WAIT " + waitSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture), root.Value);
+            await db.Database.SqlQuery<Guid>(sql).ToListAsync(cancellationToken);
+        }
+
+        var result = await operation();
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+        return result;
+    }
 
     public async Task<bool> WithPersonLockAsync(Guid subject, Func<Task<bool>> operation, CancellationToken cancellationToken)
     {
@@ -652,6 +702,11 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
         try
         {
             await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException error) when (error.GetBaseException() is Oracle.ManagedDataAccess.Client.OracleException { Number: 1 } duplicate
+            && duplicate.Message.Contains("UX_CASES_OPEN_SLOT", StringComparison.Ordinal))
+        {
+            throw new OpenCaseExistsException(error);
         }
         catch (DbUpdateException error) when (error.GetBaseException() is Oracle.ManagedDataAccess.Client.OracleException oracle
             && oracle.Errors.Cast<Oracle.ManagedDataAccess.Client.OracleError>().Any(item => item.Number == 20041))

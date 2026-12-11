@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Workflow.Application.Configuration;
+using Workflow.Application.Cases;
 using Workflow.Application.Features;
 using Workflow.Application.Ports;
 
@@ -146,7 +147,8 @@ internal sealed class WorkerRounds(IServiceScopeFactory scopes, TimeProvider tim
         var now = time.GetUtcNow().UtcDateTime;
         var keys = await InScopeAsync(async store =>
         {
-            await store.DeleteExpiredMessagesAsync(now, cancellationToken);
+            var expired = await store.DeleteExpiredMessagesAsync(now, cancellationToken);
+            WorkflowMeasurements.ExpiredMessages.Add(expired);
             return await store.KeysWithKeptMessagesAsync(options.Workers.TimerBatch, cancellationToken);
         });
         var adopted = 0;

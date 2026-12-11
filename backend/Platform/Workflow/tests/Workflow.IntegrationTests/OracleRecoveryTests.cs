@@ -37,7 +37,8 @@ public sealed class OracleRecoveryTests
         var person = Guid.NewGuid();
         var key = "buying.r" + Guid.NewGuid().ToString("N")[..12];
         var clock = new ManualTime(DateTimeOffset.UtcNow);
-        var barrier = new ReservationBarrier();
+        var barrier = new SaveBarrier(db => db.ChangeTracker.Entries<WorkTask>().Any(entry =>
+            entry.State == EntityState.Modified && entry.Entity.Status == WorkTaskStatus.Reserved));
         await using var app = Build(clock, barrier);
         await MigrateAsync(app);
         Task<T> Request<T>(Func<IServiceProvider, Task<T>> command) => RequestAsync(app, command);
@@ -133,6 +134,44 @@ public sealed class OracleRecoveryTests
             .CountAsync(row => row.MessageKey == caseId.ToString("D") && row.EventType == "CaseCompleted")));
     }
 
+    [WorkflowOracleFact]
+    public async Task Concurrent_starts_return_one_case_and_expired_job_lease_is_fenced()
+    {
+        var time = new ManualTime(DateTimeOffset.UtcNow);
+        var starter = Guid.NewGuid();
+        var key = "buying.j" + Guid.NewGuid().ToString("N")[..12];
+        var barrier = new SaveBarrier(db => db.ChangeTracker.Entries<WorkflowCase>().Any(e => e.State == EntityState.Added));
+        await using var host = Build(time, barrier);
+        await MigrateAsync(host);
+        Task<T> In<T>(Func<IServiceProvider, Task<T>> command) => RequestAsync(host, command);
+        var document = SampleDocuments.Settlement.Replace("buying.settlement", key, StringComparison.Ordinal)
+            .Replace("buying.pay", key, StringComparison.Ordinal);
+        var imported = await In(sp => sp.GetRequiredService<DefinitionService>().ImportAsync(document, null, starter, default));
+        Assert.True(imported.IsSuccess, string.Join(", ", imported.Errors));
+        var published = await In(sp => sp.GetRequiredService<DefinitionService>().PublishAsync(imported.Value.Definition.Id, starter, default));
+        Assert.True(published.IsSuccess, string.Join(", ", published.Errors));
+        var input = new StartCaseInput(key, "ORDER-1", null, null, null, starter, null);
+        var starts = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => In(sp => sp.GetRequiredService<CaseService>().StartAsync(input, default))));
+        Assert.All(starts, s => Assert.True(s.IsSuccess, string.Join(", ", s.Errors)));
+        Assert.Single(starts, s => s.Value.Created);
+        var id = Assert.Single(starts.Select(s => s.Value.Case.Id).Distinct());
+        var hidden = await In(sp => sp.GetRequiredService<CaseService>().StartAsync(input with { Starter = Guid.NewGuid() }, default));
+        Assert.Equal(WorkflowErrors.Case.NotFound, Assert.Single(hidden.Errors));
+        var moved = await In(sp => sp.GetRequiredService<CaseService>().MoveAsync(id, "PAY", "Confirm payment", starter, null, default));
+        Assert.True(moved.IsSuccess, string.Join(", ", moved.Errors));
+        var leases = await Task.WhenAll(new[] { "worker-a", "worker-b" }.Select(worker =>
+            In(sp => sp.GetRequiredService<JobService>().ActivateAsync([key], 1, 30, worker, default))));
+        var first = Assert.Single(leases.SelectMany(batch => batch.Value.Jobs));
+        time.Advance(TimeSpan.FromSeconds(31));
+        var next = await In(sp => sp.GetRequiredService<JobService>().ActivateAsync([key], 1, 30, "replacement", default));
+        var replacement = Assert.Single(next.Value.Jobs);
+        Assert.NotEqual(first.LeaseToken, replacement.LeaseToken);
+        var stale = await In(sp => sp.GetRequiredService<JobService>().ExtendAsync(first.Id, first.LeaseToken!.Value, 60, default));
+        Assert.Equal(WorkflowErrors.Job.LeaseLost, Assert.Single(stale.Errors));
+        Assert.Equal(1, await In(sp => sp.GetRequiredService<WorkflowDbContext>().Set<OutboxMessage>()
+            .CountAsync(e => e.MessageKey == id.ToString("D") && e.EventType == "CaseStarted")));
+    }
+
     private static WebApplication Build(ManualTime clock, params IInterceptor[] interceptors)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Test", ContentRootPath = AppContext.BaseDirectory });
@@ -162,7 +201,7 @@ public sealed class OracleRecoveryTests
             return true;
         });
 
-    private sealed class ReservationBarrier : SaveChangesInterceptor
+    private sealed class SaveBarrier(Func<DbContext, bool> matches) : SaveChangesInterceptor
     {
         private readonly TaskCompletionSource _bothReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _count;
@@ -170,8 +209,7 @@ public sealed class OracleRecoveryTests
         public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
             InterceptionResult<int> result, CancellationToken cancellationToken = default)
         {
-            if (eventData.Context!.ChangeTracker.Entries<WorkTask>().Any(entry =>
-                entry.State == EntityState.Modified && entry.Entity.Status == WorkTaskStatus.Reserved))
+            if (matches(eventData.Context!))
             {
                 if (Interlocked.Increment(ref _count) == 2) _bothReady.TrySetResult();
                 await _bothReady.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);

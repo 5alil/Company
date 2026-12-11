@@ -30,6 +30,14 @@ jobs:
           global-json-file: backend/global.json
       - run: dotnet restore Company.sln
       - run: dotnet build Company.sln --no-restore -c Release
+      - name: Validate golden Workflow documents against the published schema
+        shell: pwsh
+        run: |
+          Get-ChildItem Platform/Workflow/tests/Definitions/*.json | ForEach-Object {
+            if (!(Test-Json -LiteralPath $_.FullName -SchemaFile Platform/Workflow/docs/contract/definition.schema.v1.json)) {
+              throw "Invalid Workflow definition $($_.Name)"
+            }
+          }
       - run: dotnet test Company.sln --no-build -c Release --logger "trx" --results-directory TestResults
       - uses: actions/upload-artifact@v4
         if: always()

@@ -159,24 +159,26 @@ public static class CaseEngine
         var task = work.Tasks.FirstOrDefault(candidate => candidate.Id == taskId);
         if (work.Case.Status != CaseStatus.Running || task?.Status != WorkTaskStatus.Reserved || task.Assignee != expectedHolder ||
             !context.AbsentSince.TryGetValue(expectedHolder, out var since) ||
-            context.Of(work.Case).Compiled.FindQueue(task.QueueCode)?.ReturnAfterAbsence is not { } grace)
+            context.QueueFor(work.Case, task.QueueCode)?.ReturnAfterAbsence is not { } grace)
         {
             return Result.Success();
         }
 
-        var returned = false;
-        var result = new Run(context, work, null).Working(run =>
+        var run = new Run(context, work, null);
+        try
         {
-            if (context.Now - since < run.Duration(grace))
-            {
-                return Result.Success();
-            }
-
-            run.Release(task, expectedHolder, "Absence");
-            returned = true;
+            if (context.Now - since < run.Duration(grace)) return Result.Success();
+        }
+        catch (EngineDataException error)
+        {
+            return Result.Failure(WorkflowErrors.Action.DataError with { Message = error.Cause + ": " + error.Message });
+        }
+        var result = run.Working(current =>
+        {
+            current.Release(task, expectedHolder, "Absence");
             return Result.Success();
         });
-        changed = result.IsSuccess && returned;
+        changed = result.IsSuccess;
         return result;
     }
 
@@ -468,6 +470,7 @@ public static class CaseEngine
                 return WorkflowErrors.Action.InputsInvalid with { Field = "reason" };
             }
 
+            if (work.Tree().Any(member => member.Case.Status == CaseStatus.Faulted)) return WorkflowErrors.Case.Faulted;
             foreach (var member in work.Tree().Where(member => member.Case.Status == CaseStatus.Running).ToList())
             {
                 run.For(member).Hold(reason);
@@ -1070,7 +1073,7 @@ public static class CaseEngine
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(work);
-        if (!work.Case.IsOpen || work.Root.Case.Status == CaseStatus.Suspended)
+        if (work.Case.Status != CaseStatus.Running || work.Root.Case.Status != CaseStatus.Running)
         {
             return [];
         }
@@ -1756,7 +1759,7 @@ public static class CaseEngine
             }
 
             // One task. A multi-person step whose rule names nobody falls back to it too: completing it is no vote.
-            var queue = _definition.FindQueue(block.Queue);
+            var queue = _context.QueueFor(Case, block.Queue);
             var candidates = Candidates(block.Multi is null ? block.Actors ?? queue?.Audience : block.Fallback);
             if (candidates.Count == 0)
             {
@@ -1799,14 +1802,14 @@ public static class CaseEngine
             task.AssignedAt = null;
             task.DelegatedBy = null;
             task.Version++;
-            task.AwaitsAllocation = _definition.FindQueue(task.QueueCode) is { IsPush: true };
+            task.AwaitsAllocation = _context.QueueFor(Case, task.QueueCode) is { IsPush: true };
             Line(HistoryKind.TaskReleased, line => { line.TaskId = task.Id; line.Subject = previous; line.ReasonCode = cause; });
             Tell(FactKind.TaskReleased, fact => fact with { Task = task, Subject = previous, Cause = cause });
         }
 
         public bool Distribute(WorkTask task)
         {
-            if (_definition.FindStep(task.Step)?.Task is not { } block || _definition.FindQueue(task.QueueCode) is not { IsPush: true } queue)
+            if (_definition.FindStep(task.Step)?.Task is not { } block || _context.QueueFor(Case, task.QueueCode) is not { IsPush: true } queue)
             {
                 return false;
             }
@@ -1816,9 +1819,8 @@ public static class CaseEngine
             if (people.Count == 0 && block.Fallback is { } fallback)
             {
                 people = People(fallback, task, members: true);
+                people.RemoveAll(person => _context.AbsentSince.ContainsKey(person) || Barred(person));
             }
-
-            people.RemoveAll(person => _context.AbsentSince.ContainsKey(person) || Barred(person));
             if (Distribution.Choose(queue.EffectiveDistribution, people, Loads(queue.Code), queue.CapacityPerPerson) is not { } chosen)
             {
                 return false;
@@ -1830,7 +1832,7 @@ public static class CaseEngine
 
         /// <summary>False when the task's queue limits what a person holds and this person holds that many.</summary>
         public bool Admits(WorkTask task, Guid person) =>
-            _definition.FindQueue(task.QueueCode) is not { CapacityPerPerson: { } limit } queue
+            _context.QueueFor(Case, task.QueueCode) is not { CapacityPerPerson: { } limit } queue
             || Loads(queue.Code).GetValueOrDefault(person).Held < limit;
 
         /// <summary>
@@ -2776,7 +2778,7 @@ public static class CaseEngine
             {
                 case IncidentKind.NobodyResolved
                     when incident.RefId is { } taskId && TaskOf(taskId) is { IsOpen: true } task && _definition.StepOf(task.Step).Task is { } block:
-                    var candidates = Candidates(block.Actors ?? _definition.FindQueue(block.Queue)?.Audience);
+                    var candidates = Candidates(block.Actors ?? _context.QueueFor(Case, block.Queue)?.Audience);
                     if (candidates.Count == 0)
                     {
                         candidates = Candidates(block.Fallback);

@@ -160,15 +160,20 @@ public sealed class CaseRunner(
         var members = await store.MembersOfAsync(
             [.. tree.Values.SelectMany(compiled => compiled.RecipientGroups).Distinct(StringComparer.Ordinal)], cancellationToken);
 
+        var policies = new Dictionary<string, QueueDeclaration>(StringComparer.Ordinal);
         var workload = new Dictionary<string, IReadOnlyDictionary<Guid, QueueLoad>>(StringComparer.Ordinal);
         foreach (var (id, compiled) in tree)
         {
-            foreach (var queue in compiled.LoadedQueues)
+            var declared = compiled.Document.Queues.OrEmpty();
+            var current = await store.QueuePoliciesAsync(compiled.Key, scopes[id], [.. declared.Select(q => q.Code)], cancellationToken);
+            foreach (var queue in declared)
             {
-                var key = Distribution.QueueKey(id, queue);
-                if (!workload.ContainsKey(key))
+                var key = Distribution.QueueKey(id, queue.Code);
+                var latest = current.GetValueOrDefault(queue.Code) ?? queue;
+                policies[key] = queue with { Distribution = latest.Distribution, CapacityPerPerson = latest.CapacityPerPerson, ReturnAfterAbsence = latest.ReturnAfterAbsence };
+                if (latest.IsPush || latest.CapacityPerPerson.HasValue)
                 {
-                    workload[key] = await store.QueueLoadsAsync(compiled.Key, scopes[id], queue, cancellationToken);
+                    workload[key] = await store.QueueLoadsAsync(compiled.Key, scopes[id], queue.Code, cancellationToken);
                 }
             }
         }
@@ -194,6 +199,7 @@ public sealed class CaseRunner(
             Settings = settings,
             Calendars = calendars,
             Members = members,
+            QueuePolicies = policies,
             Workload = workload,
             AbsentSince = await store.AbsentPeopleAsync(Now, cancellationToken),
         };
@@ -276,7 +282,13 @@ public sealed class CaseRunner(
             work.Root.Tree().Select(member => DataValue.Parse(member.Case.Data))));
     }
 
-    public async Task<Result<(CaseWork Work, EngineContext Context)>> RunAsync(
+    public Task<Result<(CaseWork Work, EngineContext Context)>> RunAsync(
+        Guid caseId, string? client, Actor? actor, Func<EngineContext, CaseWork, Result> command, CancellationToken cancellationToken,
+        bool useJobDefinition = false, ExpectedWorkflowVersion? expected = null, Guid? taskId = null, ParkedFact? fact = null) =>
+        store.WithRootLockAsync(caseId, options.Engine.RootLockWaitSeconds,
+            () => ApplyAsync(caseId, client, actor, command, cancellationToken, useJobDefinition, expected, taskId, fact), cancellationToken);
+
+    private async Task<Result<(CaseWork Work, EngineContext Context)>> ApplyAsync(
         Guid caseId,
         string? client,
         Actor? actor,
@@ -284,6 +296,7 @@ public sealed class CaseRunner(
         CancellationToken cancellationToken,
         bool useJobDefinition = false, ExpectedWorkflowVersion? expected = null, Guid? taskId = null, ParkedFact? fact = null)
     {
+        using var measurement = WorkflowMeasurements.MeasureTrigger();
         ArgumentNullException.ThrowIfNull(command);
         var loaded = await LoadAsync(caseId, client, actor, cancellationToken);
         if (loaded is not { } found)

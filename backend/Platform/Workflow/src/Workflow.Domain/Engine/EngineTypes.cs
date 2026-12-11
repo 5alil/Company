@@ -95,6 +95,11 @@ public sealed class EngineContext
     /// </summary>
     public IReadOnlyDictionary<Guid, DateTime> AbsentSince { get; init; } = new Dictionary<Guid, DateTime>();
 
+    public IReadOnlyDictionary<string, QueueDeclaration> QueuePolicies { get; init; } = new Dictionary<string, QueueDeclaration>();
+
+    public QueueDeclaration? QueueFor(WorkflowCase member, string? code) =>
+        code is null ? null : QueuePolicies.GetValueOrDefault(Distribution.QueueKey(member.DefinitionId, code)) ?? Of(member).Compiled.FindQueue(code);
+
     public IReadOnlyDictionary<string, IReadOnlyDictionary<Guid, QueueLoad>> Workload { get; init; } =
         new Dictionary<string, IReadOnlyDictionary<Guid, QueueLoad>>();
 

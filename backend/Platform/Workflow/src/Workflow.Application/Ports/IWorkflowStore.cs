@@ -1,6 +1,7 @@
 using Workflow.Domain.Administration;
 using Workflow.Domain.Cases;
 using Workflow.Domain.Definitions;
+using Workflow.Domain.Definitions.Model;
 using Workflow.Domain.Engine;
 using Workflow.Domain.Directory;
 
@@ -140,6 +141,8 @@ public interface IWorkflowStore
     Task<IReadOnlyList<Guid>> TreesToMoveAsync(Guid fromDefinitionId, Guid? planId, int take, CancellationToken cancellationToken);
 
     /// <summary>What each person has of one queue: the tasks they hold, and when one of its tasks was last given to them.</summary>
+    Task<IReadOnlyDictionary<string, QueueDeclaration>> QueuePoliciesAsync(string definitionKey, string scope, IReadOnlyCollection<string> queues, CancellationToken cancellationToken);
+
     Task<IReadOnlyDictionary<Guid, QueueLoad>> QueueLoadsAsync(string definitionKey, string scope, string queueCode, CancellationToken cancellationToken);
 
     /// <summary>The tasks of push queues that have nobody yet, in running cases: the most urgent first.</summary>
@@ -160,6 +163,8 @@ public interface IWorkflowStore
     Task<IReadOnlyDictionary<Guid, DateTime>> AbsentPeopleAsync(DateTime now, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<(Guid Task, Guid Case, Guid Holder)>> AbsentTasksAsync(DateTime now, int offset, int take, CancellationToken cancellationToken);
+
+    Task<T> WithRootLockAsync<T>(Guid caseId, int waitSeconds, Func<Task<T>> operation, CancellationToken cancellationToken);
 
     Task<bool> WithPersonLockAsync(Guid subject, Func<Task<bool>> operation, CancellationToken cancellationToken);
 

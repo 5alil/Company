@@ -65,6 +65,7 @@ public static class DependencyInjection
             options.AddInterceptors(sp.GetRequiredService<AuditSaveChangesInterceptor>(), sp.GetRequiredService<OutboxSaveChangesInterceptor>());
         });
 
+        services.AddHostedService<WorkflowMetricsCollector>();
         services.AddIdempotencyStore<WorkflowDbContext>(configuration);
 
         // Events: written to OUTBOX_MESSAGES by the use cases, sent to the workflow.*.v1 topics in the background.

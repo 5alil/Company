@@ -41,6 +41,7 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner, ICaller
 
     private async Task<Result<StartedCaseDto>> StartAsync(StartCaseInput input, bool retryAdmission, CancellationToken cancellationToken)
     {
+        using var measurement = WorkflowMeasurements.MeasureTrigger();
         ArgumentNullException.ThrowIfNull(input);
         var scope = input.Scope ?? Definition.DefaultScope;
         var definition = input.Version is { } version
@@ -89,6 +90,7 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner, ICaller
         var started = CaseEngine.Start(context, request with { Kept = kept });
         if (started.IsFailure)
         {
+            WorkflowMeasurements.RefusedStarts.Add(1);
             store.Discard();
             return Result.Failure<StartedCaseDto>([.. started.Errors]);
         }
@@ -96,6 +98,12 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner, ICaller
         try
         {
             await runner.CommitAsync(started.Value, isNew: true, cancellationToken);
+        }
+        catch (OpenCaseExistsException) when (retryAdmission)
+        {
+            // Reload the winner and run the normal duplicate-start ownership and read checks.
+            store.Discard();
+            return await StartAsync(input, retryAdmission: false, cancellationToken);
         }
         catch (QueueCapacityException)
         {

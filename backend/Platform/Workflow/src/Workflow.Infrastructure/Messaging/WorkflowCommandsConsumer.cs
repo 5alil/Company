@@ -5,7 +5,10 @@ using BB.Application.Messaging;
 using BB.Domain;
 using BB.Messaging;
 using BB.Messaging.Inbox;
+using KafkaRecord = Confluent.Kafka.ConsumeResult<string, string>;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Oracle.ManagedDataAccess.Client;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Workflow.Application.Cases;
@@ -30,6 +33,7 @@ namespace Workflow.Infrastructure.Messaging;
 internal sealed class WorkflowCommandsConsumer(
     IServiceScopeFactory scopeFactory,
     IOptions<KafkaOptions> options,
+    IOptions<WorkflowOptions> workflow,
     TimeProvider timeProvider,
     ILogger<WorkflowCommandsConsumer> logger)
     : KafkaInboxConsumer<WorkflowDbContext>(scopeFactory, options, timeProvider, logger)
@@ -38,6 +42,36 @@ internal sealed class WorkflowCommandsConsumer(
     private readonly int? _maxEnvelopeBytes = options.Value.OutboxMaxEnvelopeBytes;
 
     protected override string Topic => WorkflowTopics.Commands;
+
+    protected override async Task<Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction?> BeginDeliveryAsync(WorkflowDbContext db, CancellationToken cancellationToken) =>
+        db.Database.IsOracle() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+
+    protected override async Task ProcessAsync(KafkaRecord result, string? eventType, string? messageIdHeader, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                await base.ProcessAsync(result, eventType, messageIdHeader, cancellationToken);
+                return;
+            }
+            catch (Exception error) when (attempt < workflow.Value.Engine.CommandRetries && IsContention(error))
+            {
+                WorkflowMeasurements.CommandRetries.Add(1);
+                await Task.Delay(TimeSpan.FromMilliseconds(Random.Shared.Next(10, 50)), _time, cancellationToken);
+            }
+        }
+    }
+
+    private static bool IsContention(Exception error)
+    {
+        if (error is DbUpdateConcurrencyException) return true;
+        if (error.GetBaseException() is not OracleException oracle) return false;
+        return oracle.Number is 60 or 30006 or 20041
+            || (oracle.Number == 1 && (oracle.Message.Contains("UX_CASES_OPEN_SLOT", StringComparison.Ordinal)
+                || oracle.Message.Contains("PK_APPLIED_REQUESTS", StringComparison.Ordinal)
+                || oracle.Message.Contains("PK_INBOX", StringComparison.Ordinal)));
+    }
 
     protected override async Task<bool> HandleAsync(string eventType, string payload, IServiceProvider services, CancellationToken cancellationToken)
     {
