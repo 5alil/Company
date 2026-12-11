@@ -1,0 +1,252 @@
+using System.Collections.Frozen;
+using System.Globalization;
+using Workflow.Domain.Cases;
+using Workflow.Domain.Data;
+using Workflow.Domain.Definitions;
+using Workflow.Domain.Definitions.Graph;
+using Workflow.Domain.Definitions.Model;
+using Workflow.Domain.Definitions.Validation;
+
+namespace Workflow.Domain.Engine;
+
+/// <summary>The person who acts, with the groups (`source:CODE`) and permission codes the rules may ask for.</summary>
+public sealed record Actor(Guid Id, IReadOnlySet<string> Groups, IReadOnlySet<string> Permissions)
+{
+    public static Actor Of(Guid id, params string[] groups) =>
+        new(id, groups.ToFrozenSet(StringComparer.Ordinal), FrozenSet<string>.Empty);
+}
+
+/// <summary>One row of the directory: the manager of a person for a relation, as a client system wrote it.</summary>
+public sealed record ManagerLink(Guid Subject, string Source, string Relation, Guid Manager);
+
+/// <summary>Everything one command gives the engine besides the case.</summary>
+public sealed class EngineContext
+{
+    public required CompiledDefinition Definition { get; init; }
+
+    public required Guid DefinitionId { get; init; }
+
+    public required int DefinitionVersion { get; init; }
+
+    public required DateTime Now { get; init; }
+
+    public int MaxAutomaticSteps { get; init; } = 64;
+
+    public TimeSpan JobTimeout { get; init; } = TimeSpan.FromMinutes(15);
+
+    public IReadOnlyList<ManagerLink> Managers { get; init; } = [];
+
+    /// <summary>The client system the command came from; null for a person at the API.</summary>
+    public string? Client { get; init; }
+}
+
+public sealed record StartRequest(string? BusinessKey, string Scope, OrderedMap<DataValue> Variables, Actor? Starter);
+
+/// <summary>What a person sends with a manual transition.</summary>
+public sealed record ManualAction(string Transition, OrderedMap<DataValue> Inputs, string? Comment = null, string? Reason = null);
+
+public enum FactKind
+{
+    CaseStarted,
+    StepChanged,
+    CaseCompleted,
+    CaseCancelled,
+    SignalRaised,
+    TaskCreated,
+    TaskAssigned,
+    TaskReleased,
+    TaskCompleted,
+    TaskCancelled,
+    JobCreated,
+    JobCancelled,
+}
+
+/// <summary>Something that happened to the case and that other systems are told about.</summary>
+public sealed record EngineFact(FactKind Kind, long Seq, DateTime At)
+{
+    public WorkTask? Task { get; init; }
+
+    public WorkJob? Job { get; init; }
+
+    public string? FromStep { get; init; }
+
+    public string? ToStep { get; init; }
+
+    public string? Transition { get; init; }
+
+    public string? Trigger { get; init; }
+
+    public string? Outcome { get; init; }
+
+    public string? Reason { get; init; }
+
+    public string? Cause { get; init; }
+
+    public Guid? Subject { get; init; }
+
+    public string? SignalType { get; init; }
+
+    public string? PayloadJson { get; init; }
+}
+
+/// <summary>A case with its open work, and everything one command added to it.</summary>
+public sealed class CaseWork(WorkflowCase @case, IEnumerable<WorkTask> tasks, IEnumerable<WorkJob> jobs)
+{
+    private readonly List<WorkTask> _tasks = [.. tasks];
+    private readonly List<WorkJob> _jobs = [.. jobs];
+    private readonly List<WorkTask> _newTasks = [];
+    private readonly List<WorkJob> _newJobs = [];
+    private readonly List<HistoryEntry> _history = [];
+    private readonly List<EngineFact> _facts = [];
+
+    public WorkflowCase Case { get; } = @case;
+
+    public IReadOnlyList<WorkTask> Tasks => _tasks;
+
+    public IReadOnlyList<WorkJob> Jobs => _jobs;
+
+    public IReadOnlyList<WorkTask> NewTasks => _newTasks;
+
+    public IReadOnlyList<WorkJob> NewJobs => _newJobs;
+
+    public IReadOnlyList<HistoryEntry> History => _history;
+
+    public IReadOnlyList<EngineFact> Facts => _facts;
+
+    internal void Add(WorkTask task)
+    {
+        _tasks.Add(task);
+        _newTasks.Add(task);
+    }
+
+    internal void Add(WorkJob job)
+    {
+        _jobs.Add(job);
+        _newJobs.Add(job);
+    }
+
+    internal void Add(HistoryEntry line) => _history.Add(line);
+
+    internal void Add(EngineFact fact) => _facts.Add(fact);
+}
+
+/// <summary>The checks of one value against its declaration.</summary>
+public static class VariableRules
+{
+    /// <summary>The keys that are not declared, do not fit, or (with <paramref name="whole"/>) are required and missing.</summary>
+    public static IReadOnlyList<string> Check(OrderedMap<VariableDeclaration>? declared, OrderedMap<DataValue> values, bool whole)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        var known = declared.OrEmpty();
+        var problems = new List<string>();
+        foreach (var entry in values)
+        {
+            if (!known.TryGetValue(entry.Key, out var declaration) || !Fits(declaration, entry.Value))
+            {
+                problems.Add(entry.Key);
+            }
+        }
+
+        if (whole)
+        {
+            problems.AddRange(known.Where(entry => entry.Value.EffectiveRequired && values.Find(entry.Key) is null or DataNull).Select(entry => entry.Key));
+        }
+
+        return problems;
+    }
+
+    public static bool Fits(VariableDeclaration declaration, DataValue value)
+    {
+        ArgumentNullException.ThrowIfNull(declaration);
+        if (value is null or DataNull)
+        {
+            return !declaration.EffectiveRequired;
+        }
+
+        var typed = declaration.Type switch
+        {
+            VariableType.String => value is DataText,
+            VariableType.Number => value is DataNumber,
+            VariableType.Boolean => value is DataBoolean,
+            VariableType.Date => value is DataText date
+                && DateOnly.TryParseExact(date.Value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _),
+            VariableType.Datetime => value is DataText stamp
+                && DateTimeOffset.TryParse(stamp.Value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out _),
+            VariableType.Array => value is DataList,
+            VariableType.Object => value is DataMap,
+            _ => false,
+        };
+        if (!typed)
+        {
+            return false;
+        }
+
+        if (value is DataNumber number && ((declaration.Min is { } min && number.Value < min) || (declaration.Max is { } max && number.Value > max)))
+        {
+            return false;
+        }
+
+        if (value is DataText text && declaration.MaxLength is { } length && text.Value.Length > length)
+        {
+            return false;
+        }
+
+        return declaration.Enum is null || declaration.Enum.Contains(value);
+    }
+}
+
+/// <summary>What this build of the engine does not run yet; a definition that needs it is refused at publish.</summary>
+public static class EngineSupport
+{
+    public static IReadOnlyList<ValidationFinding> Check(DefinitionDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        var findings = new List<ValidationFinding>();
+        void NotYet(DefinitionPath path, string what) =>
+            findings.Add(ValidationFinding.Error(ValidationCodes.WF001, path, what + " is not supported by this version of the engine yet."));
+
+        for (var i = 0; i < document.Steps.Count; i++)
+        {
+            var step = document.Steps[i];
+            var path = DefinitionPath.Root.Property("steps").Index(i);
+            if (step.Kind is StepKind.Fork or StepKind.Call)
+            {
+                NotYet(path, "A step of this kind");
+            }
+
+            if (step.Task is { Multi: not null })
+            {
+                NotYet(path.Property("task").Property("multi"), "A multi-person step");
+            }
+
+            if (step.Task is { Escalation.Count: > 0 })
+            {
+                NotYet(path.Property("task").Property("escalation"), "Escalation");
+            }
+
+            if (step.Task is { Assignment: TaskAssignment.Distribute or TaskAssignment.Retain })
+            {
+                NotYet(path.Property("task").Property("assignment"), "This assignment");
+            }
+        }
+
+        for (var i = 0; i < document.Transitions.Count; i++)
+        {
+            if (document.Transitions[i].Trigger is TransitionTrigger.Timer or TransitionTrigger.Message or TransitionTrigger.Joined or TransitionTrigger.Deadlock)
+            {
+                NotYet(DefinitionPath.Root.Property("transitions").Index(i).Property("trigger"), "A transition with this trigger");
+            }
+        }
+
+        var queues = document.Queues.OrEmpty();
+        for (var i = 0; i < queues.Count; i++)
+        {
+            if (queues[i].IsPush)
+            {
+                NotYet(DefinitionPath.Root.Property("queues").Index(i).Property("distribution"), "Automatic distribution");
+            }
+        }
+
+        return findings;
+    }
+}

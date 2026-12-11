@@ -1,0 +1,97 @@
+using Workflow.Domain.Data;
+using Workflow.Domain.Definitions.Model;
+using Workflow.Domain.Rules;
+
+namespace Workflow.Domain.Definitions.Graph;
+
+/// <summary>A published document indexed for the engine: steps by code, the exits of each step in evaluation order.</summary>
+public sealed class CompiledDefinition
+{
+    private static readonly Transition[] NoTransitions = [];
+
+    private readonly Dictionary<string, Step> _steps = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Transition[]> _exits;
+    private readonly Dictionary<string, QueueDeclaration> _queues = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DecisionTable> _decisions = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, MessageDeclaration> _messages = new(StringComparer.Ordinal);
+
+    public CompiledDefinition(DefinitionDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        Document = document;
+
+        foreach (var step in document.Steps)
+        {
+            _steps.TryAdd(step.Code, step);
+        }
+
+        // Evaluation order of §3.4: `order`, then `code`.
+        _exits = document.Transitions
+            .GroupBy(transition => transition.From, StringComparer.Ordinal)
+            .ToDictionary(
+                group => group.Key,
+                group => group.OrderBy(transition => transition.Order).ThenBy(transition => transition.Code, StringComparer.Ordinal).ToArray(),
+                StringComparer.Ordinal);
+
+        foreach (var queue in document.Queues.OrEmpty())
+        {
+            _queues.TryAdd(queue.Code, queue);
+        }
+
+        foreach (var decision in document.Decisions.OrEmpty())
+        {
+            _decisions.TryAdd(decision.Code, decision);
+        }
+
+        foreach (var message in document.Messages.OrEmpty())
+        {
+            _messages.TryAdd(message.Name, message);
+        }
+
+        Start = document.Steps.FirstOrDefault(step => step.Kind == StepKind.Start)
+            ?? throw new ArgumentException("The document has no start step.", nameof(document));
+        UsesStarter = ReadsStarter(document);
+    }
+
+    public DefinitionDocument Document { get; }
+
+    public string Key => Document.Key;
+
+    public string Owner => Document.Owner;
+
+    /// <summary>The single start step.</summary>
+    public Step Start { get; }
+
+    /// <summary>True when a rule of the document needs the person who started the case.</summary>
+    public bool UsesStarter { get; }
+
+    public Step? FindStep(string code) => _steps.GetValueOrDefault(code);
+
+    public Step StepOf(string code) =>
+        _steps.TryGetValue(code, out var step) ? step : throw new InvalidOperationException($"Step '{code}' is not in definition '{Key}'.");
+
+    /// <summary>The transitions that leave a step, in evaluation order.</summary>
+    public IReadOnlyList<Transition> ExitsOf(string step) => _exits.GetValueOrDefault(step, NoTransitions);
+
+    public Transition? FindTransition(string step, string code) =>
+        ExitsOf(step).FirstOrDefault(transition => transition.Code == code);
+
+    public QueueDeclaration? FindQueue(string? code) => code is null ? null : _queues.GetValueOrDefault(code);
+
+    public DecisionTable? FindDecision(string code) => _decisions.GetValueOrDefault(code);
+
+    public MessageDeclaration? FindMessage(string name) => _messages.GetValueOrDefault(name);
+
+    public VariableDeclaration? FindVariable(string key) => Document.Variables?.Find(key);
+
+    private static bool ReadsStarter(DefinitionDocument document)
+    {
+        static bool Reads(ActorRule? rule) => rule is not null && (rule.HasStarter || rule.ManagerOf?.Of is StarterSubject);
+
+        return document.Steps.Any(step => step.Task is { } task
+                && (task.Assignment == TaskAssignment.Starter || Reads(task.Actors) || Reads(task.Fallback)
+                    || task.Escalation.OrEmpty().Any(entry => Reads(entry.To))))
+            || document.Queues.OrEmpty().Any(queue => Reads(queue.Audience))
+            || document.Transitions.Any(transition => transition.Rights is { } rights && (rights.EffectiveNotStarter || Reads(rights.Allow)));
+    }
+}
