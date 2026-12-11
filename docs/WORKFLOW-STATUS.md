@@ -5,6 +5,7 @@ that changes the point. The design is in [WORKFLOW-PLAN.md](WORKFLOW-PLAN.md).
 
 Marks: ✅ built and tested · ⚠️ built, not proven · ❌ not built.
 "Tested" means the automated tests of `backend/Workflow.slnf`, which run on SQLite, unless the row says otherwise.
+Rows 20 to 23 are proven on the development cluster (Kubernetes, Oracle, Kafka), with the test in `backend/Platform/Workflow/deploy/qa`.
 
 Last update: 2026-12-11, branch `feature/workflow`.
 
@@ -29,10 +30,10 @@ Last update: 2026-12-11, branch `feature/workflow`.
 | 17 | Sub-cases (call another definition) | ✅ | |
 | 18 | Events for child cases, in order | ✅ | |
 | 19 | Directory: people, groups, managers | ✅ | |
-| 20 | Database migrations (5) | ⚠️ | Written, never applied to Oracle |
-| 21 | Dockerfile and Helm values | ⚠️ | Exist, never deployed |
-| 22 | Run on real Oracle, Kafka, identity server | ❌ | In progress: deploy to the Kubernetes test machine |
-| 23 | Tests over real HTTP and real Kafka | ❌ | |
+| 20 | Database migrations (5) | ✅ | Applied to Oracle 23 on the development cluster by the chart's migration job |
+| 21 | Dockerfile and Helm values | ✅ | Release `workflow-api`, two pods, on the development cluster |
+| 22 | Run on real Oracle, Kafka, identity server | ✅ | 2026-12-11, see the README of the service |
+| 23 | Tests over real HTTP and real Kafka | ✅ | `deploy/qa`: 35 checks over HTTP, commands over Kafka; run by hand against a cluster, not in the build |
 | 24 | Voting (several people on one step) | ✅ | |
 | 25 | Escalation (notify, reassign, move) | ✅ | Calendar time only, see 28 |
 | 26 | Delegate and reassign | ✅ | |
