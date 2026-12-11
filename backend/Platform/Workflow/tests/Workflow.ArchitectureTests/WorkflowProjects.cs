@@ -15,8 +15,16 @@ internal static partial class WorkflowProjects
 
     public static readonly string[] All = [Domain, Contracts, Application, Infrastructure, Api, Client];
 
+    private static readonly string BackendRoot = FindBackendRoot();
+
+    /// <summary>The folder of the service, backend/Platform/Workflow: its <c>src</c> and <c>tests</c> hold every project.</summary>
+    public static string ServiceRoot { get; } = Path.Combine(BackendRoot, "Platform", "Workflow");
+
     /// <summary>The folder that holds the six projects: backend/Platform/Workflow/src.</summary>
-    public static string SourceRoot { get; } = Path.Combine(FindBackendRoot(), "Platform", "Workflow", "src");
+    public static string SourceRoot { get; } = Path.Combine(ServiceRoot, "src");
+
+    /// <summary>The folder that holds one folder for each business service: backend/Services.</summary>
+    public static string BusinessServicesRoot { get; } = Path.Combine(BackendRoot, "Services");
 
     /// <summary>Loaded by name, not through a type: a project may still be empty.</summary>
     public static Assembly Load(string project) => Assembly.Load(project);
@@ -43,15 +51,17 @@ internal static partial class WorkflowProjects
             return root;
         }
 
+        // The root of the repository is the first folder above the test binaries that holds backend/Company.sln.
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
         {
-            if (File.Exists(Path.Combine(directory.FullName, "Company.sln")))
+            var backend = Path.Combine(directory.FullName, "backend");
+            if (File.Exists(Path.Combine(backend, "Company.sln")))
             {
-                return directory.FullName;
+                return backend;
             }
         }
 
-        throw new InvalidOperationException("Company.sln not found above " + AppContext.BaseDirectory);
+        throw new InvalidOperationException("backend/Company.sln not found above " + AppContext.BaseDirectory);
     }
 
     [GeneratedRegex(@"<ProjectReference\s+Include=""(?:[^""]*[\\/])?(?<name>[^""\\/]+)\.csproj""")]

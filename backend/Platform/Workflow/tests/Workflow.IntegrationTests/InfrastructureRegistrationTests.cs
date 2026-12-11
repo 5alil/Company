@@ -30,7 +30,7 @@ public class InfrastructureRegistrationTests
 
         var options = provider.GetRequiredService<IOptions<WorkflowOptions>>().Value;
 
-        Assert.Equal(32, options.Engine.MaxAutomaticSteps);
+        Assert.Equal(64, options.Engine.MaxAutomaticSteps);
         Assert.True(options.Workers.Enabled);
         Assert.Equal("PT30M", options.Jobs.DefaultTimeout);
         Assert.Empty(options.Validate());
@@ -62,12 +62,88 @@ public class InfrastructureRegistrationTests
         Assert.Contains(exception.Failures, failure => failure.StartsWith("Workflow:Messages:KeepFor ", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("Workflow:Workers:TimerBatch", "fifty")]
+    [InlineData("Workflow:Engine:MaxTreeDepth", "2.5")]
+    [InlineData("Workflow:Retention:HistoryDays", "")]
+    [InlineData("Workflow:Workers:Enabled", "yes")]
+    public void A_value_that_is_not_a_number_or_a_flag_stops_the_start_and_names_its_key(string key, string value)
+    {
+        using var provider = Build((key, value));
+
+        // Such a value never reaches the options: reading the settings fails, in the same check at start.
+        var exception = Assert.ThrowsAny<Exception>(() => provider.GetRequiredService<IStartupValidator>().Validate());
+
+        Assert.Contains($"'{key}'", exception.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Valid_settings_pass_the_check_at_start()
     {
         using var provider = Build();
 
         provider.GetRequiredService<IStartupValidator>().Validate();
+    }
+
+    [Fact]
+    public void The_clients_and_the_week_of_a_deployment_are_read_from_its_settings()
+    {
+        // The form of environment variables: Workflow__Clients__buying__MayActForPeople, ...__Week__Sunday__0.
+        using var provider = Build(
+            ("Workflow:Clients:buying:MayActForPeople", "true"),
+            ("Workflow:Clients:people:MayWriteDirectory", "true"),
+            ("Workflow:Directory:PersonSource", "people"),
+            ("Workflow:Calendars:Default:Week:Sunday:0", "08:00-12:00"),
+            ("Workflow:Calendars:Default:Week:Sunday:1", "13:00-16:00"),
+            ("Workflow:Calendars:Default:Week:Monday:0", "08:00-16:00"));
+
+        provider.GetRequiredService<IStartupValidator>().Validate();
+        var options = provider.GetRequiredService<WorkflowOptions>();
+
+        Assert.Equal(new[] { "buying", "people" }, options.Clients.Keys.Order(StringComparer.Ordinal));
+        Assert.True(options.Clients["buying"].MayActForPeople);
+        Assert.False(options.Clients["buying"].MayWriteDirectory);
+        Assert.True(options.Clients["people"].MayWriteDirectory);
+        Assert.Equal("people", options.Directory.PersonSource);
+        var week = options.Calendars.Default.GetWeek();
+        Assert.Equal(
+            new[] { (TimeSpan.FromHours(8), TimeSpan.FromHours(12)), (TimeSpan.FromHours(13), TimeSpan.FromHours(16)) },
+            week[DayOfWeek.Sunday]);
+        Assert.Equal(new[] { (TimeSpan.FromHours(8), TimeSpan.FromHours(16)) }, week[DayOfWeek.Monday]);
+        Assert.Empty(week[DayOfWeek.Friday]);
+    }
+
+    [Theory]
+    // The binder leaves such an entry out without a word: the client would not be registered, and the week would
+    // count as every day, all day.
+    [InlineData("Workflow:Clients:buying:MayActForPeople", "yes", "Workflow:Clients:buying:MayActForPeople")]
+    [InlineData("Workflow:Clients:buying:MayActForEveryone", "true", "Workflow:Clients:buying:MayActForEveryone")]
+    [InlineData("Workflow:Clients:buying", "true", "Workflow:Clients:buying")]
+    [InlineData("Workflow:Calendars:Default:Week:Sunday", "08:00-16:00", "Workflow:Calendars:Default:Week:Sunday")]
+    [InlineData("Workflow:Calendars:Default:Week:Sunday:0:From", "08:00", "Workflow:Calendars:Default:Week:Sunday:0")]
+    public void An_entry_that_cannot_be_read_stops_the_start_and_names_its_key(string key, string value, string reported)
+    {
+        using var provider = Build((key, value));
+
+        var exception = Assert.Throws<OptionsValidationException>(() => provider.GetRequiredService<IStartupValidator>().Validate());
+
+        var failure = Assert.Single(exception.Failures);
+        Assert.StartsWith(reported + " ", failure, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_day_with_an_empty_list_is_a_day_off_like_a_day_that_is_not_named()
+    {
+        using var provider = Build(
+            ("Workflow:Calendars:Default:Week:Sunday:0", "08:00-16:00"),
+            // What "Friday": [] is in a settings file.
+            ("Workflow:Calendars:Default:Week:Friday", ""));
+
+        provider.GetRequiredService<IStartupValidator>().Validate();
+        var week = provider.GetRequiredService<WorkflowOptions>().Calendars.Default.GetWeek();
+
+        Assert.Single(week[DayOfWeek.Sunday]);
+        Assert.Empty(week[DayOfWeek.Friday]);
     }
 
     [Fact]

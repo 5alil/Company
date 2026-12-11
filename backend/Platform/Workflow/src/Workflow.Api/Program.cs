@@ -1,32 +1,13 @@
-using System.Text.Json.Serialization;
 using BB.Observability;
-using BB.Security;
-using BB.Web;
-using Platform.Authorization.Client;
-using Platform.Authorization.Client.Enforcement;
-using Platform.Notification.Client;
-using Workflow.Api.Permissions;
-using Workflow.Application;
-using Workflow.Infrastructure;
+using Workflow.Api;
 using Workflow.Infrastructure.Persistence;
-
-const string ApiTitle = "Workflow";
 
 var builder = WebApplication.CreateBuilder(args);
 // Technical logs (ILogger -> ECS -> Elasticsearch / stdout), problem details and the request line: docs/LOGGING-PLAN.md.
+// This call and UsePlatformObservability below stay in this file: the platform's architecture tests read them here.
 builder.AddPlatformObservability("workflow");
-
-// Strict numbers: the OpenAPI document then types ints as `integer` (not `integer | string`) for the generated TS client.
-builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.NumberHandling = JsonNumberHandling.Strict);
-builder.Services.AddServiceApiDocs(ApiTitle, "Workflow service: definitions, cases, tasks and jobs. Errors are RFC 7807 problem details.");
-builder.Services.AddWorkflowApplication();
-builder.Services.AddWorkflowInfrastructure(builder.Configuration);
-// Every endpoint needs a valid access token from the Identity service (BB.Security); health and OpenAPI opt out.
-builder.Services.AddPlatformAuthentication(builder.Configuration);
-// Every endpoint also needs a permission: declared here (manifest to Authorization), checked from the Kafka snapshot cache.
-builder.Services.AddPlatformAuthorization(builder.Configuration, WorkflowPermissions.Declare);
-// Thin "changed" messages through the outbox to Notification; topics and their permissions published at startup.
-builder.Services.AddPlatformRealtime(builder.Configuration, WorkflowRealtimeTopics.Service, WorkflowRealtimeTopics.Declare);
+// Everything else the service registers and maps is in WorkflowHost, where a test can host the same service.
+builder.AddWorkflowService();
 
 var app = builder.Build();
 
@@ -39,7 +20,6 @@ if (args.Contains("--migrate", StringComparer.Ordinal))
 }
 
 app.UsePlatformObservability();
-app.UseGatewayForwardedHeaders();
 
 if (app.Environment.IsDevelopment())
 {
@@ -47,10 +27,6 @@ if (app.Environment.IsDevelopment())
     await app.Services.MigrateWorkflowDatabaseAsync();
 }
 
-app.MapServiceApiDocs(ApiTitle);
-app.UsePlatformAuthentication();
-app.MapGet("/health", () => TypedResults.Ok(new { status = "ok", service = "workflow" })).ExcludeFromDescription().AllowAnonymous();
-app.MapPlatformReadiness();
-app.VerifyEveryEndpointRequiresAPermission();
+app.MapWorkflowService();
 
 app.Run();

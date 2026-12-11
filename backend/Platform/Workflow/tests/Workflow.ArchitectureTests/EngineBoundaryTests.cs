@@ -37,27 +37,22 @@ public class EngineBoundaryTests
     [Fact]
     public void engine_source_names_no_host()
     {
-        var files = Directory.EnumerateFiles(WorkflowProjects.SourceRoot, "*", SearchOption.AllDirectories)
-            .Select(file => Path.GetRelativePath(WorkflowProjects.SourceRoot, file))
-            .Where(HostWords.IsScanned)
-            .Order(StringComparer.Ordinal)
-            .ToList();
-        Assert.NotEmpty(files);
+        // The business services of the platform, read from the folders under backend/Services now: nothing lists them here.
+        var hosts = HostNames.OfThePlatform();
+        Assert.NotEmpty(hosts.Names);
 
-        var offenders = new List<string>();
-        foreach (var file in files)
-        {
-            var lines = File.ReadAllLines(Path.Combine(WorkflowProjects.SourceRoot, file));
-            for (var i = 0; i < lines.Length; i++)
-            {
-                offenders.AddRange(HostWords.In(lines[i]).Select(token => $"{file}({i + 1}): {token}"));
-            }
-        }
+        // Both trees of the service are read, its code and its tests.
+        var files = HostNames.ScannedFiles(WorkflowProjects.ServiceRoot);
+        Assert.Contains(files, file => file.StartsWith("src/", StringComparison.Ordinal));
+        Assert.Contains(files, file => file.StartsWith("tests/", StringComparison.Ordinal));
 
-        Assert.True(offenders.Count == 0,
-            "The engine source names another system. Its words reach the engine only as data, so write the code and its "
-            + "comments without them, or move a worked example into a folder named Examples or docs. A word of the "
-            + "engine's own language goes into HostWords.EngineOwnTokens. Found:\n" + string.Join("\n", offenders));
+        var found = hosts.InFilesOf(WorkflowProjects.ServiceRoot);
+
+        Assert.True(found.Count == 0,
+            $"A file of the engine names a business service ({string.Join(", ", hosts.Names.Order(StringComparer.Ordinal))}). "
+            + "What a host is reaches the engine only as data, so write the code, its tests and their comments without "
+            + "the name, or move a worked example into a folder named Examples. Found, as file(line): word\n"
+            + string.Join("\n", found));
     }
 
     [Fact]

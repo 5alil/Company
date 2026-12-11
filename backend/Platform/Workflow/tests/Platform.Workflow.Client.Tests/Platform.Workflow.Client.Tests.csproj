@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Platform.Workflow.Client\Platform.Workflow.Client.csproj" />
+    <ProjectReference Include="..\Workflow.TestSupport\Workflow.TestSupport.csproj" />
   </ItemGroup>
 
 </Project>

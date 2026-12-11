@@ -21,6 +21,7 @@
       "Platform\\Workflow\\tests\\Platform.Workflow.Client.Tests\\Platform.Workflow.Client.Tests.csproj",
       "Platform\\Workflow\\tests\\Workflow.ArchitectureTests\\Workflow.ArchitectureTests.csproj",
       "Platform\\Workflow\\tests\\Workflow.Conformance\\Workflow.Conformance.csproj",
+      "Platform\\Workflow\\tests\\Workflow.TestSupport\\Workflow.TestSupport.csproj",
       "Platform\\Authorization\\src\\AuthZ.Contracts\\AuthZ.Contracts.csproj",
       "Platform\\Authorization\\src\\Platform.Authorization.Client\\Platform.Authorization.Client.csproj",
       "Platform\\Audit\\src\\Audit.Contracts\\Audit.Contracts.csproj",

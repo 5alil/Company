@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <!-- What the Workflow test projects share (docs/WORKFLOW-PLAN.md §9.1). A class library, not a test project: it has
+       no test of its own and references nothing outside the service. -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Workflow.Domain\Workflow.Domain.csproj" />
+  </ItemGroup>
+
+</Project>
