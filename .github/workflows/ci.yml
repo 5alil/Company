@@ -1,6 +1,8 @@
 # Round-2 A-09: every push and pull request builds and tests the backend and the frontend, and checks that the images
-# build. Oracle-backed tests (COMPANY_ORACLE_TEST_CONNECTION) skip here; Redis tests use Testcontainers (Docker is on
-# the runner).
+# build. Redis tests use Testcontainers (Docker is on the runner).
+# PR 9 review R4: the Oracle-backed tests skip in `backend` (no COMPANY_ORACLE_TEST_CONNECTION there) and run in
+# `backend-oracle`, against a disposable Oracle Free service container with throwaway CI-only users; that job fails
+# when any of them skips or a project executes none (.github/scripts/oracle-test-report.py).
 name: ci
 
 on:
@@ -34,6 +36,82 @@ jobs:
         with:
           name: backend-test-results
           path: backend/TestResults
+
+  # PR 9 review R4: the Oracle-backed tests on a real Oracle. The database lives only for this job: Oracle Free 23 as a
+  # service container (the image of HOW-TO-RUN.md §2.2), users created the same way as there, with throwaway CI-only
+  # passwords (no secret: nothing outside this job can reach the database). The tests create and drop their own
+  # prefixed tables in SALES; Sales.IntegrationTests also needs the SALES schema migrated (Sales.Api --migrate).
+  # INVENTORY is the second user of the schema-isolation test.
+  backend-oracle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      oracle:
+        image: gvenzl/oracle-free:23-slim-faststart
+        env:
+          ORACLE_RANDOM_PASSWORD: "yes"
+          APP_USER: SALES
+          APP_USER_PASSWORD: CiSales_2026
+        ports:
+          - 1521:1521
+        # healthy = the PDB is open and APP_USER exists; the job's steps start only then.
+        options: >-
+          --health-cmd healthcheck.sh
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      COMPANY_ORACLE_TEST_CONNECTION: User Id=SALES;Password=CiSales_2026;Data Source=localhost:1521/FREEPDB1
+      COMPANY_ORACLE_TEST_CONNECTION_2: User Id=INVENTORY;Password=CiInventory_2026;Data Source=localhost:1521/FREEPDB1
+      ORACLE_TEST_PROJECTS: >-
+        Tests/BB.Jobs.OracleStorage.Tests
+        Tests/BB.Jobs.Tests
+        Tests/BB.Messaging.Tests
+        Services/Sales/tests/Sales.IntegrationTests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: backend/global.json
+      - name: Create the second schema user (INVENTORY)
+        run: docker exec ${{ job.services.oracle.id }} createAppUser INVENTORY CiInventory_2026 FREEPDB1
+      - run: dotnet restore Company.sln
+      - run: dotnet build Company.sln --no-restore -c Release
+      # Development settings (the service's dev config, Elasticsearch off) so --migrate needs no Kafka or Identity
+      # settings; it only opens the database, applies the migrations and exits.
+      - name: Migrate the SALES schema
+        working-directory: backend/Services/Sales/src/Sales.Api/bin/Release/net10.0
+        env:
+          ASPNETCORE_ENVIRONMENT: Development
+          Observability__Elasticsearch__Enabled: "false"
+          ConnectionStrings__SalesDb: ${{ env.COMPANY_ORACLE_TEST_CONNECTION }}
+        run: dotnet Sales.Api.dll --migrate
+      # One project at a time: they share the SALES user. Each writes TestResults/oracle/<project>.trx.
+      - name: Run the Oracle-backed tests
+        run: |
+          status=0
+          for project in $ORACLE_TEST_PROJECTS; do
+            name=$(basename "$project")
+            echo "::group::$name"
+            dotnet test "$project" --no-build -c Release --logger "trx;LogFileName=$name.trx" --results-directory TestResults/oracle || status=1
+            echo "::endgroup::"
+          done
+          exit $status
+      # Fails when a project has no TRX, executed nothing or skipped anything; writes the counts to the job summary.
+      - name: Check that the Oracle tests executed
+        if: ${{ !cancelled() }}
+        run: |
+          names=$(for project in $ORACLE_TEST_PROJECTS; do basename "$project"; done)
+          # shellcheck disable=SC2086
+          python3 ../.github/scripts/oracle-test-report.py TestResults/oracle $names
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backend-oracle-test-results
+          path: backend/TestResults/oracle
 
   # Round-3 A-08: the Prometheus alert rules parse and fire as their unit tests expect (docs/METRICS.md).
   alert-rules:

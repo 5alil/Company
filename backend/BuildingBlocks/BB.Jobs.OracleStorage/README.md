@@ -115,5 +115,6 @@ before any change, and the marker is written only after the version 3 objects ar
 `backend/Tests/BB.Jobs.OracleStorage.Tests` runs every connection, transaction and monitoring method, both background
 processes and four end-to-end scenarios against real Oracle. Each test works on its own random table prefix and drops
 it afterwards. Set `COMPANY_ORACLE_TEST_CONNECTION` (and `COMPANY_ORACLE_TEST_CONNECTION_2`, a second user, for the
-schema-isolation test); without them the tests are skipped. See the "As built (phase J2)" section of the plan for the
-coverage table.
+schema-isolation test); without them the tests are skipped. CI runs them in the `backend-oracle` job of
+`.github/workflows/ci.yml` against a disposable Oracle Free container and fails if any of them skips (PR 9 review R4).
+See the "As built (phase J2)" section of the plan for the coverage table.

@@ -396,7 +396,7 @@ Clusters: `sales-worker` → `http://sales-worker:8080/` (Development: `http://l
 - **Helm:** a second release of the shared chart: `helm upgrade --install sales-worker deploy/helm/platform-service -f Services/Sales/deploy/helm/values.worker.yaml`. `migrations.enabled: true` runs `Sales.Worker --migrate` as its pre-install/pre-upgrade Job (the `HF_` objects); no ingress; same secrets as the API for the connection string, Redis and Kafka (outbox publisher). The API release still runs the EF migrations, which now include `JOB_*` and must run first (§15 for ordering).
 - **docker-compose.multipod.yml:** `sales-worker` with 2 replicas, same environment as `sales-api`.
 - **Local:** `Sales.Worker` on `http://localhost:5088` (`Inventory.Worker` on `http://localhost:5072`); BFF `appsettings.Development.json` clusters point there; HOW-TO-RUN.md and README updated; architecture diagram gets the workers.
-- **CI:** builds and tests the new projects (they are in `Company.sln`).
+- **CI:** builds and tests the new projects (they are in `Company.sln`). The Oracle-backed suites (`BB.Jobs.OracleStorage.Tests`, `BB.Jobs.Tests`, `BB.Messaging.Tests`, `Sales.IntegrationTests`) run in the `backend-oracle` job against a disposable Oracle Free service container, which fails when any of their tests skips (PR 9 review R4).
 
 ---
 
@@ -479,7 +479,8 @@ Projects (all in `Company.sln`):
   package).
 - `backend/Tests/BB.Jobs.OracleStorage.Tests`: 75 tests, all against Oracle. Each test (or test class) works on its own
   random table prefix `T<5 chars>_` in the user's schema and drops it afterwards; no test ever touches `HF_`. The tests
-  run only when `COMPANY_ORACLE_TEST_CONNECTION` is set (skipped otherwise, like the other Oracle tests of the repo);
+  run only when `COMPANY_ORACLE_TEST_CONNECTION` is set (skipped otherwise, like the other Oracle tests of the repo;
+  CI sets both in its `backend-oracle` job since PR 9 review R4);
   the schema-isolation test also needs `COMPANY_ORACLE_TEST_CONNECTION_2` (a second user). Test collections run
   sequentially (`xunit.runner.json`).
 - `backend/Tests/BB.Jobs.OracleStorage.Tests.Host`: a one-server console host that the "kill a server mid-job" test
@@ -1510,6 +1511,14 @@ Findings 3, 6 and 7 of `docs/PR-9-BACKGROUND-JOBS-REVIEW.md`. No migration: the 
 - **Tests (Oracle).** `HistoryRetentionTests` (180 days ahead, clock +91 days), `HistoryConsistencyTests` (Hangfire rollback after a history write; terminal state with failed history writes repaired without a second attempt), `ScheduleSyncAcrossPodsTests` (two replicas on one schema: a held startup sync overlapping a pause; the dispatcher guard), `WriteOnlyTransactionTests.AddCommand_…` in the storage tests. `JobsTestHost` can join another host's table prefix as a second replica; `JobsApiCalls` has the shared API helpers. The four acceptance tests fail with the old logic restored.
 - **Checked, not closed.** §15 "Lost attempts in run details" (needs an "Abandoned" event state in the API and UI) and "Run details after an operator retry" (a display decision): the reconciliation keeps attempt numbers right but changes neither.
 - **Verification.** Release `dotnet build` of `backend` clean (0 warnings). With `COMPANY_ORACLE_TEST_CONNECTION` set, nothing skipped: BB.Jobs.Tests 106/106, BB.Jobs.OracleStorage.Tests 83/83, Web.Bff.Tests 85/85, Solution.ArchitectureTests 96/96, Sales.Worker.Tests 21/21, Inventory.Worker.Tests 21/21. Frontend not touched.
+
+#### As built (PR 9 review R4, 2026-12-11)
+
+The review's merge check: CI runs the Oracle-backed tests and fails on skips.
+
+- **Job.** `backend-oracle` in `.github/workflows/ci.yml`: Oracle Free 23 (`gvenzl/oracle-free:23-slim-faststart`) as a service container with a health check (`healthcheck.sh`; healthy once the PDB is open and `APP_USER` exists), random admin password, throwaway CI-only users `SALES` (`APP_USER`) and `INVENTORY` (`createAppUser`, as in HOW-TO-RUN.md). `Sales.Api --migrate` (Development settings, Elasticsearch off) migrates `SALES` for `Sales.IntegrationTests`; the other suites create and drop their own prefixed tables. The four projects (`BB.Jobs.OracleStorage.Tests`, `BB.Jobs.Tests`, `BB.Messaging.Tests`, `Sales.IntegrationTests`) run one after another, each writing `TestResults/oracle/<project>.trx` (uploaded as `backend-oracle-test-results`).
+- **Fail on skips.** `.github/scripts/oracle-test-report.py` reads the TRX files, writes a per-project table to the job summary and fails when a project has no TRX, executed nothing, or skipped anything. A new Oracle test project must be added to `ORACLE_TEST_PROJECTS` in the job.
+- **Verification.** The same steps against a fresh local container: 83 + 106 + 44 + 11 executed, 0 skipped, 0 failed (about 160 + 122 + 14 + 10 s). Without the variable, the report fails on the 7 skipped `BB.Messaging.Tests`. The workflow YAML parses; `actionlint` was not available locally.
 
 ---
 
