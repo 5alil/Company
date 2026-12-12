@@ -31,6 +31,9 @@
     <!-- Error ids of failed connection tests (docs/LOGGING-PLAN.md §6). -->
     <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Observability\BB.Observability.csproj" />
     <ProjectReference Include="..\..\..\Audit\src\Platform.Audit.Client\Platform.Audit.Client.csproj" />
+    <!-- Phase I6: the Gateway answers partner queries through Sales' internal gRPC API (D15), over BB.Grpc. -->
+    <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Grpc\BB.Grpc.csproj" />
+    <ProjectReference Include="..\..\..\..\Services\Sales\src\Sales.Contracts\Sales.Contracts.csproj" />
   </ItemGroup>
 
 </Project>

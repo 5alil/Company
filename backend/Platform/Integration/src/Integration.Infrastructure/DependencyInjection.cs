@@ -57,6 +57,9 @@ public static class DependencyInjection
         var database = configuration.GetDatabaseOptions();
 
         // Readiness fails while this pod cannot reach Oracle.
+        // Partner queries reach Sales only from the Gateway (AddIntegrationGateway replaces this one).
+        services.TryAddScoped<global::Integration.Connectors.Abstractions.Internal.ICustomerDirectory, Inbound.Queries.NoCustomerDirectory>();
+
         services.AddPlatformDatabaseReadiness<IntegrationDbContext>(configuration);
         services.AddDbContext<IntegrationDbContext>((sp, options) => options
             .UseOracle(connectionString, oracle =>

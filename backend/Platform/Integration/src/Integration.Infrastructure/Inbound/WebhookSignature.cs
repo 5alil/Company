@@ -51,6 +51,18 @@ public static class WebhookSignature
         return CryptographicOperations.FixedTimeEquals(given, Mac(secret, timestamp, body));
     }
 
+    /// <summary>
+    /// The bytes a query signs in place of a body (§9 "Query"): the UTF-8 of the method in upper case, the path and the
+    /// query string exactly as sent, with nothing between them, e.g. <c>GET/partners/v1/queries/customer-status?taxNumber=300123456700003</c>.
+    /// The signed message is then <c>timestamp + "." + that</c>, as for a webhook.
+    /// </summary>
+    public static byte[] QueryMessage(string method, string pathAndQuery)
+    {
+        ArgumentNullException.ThrowIfNull(method);
+        ArgumentNullException.ThrowIfNull(pathAndQuery);
+        return Encoding.UTF8.GetBytes(method.ToUpperInvariant() + pathAndQuery);
+    }
+
     /// <summary>The timestamp as Unix seconds, or null when it is not one.</summary>
     public static long? ParseTimestamp(string? value) =>
         long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) ? seconds : null;

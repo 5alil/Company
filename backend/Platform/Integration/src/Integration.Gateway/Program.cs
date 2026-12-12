@@ -6,11 +6,13 @@ using Integration.Connectors.Abstractions.Registration;
 using Integration.Connectors.MockPartner;
 using Integration.Infrastructure;
 using Integration.Infrastructure.Inbound;
+using Integration.Infrastructure.Inbound.Queries;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.HttpOverrides;
 
-// Integration.Gateway: the only public Integration host (docs/INTEGRATION-PLAN.md D12): partner webhooks (I5) and, from
-// I6, partner queries, with API key + HMAC (D13). No OpenAPI or Swagger at all; problem bodies carry no detail.
+// Integration.Gateway: the only public Integration host (docs/INTEGRATION-PLAN.md D12): partner webhooks (I5) and partner
+// queries (I6, answered through Sales' internal gRPC API with the Gateway's service token, D15), with API key + HMAC (D13).
+// No OpenAPI or Swagger at all; problem bodies carry no detail.
 var builder = WebApplication.CreateBuilder(args);
 builder.AddPlatformObservability("integration-gateway");
 
@@ -45,5 +47,6 @@ app.UsePlatformObservability();
 app.MapGet("/health", () => TypedResults.Ok(new { status = "ok", service = "integration-gateway" }));
 app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = check => check.Tags.Contains(PlatformHealth.ReadinessTag) });
 app.MapPartnerWebhooks();
+app.MapPartnerQueries();
 
 app.Run();

@@ -15,6 +15,8 @@ builder.Services.AddSingleton<MockPartnerState>();
 // The Gateway, for /admin/send-webhook (the address comes from MockPartner:Webhook:GatewayUrl).
 builder.Services.AddHttpClient(WebhookSender.ClientName);
 builder.Services.AddSingleton<WebhookSender>();
+// ... and for /admin/query-customer (phase I6), the same client, key and secret.
+builder.Services.AddSingleton<QuerySender>();
 builder.Services.AddProblemDetails();
 builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.Converters.Add(new JsonStringEnumConverter(System.Text.Json.JsonNamingPolicy.CamelCase)));
 

@@ -29,6 +29,10 @@ internal sealed class CachedCustomerReadStore(IServiceScopeFactory scopes, Hybri
         string? search, CustomerCursor? after, int pageSize, bool includeTotal, CancellationToken cancellationToken) =>
         source.ListAsync(search, after, pageSize, includeTotal, cancellationToken);
 
+    // Not cached: a partner asking right after a revoke must see it.
+    public Task<IReadOnlyList<Sales.Domain.Customers.TaxNumberStatus>> GetTaxNumberStatusesAsync(string normalizedTaxNumber, CancellationToken cancellationToken) =>
+        source.GetTaxNumberStatusesAsync(normalizedTaxNumber, cancellationToken);
+
     public Task<CustomerDto?> GetByIdAsync(Guid id, CancellationToken cancellationToken) =>
         cache.GetOrCreateAsync<(IServiceScopeFactory Scopes, Guid Id), CustomerDto?>(
             KeyFor(id),

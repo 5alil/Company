@@ -23,8 +23,9 @@ internal sealed class IntegrationMetrics : IDisposable
     public IntegrationMetrics(SyncResilience resilience)
     {
         _calls = _meter.CreateCounter<long>("integration.calls", description: "Calls made or received by Integration, by outcome.");
-        _inbound = _meter.CreateCounter<long>("integration.inbound", description: "Partner webhooks by outcome: on the Gateway "
-            + "Accepted, Duplicate, Unauthorized, RateLimited, TooLarge, Invalid; on the worker Processed, Failed.");
+        _inbound = _meter.CreateCounter<long>("integration.inbound", description: "Partner webhooks and queries by outcome: webhooks on the Gateway "
+            + "Accepted, Duplicate, Unauthorized, RateLimited, TooLarge, Invalid, on the worker Processed, Failed; queries Success, "
+            + "Invalid, Rejected, Unavailable, Timeout, NotConfigured, Unauthorized, Forbidden, RateLimited, TooLarge.");
         _duration = _meter.CreateHistogram<double>("integration.call.duration", unit: "s", description: "Duration of Integration calls.");
         _meter.CreateObservableGauge(
             "integration.circuit.state",

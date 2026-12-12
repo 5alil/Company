@@ -133,6 +133,68 @@ public sealed class WebhookAuthenticatorTests : IDisposable
         Assert.Null(WebhookSignature.ParseTimestamp("12.5"));
     }
 
+    // Phase I6: queries. The partner signs timestamp + "." + method + path + query; a query it may not ask is refused with
+    // its own reason (403), but only once the signature is good.
+    private const string Query = MockPartnerConnector.CustomerStatusQuery;
+    private const string Target = "/partners/v1/queries/customer-status?taxNumber=300123456700003";
+
+    private static WebhookRequest QueryRequest(string query = Query, string target = Target, string signedTarget = Target, string? secret = null)
+    {
+        var timestamp = Timestamp();
+        return new WebhookRequest("pk-1", timestamp, WebhookSignature.Compute(secret ?? Secret, timestamp, WebhookSignature.QueryMessage("get", signedTarget)), query,
+            WebhookSignature.QueryMessage("GET", target), IPAddress.Loopback, InboundKind.Query);
+    }
+
+    [Fact]
+    public async Task A_signed_query_the_partner_may_ask_is_accepted()
+    {
+        _directory.Partner = _directory.Partner with { AllowedQueries = [Query] };
+
+        Assert.True((await Check(QueryRequest())).IsAccepted);
+    }
+
+    [Fact]
+    public async Task A_changed_query_string_or_a_wrong_secret_is_a_bad_signature()
+    {
+        _directory.Partner = _directory.Partner with { AllowedQueries = [Query] };
+
+        Assert.Equal(WebhookRefusal.BadSignature, (await Check(QueryRequest(target: Target + "0"))).Refusal);
+        Assert.Equal(WebhookRefusal.BadSignature, (await Check(QueryRequest(target: Target.Replace("?", "/?", StringComparison.Ordinal)))).Refusal);
+        Assert.Equal(WebhookRefusal.BadSignature, (await Check(QueryRequest(secret: "other"))).Refusal);
+    }
+
+    [Fact]
+    public async Task A_query_not_allowed_is_403_after_a_good_signature_and_401_before()
+    {
+        // Not in the partner's list (the connector declares it).
+        Assert.Equal(WebhookRefusal.QueryNotAllowed, (await Check(QueryRequest())).Refusal);
+
+        // In the partner's list but not declared by its connector.
+        _directory.Partner = _directory.Partner with { AllowedQueries = [Query, "customer-orders"] };
+        Assert.Equal(WebhookRefusal.QueryNotAllowed, (await Check(QueryRequest("customer-orders", "/partners/v1/queries/customer-orders", "/partners/v1/queries/customer-orders"))).Refusal);
+
+        // Unsigned callers learn nothing about which queries exist.
+        Assert.Equal(WebhookRefusal.BadSignature, (await Check(QueryRequest("customer-orders", "/partners/v1/queries/customer-orders", "/x"))).Refusal);
+    }
+
+    [Fact]
+    public async Task An_event_name_is_not_a_query_and_a_query_name_is_not_an_event()
+    {
+        _directory.Partner = _directory.Partner with { AllowedQueries = [Query] };
+
+        Assert.Equal(WebhookRefusal.QueryNotAllowed, (await Check(QueryRequest(Event, "/partners/v1/queries/" + Event, "/partners/v1/queries/" + Event))).Refusal);
+        Assert.Equal(WebhookRefusal.EventNotAllowed, (await Check(Request(eventType: Query))).Refusal);
+    }
+
+    [Fact]
+    public void A_query_signs_the_upper_case_method_then_the_path_and_query_as_sent()
+    {
+        var expected = Convert.ToHexStringLower(HMACSHA256.HashData(
+            Encoding.UTF8.GetBytes(Secret), Encoding.UTF8.GetBytes("1700000000.GET/partners/v1/queries/customer-status?taxNumber=1%202")));
+
+        Assert.Equal("sha256=" + expected, WebhookSignature.Compute(Secret, "1700000000", WebhookSignature.QueryMessage("get", "/partners/v1/queries/customer-status?taxNumber=1%202")));
+    }
+
     private sealed class Directory : IPartnerDirectory
     {
         public PartnerKeyConfig Key { get; set; } = new("pk-1", "acme", Secret, null, null);

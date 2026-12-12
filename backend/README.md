@@ -218,6 +218,18 @@ dotnet run --project Platform/Integration/src/Integration.Api --launch-profile h
   `mock-partner-webhook-dev-secret`). Try it: `POST http://localhost:5099/admin/send-webhook {"taxNumber":"300123456700003"}`
   on the mock partner (it signs and sends; options `reason`, `eventId`, `eventType`, `keyId`, `secret`,
   `timestampOffsetSeconds`, `tamperBody`).
+- **Partner queries** (phase I6, D15): `GET /partners/v1/queries/{queryName}?…` on the Gateway, the same headers and
+  checks, the signature over `timestamp + "." + method + path + query` (no body, no event id). A signed query the partner
+  may not ask → 403 (checked after the signature, so unsigned callers learn nothing); bad parameters → 400 with the
+  connector's reason; path + query over 2 KB → 414. The connector's `IInboundQueryHandler` answers within
+  `Integration:Gateway:QueryTimeout` (5 s); it reaches a business service only through an SDK port
+  (`ICustomerDirectory`), which the Gateway implements over the service's internal gRPC API with its own service token
+  (`ServiceClient` = `integration-gateway`, scope `sales.internal`, `Grpc:Clients:sales` = `dns:///` round-robin over every
+  Sales pod, the partner's deadline passed on). Sales down or too slow → 503 with an `errorId`. One `INT_CALLS` row per
+  query (direction `InboundQuery`). mockpartner's `customer-status` →
+  `sales.internal.v1.SalesInternal/GetCustomerStatusByTaxNumber` → `{ "exists": true, "status": "verified" }` (no other
+  customer data). Try it: `GET http://localhost:5099/admin/query-customer?taxNumber=300123456700003` on the mock partner
+  (options `queryName`, `keyId`, `secret`, `timestampOffsetSeconds`, `tamper`).
 - Sales: `services.AddIntegrationInboundHandler<PartyVerificationRevoked, …>(…)` consumes
   `integration.inbound.party-verification.v1`; every customer with the revoked tax number becomes `Revoked` (audited,
   one realtime change each on `sales.customers`, the customer list refreshes by itself).

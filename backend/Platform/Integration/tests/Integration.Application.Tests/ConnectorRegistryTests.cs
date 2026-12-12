@@ -83,7 +83,16 @@ public sealed class ConnectorRegistryTests
             "declares the inbound event 'party-verification.revoked' but registers no inbound event handler", StringComparison.Ordinal));
     }
 
-    /// <summary>Declares crm.upsert-customer (and mockpartner's inbound event) and registers nothing for them.</summary>
+    [Fact]
+    public void An_inbound_query_without_its_handler_is_a_problem_from_phase_I6()
+    {
+        var missing = Build(s => s.AddConnector<CrmConnector>()).Registry.Validate();
+
+        Assert.Contains(missing, p => p.Contains(
+            "declares the inbound query 'customer-status' but registers no inbound query handler", StringComparison.Ordinal));
+    }
+
+    /// <summary>Declares crm.upsert-customer (and mockpartner's inbound event and query) and registers nothing for them.</summary>
     private sealed class CrmConnector : IConnector
     {
         public ConnectorDescriptor Descriptor { get; } = new MockPartnerConnector().Descriptor with

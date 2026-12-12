@@ -34,7 +34,7 @@ on top of that.
 | `Inventory.Api` | Warehouses | 5071 | Oracle `INVENTORY`, Kafka, Redis |
 | `Inventory.Worker` | Inventory background jobs (Hangfire): message purge, job history purge | 5072 | Oracle `INVENTORY` (+ `HF_*` tables), Kafka, Redis |
 | `Integration.Api` | Third-party connections (management API); capability gRPC on its own port | 5081, gRPC 5084 | Oracle `INTEGRATION`, Kafka, Redis |
-| `Integration.Worker` / `Integration.Gateway` | Async requests to third parties and the inbound pump (phases I4-I5) / partner webhooks (phase I5) | 5082 / 5083 | Oracle `INTEGRATION`, Kafka, Redis |
+| `Integration.Worker` / `Integration.Gateway` | Async requests to third parties and the inbound pump (phases I4-I5) / partner webhooks (phase I5) and queries (phase I6) | 5082 / 5083 | Oracle `INTEGRATION`, Kafka, Redis; the Gateway also Identity and Sales gRPC for queries |
 | `MockPartner` | Fake third party for Integration (Development and CI only) | 5099 | — |
 | Oracle Free 23 | One schema (user) per service | 1521 | — |
 | Kafka (KRaft) + Kafka UI | Events between services | 9092 / UI 8080 | — |
@@ -120,7 +120,7 @@ cd ../frontend && npm install
    dotnet run --project Platform/Audit/src/Audit.Api                                      # :5097
    dotnet run --project Platform/Integration/src/Integration.Api --launch-profile http    # :5081  third parties
    dotnet run --project Platform/Integration/src/Integration.Worker --launch-profile http # :5082  async requests (CRM), inbound pump
-   dotnet run --project Platform/Integration/src/Integration.Gateway --launch-profile http # :5083 partner webhooks
+   dotnet run --project Platform/Integration/src/Integration.Gateway --launch-profile http # :5083 partner webhooks + queries
    dotnet run --project Tools/MockPartner --launch-profile http                           # :5099  fake vendor
    dotnet run --project Platform/Notification/src/Notification.Api --launch-profile http  # :5065  realtime
    dotnet run --project BFF/Web.Bff --launch-profile http                                 # :5016  gateway
@@ -133,7 +133,10 @@ cd ../frontend && npm install
    A verified customer is also sent to the partner CRM through Integration.Worker (the CRM id appears once it has
    answered); without the worker the requests wait in Kafka, or set `Sales:Customers:CrmSync=Off`. A partner's
    "tax number revoked" webhook (try `POST http://localhost:5099/admin/send-webhook {"taxNumber":"<number>"}` on the
-   mock partner) needs Integration.Gateway and Integration.Worker; the customer then shows `Revoked`. Without Audit, changes are queued in each service's outbox
+   mock partner) needs Integration.Gateway and Integration.Worker; the customer then shows `Revoked`. A partner's
+   "customer status" query (try `GET http://localhost:5099/admin/query-customer?taxNumber=<number>` on the mock partner:
+   it signs the query, sends it to the Gateway and shows `{exists, status}`) needs Integration.Gateway, Identity (the
+   Gateway's service token, machine client `integration-gateway`) and Sales (its gRPC port 5086). Without Audit, changes are queued in each service's outbox
    until it runs. Without `Sales.Worker` or `Inventory.Worker` nothing breaks; their recurring jobs (old outbox/inbox
    rows at 02:00 / 02:15 UTC, job history at 02:30 UTC) just wait for them. In Development each applies its service's
    migrations and its Hangfire tables (`HF_*`) on start; `/health`, `/health/ready` and `/metrics` work as on the APIs.

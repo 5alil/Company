@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using BB.Grpc.Client;
 using Integration.Application.Abstractions;
 using Integration.Infrastructure.Invocation;
 using Microsoft.AspNetCore.Builder;
@@ -148,7 +149,10 @@ public static class GatewayExtensions
 {
     /// <summary>
     /// Integration.Gateway only (docs/INTEGRATION-PLAN.md D12): the partner checks, the per-partner rate limit and the
-    /// inbound store. Call after <c>AddIntegrationInfrastructure</c>; map with <see cref="PartnerWebhookEndpoints.MapPartnerWebhooks"/>.
+    /// inbound store; from I6 the partner queries, which reach Sales' internal gRPC API (D15) with the Gateway's service
+    /// token (<c>ServiceClient</c>, scope <c>sales.internal</c>; address in <c>Grpc:Clients:sales</c>). Call after
+    /// <c>AddIntegrationInfrastructure</c>; map with <see cref="PartnerWebhookEndpoints.MapPartnerWebhooks"/> and
+    /// <see cref="Queries.PartnerQueryEndpoints.MapPartnerQueries"/>.
     /// </summary>
     public static IServiceCollection AddIntegrationGateway(this IServiceCollection services, Microsoft.Extensions.Configuration.IConfiguration configuration)
     {
@@ -159,6 +163,16 @@ public static class GatewayExtensions
         services.AddSingleton<PartnerRateLimiter>();
         services.AddSingleton<WebhookAuthenticator>();
         services.AddScoped<InboundReceiver>();
+
+        // Partner queries (phase I6).
+        services.AddOptions<GatewayOptions>()
+            .Validate(o => o.QueryTimeout > TimeSpan.Zero && o.QueryTimeout <= TimeSpan.FromSeconds(30), $"{GatewayOptions.SectionName}:QueryTimeout must be more than 0 and at most 30 s.")
+            .Validate(o => o.MaxQueryLength is >= 256 and <= 8192, $"{GatewayOptions.SectionName}:MaxQueryLength must be 256-8192.")
+            .ValidateOnStart();
+        services.AddScoped<Queries.InboundQueryRunner>();
+        services.AddPlatformGrpcClient<Sales.Contracts.Internal.V1.SalesInternal.SalesInternalClient>(
+            Queries.SalesCustomerDirectory.Target, Queries.SalesCustomerDirectory.Audience, Queries.SalesCustomerDirectory.Scope);
+        services.AddScoped<global::Integration.Connectors.Abstractions.Internal.ICustomerDirectory, Queries.SalesCustomerDirectory>();
         return services;
     }
 }

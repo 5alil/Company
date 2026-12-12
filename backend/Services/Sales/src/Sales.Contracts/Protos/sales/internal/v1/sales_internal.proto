@@ -16,6 +16,25 @@ service SalesInternal {
   rpc Ping(PingRequest) returns (PingResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
+
+  // Whether any customer has this tax number and where it stands with the tax registry (§16 flow 4: a partner's
+  // "customer-status" query through Integration.Gateway). Answers only `exists` and `status`: no other customer data
+  // leaves Sales. A number that is not a valid tax number (3-30 letters, digits or '-') → INVALID_ARGUMENT.
+  rpc GetCustomerStatusByTaxNumber(GetCustomerStatusByTaxNumberRequest) returns (GetCustomerStatusByTaxNumberResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}
+
+// Where a tax number stands with the tax registry (Sales' TaxNumberStatus).
+enum TaxNumberStatus {
+  // No customer has the number (`exists` is false).
+  TAX_NUMBER_STATUS_UNSPECIFIED = 0;
+  // Saved without a registry check.
+  TAX_NUMBER_STATUS_UNVERIFIED = 1;
+  // The registry confirmed it.
+  TAX_NUMBER_STATUS_VERIFIED = 2;
+  // The registry withdrew it later.
+  TAX_NUMBER_STATUS_REVOKED = 3;
 }
 
 message PingRequest {
@@ -30,4 +49,16 @@ message PingResponse {
   string caller = 2;
   google.protobuf.Timestamp served_at = 3;
   string note = 4;
+}
+
+message GetCustomerStatusByTaxNumberRequest {
+  // Any case, spaces around it ignored.
+  string tax_number = 1;
+}
+
+message GetCustomerStatusByTaxNumberResponse {
+  // True when at least one customer has the number.
+  bool exists = 1;
+  // With several customers: VERIFIED when any is verified, else REVOKED when any is revoked, else UNVERIFIED.
+  TaxNumberStatus status = 2;
 }

@@ -24,6 +24,8 @@
     <ProjectReference Include="..\..\..\..\Services\Sales\src\Sales.Infrastructure\Sales.Infrastructure.csproj" />
     <!-- Aliased: both web apps get a public Program (.NET 10); this one is the in-memory vendor. -->
     <ProjectReference Include="..\..\..\..\Tools\MockPartner\MockPartner.csproj" Aliases="mockpartner" />
+    <!-- Phase I6: Sales' real internal gRPC service (SalesInternalGrpcService), hosted on Kestrel in the query tests. -->
+    <ProjectReference Include="..\..\..\..\Services\Sales\src\Sales.Api\Sales.Api.csproj" Aliases="salesapi" />
   </ItemGroup>
 
 </Project>

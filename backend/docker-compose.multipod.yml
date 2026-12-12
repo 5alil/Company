@@ -230,6 +230,11 @@ services:
       dockerfile: Platform/Integration/deploy/Dockerfile.gateway
     environment:
       <<: *integration-env
+      # Partner queries (phase I6) ask Sales' internal gRPC API round-robin over every sales-api replica, with the
+      # integration-gateway machine client (scope sales.internal).
+      ServiceClient__ClientId: integration-gateway
+      ServiceClient__ClientSecret: integration-gateway-dev-secret
+      Grpc__Clients__sales__Address: dns:///sales-api:8081
 
   # The fake third party (backend/Tools/MockPartner): Development only, never deployed. http://mockpartner:8080 inside
   # the network; /admin/* for the test controls. Phase I5: /admin/send-webhook signs and sends its webhooks to the

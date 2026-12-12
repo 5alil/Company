@@ -8,7 +8,7 @@ namespace Integration.Connectors.MockPartner;
 /// <summary>
 /// The connector of the development mock partner (backend/Tools/MockPartner, docs/INTEGRATION-PLAN.md §16). Phase I2
 /// registers its connection tester, I3 the sync handler of <c>party-verification.verify</c>, I4 the async handler of
-/// <c>crm.upsert-customer</c>, I5 the inbound event <c>party-verification.revoked</c>; the inbound query handler comes with I6.
+/// <c>crm.upsert-customer</c>, I5 the inbound event <c>party-verification.revoked</c>, I6 the inbound query <c>customer-status</c>.
 /// </summary>
 public sealed class MockPartnerConnector : IConnector
 {
@@ -41,5 +41,6 @@ public sealed class MockPartnerConnector : IConnector
         services.AddSyncHandler<VerifyRequest, VerifyPartyResult, MockPartnerVerifyHandler>(IntegrationOperations.PartyVerificationVerify);
         services.AddAsyncHandler<UpsertCustomerRequest, UpsertCustomerResult, MockPartnerUpsertCustomerHandler>(IntegrationOperations.CrmUpsertCustomer);
         services.AddInboundEventHandler<MockPartnerRevokedHandler>(RevokedEvent);
+        services.AddInboundQueryHandler<MockPartnerCustomerStatusHandler>(CustomerStatusQuery);
     }
 }

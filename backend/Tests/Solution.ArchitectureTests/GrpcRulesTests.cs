@@ -68,6 +68,8 @@ public partial class GrpcRulesTests
         var grpcPorts = GrpcPorts();
         Assert.Contains(8081, grpcPorts);
         Assert.Contains(5086, grpcPorts);
+        // Integration.Api's local gRPC port (phase I3): partner queries (I6) reach Sales from the Gateway, never the BFF.
+        Assert.Contains(5084, grpcPorts);
 
         foreach (var file in Directory.EnumerateFiles(Path.Combine(BackendRoot, "BFF", "Web.Bff"), "appsettings*.json"))
         {
@@ -82,6 +84,28 @@ public partial class GrpcRulesTests
                 Assert.NotEqual("dns", uri.Scheme);
             });
         }
+    }
+
+    [Fact]
+    public void Web_Bff_deployments_set_no_address_of_a_gRPC_port()
+    {
+        var grpcPorts = GrpcPorts();
+        // The web-bff service of the multipod compose file (up to the next service) and the BFF's Helm values.
+        var compose = File.ReadAllText(Path.Combine(BackendRoot, "docker-compose.multipod.yml"));
+        var start = compose.IndexOf("\n  web-bff:", StringComparison.Ordinal);
+        Assert.True(start >= 0, "web-bff not found in docker-compose.multipod.yml");
+        var next = BffComposeServiceEnd().Match(compose, start + 1);
+        var texts = new List<string> { next.Success ? compose[start..next.Index] : compose[start..] };
+        texts.AddRange(Directory.EnumerateFiles(Path.Combine(BackendRoot, "BFF", "deploy"), "*.yaml", SearchOption.AllDirectories).Select(File.ReadAllText));
+
+        var addresses = texts.SelectMany(t => UrlInText().Matches(t).Select(m => m.Value)).ToList();
+        Assert.All(addresses, address =>
+        {
+            var uri = new Uri(address);
+            Assert.False(grpcPorts.Contains(uri.Port), $"{address} is a gRPC port");
+            Assert.DoesNotContain("-grpc", uri.Host, StringComparison.Ordinal);
+            Assert.NotEqual("dns", uri.Scheme);
+        });
     }
 
     [Fact]
@@ -194,4 +218,10 @@ public partial class GrpcRulesTests
 
     [GeneratedRegex(@"//[^\n]*|/\*.*?\*/", RegexOptions.Singleline)]
     private static partial Regex Comments();
+
+    [GeneratedRegex(@"\n  [a-z0-9-]+:\s*\n")]
+    private static partial Regex BffComposeServiceEnd();
+
+    [GeneratedRegex(@"(https?|dns)://[^\s""',]+")]
+    private static partial Regex UrlInText();
 }

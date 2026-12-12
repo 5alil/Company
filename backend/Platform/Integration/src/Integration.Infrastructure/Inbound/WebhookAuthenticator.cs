@@ -19,10 +19,25 @@ public enum WebhookRefusal
     KeyInactive,
     TimestampOutsideWindow,
     BadSignature,
+
+    /// <summary>A signed query the partner may not ask (or its connector does not declare): 403, not 401.</summary>
+    QueryNotAllowed,
 }
 
-/// <summary>The headers and body of one webhook as received.</summary>
-internal sealed record WebhookRequest(string? KeyId, string? Timestamp, string? Signature, string EventType, ReadOnlyMemory<byte> Body, IPAddress? RemoteAddress);
+/// <summary>What a partner request is: a webhook (<c>/events/{type}</c>) or a query (<c>/queries/{name}</c>).</summary>
+public enum InboundKind
+{
+    Event = 0,
+    Query = 1,
+}
+
+/// <summary>
+/// The headers of one partner request and the bytes it signed: a webhook's raw body, or for a query the UTF-8 of
+/// <c>method + path + query</c> (<see cref="WebhookSignature.QueryMessage"/>). <see cref="EventType"/> is the event type or
+/// the query name.
+/// </summary>
+internal sealed record WebhookRequest(
+    string? KeyId, string? Timestamp, string? Signature, string EventType, ReadOnlyMemory<byte> Body, IPAddress? RemoteAddress, InboundKind Kind = InboundKind.Event);
 
 internal sealed record WebhookCheck(WebhookRefusal Refusal, string? PartnerId, string? ConnectorId, string? KeyId, TimeSpan? RetryAfter)
 {
@@ -30,9 +45,11 @@ internal sealed record WebhookCheck(WebhookRefusal Refusal, string? PartnerId, s
 }
 
 /// <summary>
-/// The Gateway's checks of a partner webhook (docs/INTEGRATION-PLAN.md D13, §9 steps 1-2), cheap ones first: the key
+/// The Gateway's checks of a partner webhook or query (docs/INTEGRATION-PLAN.md D13, §9), cheap ones first: the key
 /// (cached), the partner's rate limit and IP allow-list, partner enabled, event allowed (by the partner and declared by
 /// its connector), key active, timestamp within ±5 minutes, then the HMAC-SHA256 signature compared in constant time.
+/// A query is checked against the partner's allowed queries only after the signature, so an unsigned caller cannot learn
+/// which queries exist, and a signed partner asking for a query it may not ask gets 403 instead of 401.
 /// </summary>
 internal sealed class WebhookAuthenticator(
     IPartnerDirectory directory, PartnerRateLimiter limiter, IConnectorCatalog catalog, IOptions<GatewayOptions> options, TimeProvider time)
@@ -72,9 +89,12 @@ internal sealed class WebhookAuthenticator(
         }
 
         var connector = catalog.Find(partner.ConnectorId);
-        if (!partner.AllowedEvents.Contains(request.EventType, StringComparer.Ordinal)
-            || connector is null
-            || !connector.InboundEvents.Contains(request.EventType, StringComparer.Ordinal))
+        var allowed = request.Kind == InboundKind.Query
+            ? partner.AllowedQueries.Contains(request.EventType, StringComparer.Ordinal) && connector is not null
+                && connector.InboundQueries.Contains(request.EventType, StringComparer.Ordinal)
+            : partner.AllowedEvents.Contains(request.EventType, StringComparer.Ordinal) && connector is not null
+                && connector.InboundEvents.Contains(request.EventType, StringComparer.Ordinal);
+        if (request.Kind == InboundKind.Event && !allowed)
         {
             return Refuse(WebhookRefusal.EventNotAllowed, partner.Id, partner.ConnectorId, key.KeyId);
         }
@@ -94,6 +114,11 @@ internal sealed class WebhookAuthenticator(
         if (!WebhookSignature.Verify(key.Secret, request.Timestamp, request.Body.Span, request.Signature))
         {
             return Refuse(WebhookRefusal.BadSignature, partner.Id, partner.ConnectorId, key.KeyId);
+        }
+
+        if (!allowed)
+        {
+            return Refuse(WebhookRefusal.QueryNotAllowed, partner.Id, partner.ConnectorId, key.KeyId);
         }
 
         return new WebhookCheck(WebhookRefusal.None, partner.Id, partner.ConnectorId, key.KeyId, null);

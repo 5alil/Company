@@ -120,5 +120,8 @@ public sealed class CachedCustomerReadStoreTests : IDisposable
             ByIdReads++;
             return Task.FromResult(_rows.GetValueOrDefault(id));
         }
+
+        public Task<IReadOnlyList<Sales.Domain.Customers.TaxNumberStatus>> GetTaxNumberStatusesAsync(string normalizedTaxNumber, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<Sales.Domain.Customers.TaxNumberStatus>>([]);
     }
 }
