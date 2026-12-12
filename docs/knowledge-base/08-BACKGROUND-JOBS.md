@@ -55,9 +55,12 @@ Reference: `Sales.Worker`, `Sales.Infrastructure/Jobs/SalesJobs.cs`, `Sales.Appl
   retry, cancel), routed by Web.Bff as `/api/jobs/<svc>/...`.
 - Read needs `<Svc>.Jobs.View` or `<Svc>.Jobs.Manage`; actions need `<Svc>.Jobs.Manage`, a **required**
   `Idempotency-Key`, and are audited. The permissions are declared in the API host's manifest.
-- The frontend's **Administration → Background jobs** (`modules/jobs`) shows every service through one generated client;
-  its permission rule is `*.Jobs.View`. Its first page reads `GET /api/jobs/overview` (Web.Bff), which lists **only the
-  workers registered in Web.Bff's `Jobs:Workers`** and only those the user may see.
+- The frontend's **Administration → Background jobs** (`modules/jobs`) shows every service through one generated client.
+  Its route and menu entry open for **`*.Jobs.View` OR `*.Jobs.Manage`** of any service (`anyJobsAccess` in
+  `modules/jobs/permissions.ts`, used by `routes.tsx` and `nav.ts`). Its first page reads `GET /api/jobs/overview`
+  (Web.Bff), which lists **only the workers registered in Web.Bff's `Jobs:Workers`**, and of those only the ones whose
+  read permissions the user holds: the entry's `ViewPermission`, or its `ManagePermission` when set
+  (`JobsOverviewOptions.ReadPermissions`). The buttons then follow each DTO's `actions`.
 
 **Adding a job to an existing worker** needs nothing in Web.Bff: the worker already serves it and the overview already
 lists the service.

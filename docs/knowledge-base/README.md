@@ -125,14 +125,15 @@ request and remove the row there.
 | G7 | code | `npm run generate:feature -- <m> <f> action` creates no test file; `integrations/features/catalog` has no test | 06 §13 |
 | G8 | code | `useCustomersQuery` ignores the `staleTime` returned by `useRealtimeTopic` (`useWarehousesQuery` uses it) | 06 §6 |
 | G10 | code | `frontend/eslint.config.js` names `src/shared/auth/crypto.ts`, which does not exist | 06 §4 |
-| G11 | doc | The root README "Services" table and "Project status" still describe Workflow as scaffolded with no endpoint; see [WORKFLOW-STATUS.md](../WORKFLOW-STATUS.md) for the real state | 11 §6 |
 | G12 | code | `Sales.Contracts/Topics.cs` is an empty non-static placeholder with a TODO (Inventory's is `static class` with constants) | 05 §2 |
 | G14 | code | Payments is a scaffold with no Helm values file | 09 §8 |
 | G15 | code | `EventContractTests.ContractAssemblies` does not list `Integration.Contracts`, and that project has no `Samples/`: the baseline-sample compatibility rule does not cover `integration.requests.v1`, `integration.results.<caller>.v1` or `integration.inbound.<capability>.v1`. Today they are checked only by `Platform.Integration.Client.Tests` (`AsyncClientTests`, `InboundClientTests`) and the live tests | 05 §3 |
 | G16 | code | Identity.Api does not call `VerifyEveryEndpointRequiresAPermission()`: its `/users` endpoints are protected, but its `/account/*` and `/connect/*` endpoints carry no `.AllowAnonymous()` marker, so a new unprotected endpoint there would not stop the start. Notification.Api, Web.Bff and Integration.Gateway do not call it either (their endpoints are covered by the policies of Constitution 6.1) | 04 §2 |
-| G17 | code | Flaky tests seen while verifying this knowledge base, with no code change behind them: `BB.Caching.Tests.TwoHostsTests` setup ("The two hosts did not subscribe to the backplane", 10 s wait on the Testcontainers Redis) failed once in the CI `backend` job of PR #13 and passed in the run before and locally; `frontend/src/modules/jobs/features/service-jobs/service-jobs.test.tsx` ("lists name, kind, schedule …") failed once in a full local `npm test` and passed alone and in the next full run | 10 §2 |
+| G17 | code | Flaky tests seen while verifying this knowledge base, with no code change behind them: `BB.Caching.Tests.TwoHostsTests` setup ("The two hosts did not subscribe to the backplane", 10 s wait on the Testcontainers Redis) failed once in the CI `backend` job of PR #13 and passed in the run before and locally; `frontend/src/modules/jobs/features/service-jobs/service-jobs.test.tsx` ("lists name, kind, schedule …") failed once in a full local `npm test` and passed alone and in the next full run; `Web.Bff.Tests.JobsOverviewTests.A_worker_that_answers_401_or_403_is_forbidden_without_a_warning` failed once in a full local `dotnet test Company.sln -c Release` and passed when `Web.Bff.Tests` was rerun (99/99) | 10 §2 |
+| G18 | doc | [WORKFLOW-STATUS.md](../WORKFLOW-STATUS.md) row 40 says `openapi.json` has 39 paths; the published `backend/Platform/Workflow/docs/api/openapi.json` has 56 (the AsyncAPI counts, 5 topics and 34 messages, match) | 01 §3 |
 
 Rows closed by applying §3 in this knowledge-base PR: G9 (the hand-written `jobsOverview.ts` call is an approved
 exception, [BACKGROUND-JOBS-PLAN.md](../BACKGROUND-JOBS-PLAN.md) §14 J6, now written into
-[06 §5](06-FRONTEND.md#5-calling-the-backend)) and G13 (`frontend/README.md`, a document this PR already changes, was
-corrected).
+[06 §5](06-FRONTEND.md#5-calling-the-backend), and in Constitution 8.3 and `frontend/CLAUDE.md`), G11 (the root
+README's Workflow rows and project status, which this PR already changes, now describe the built service and point to
+WORKFLOW-STATUS) and G13 (`frontend/README.md`, a document this PR already changes, was corrected).

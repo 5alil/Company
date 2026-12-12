@@ -34,7 +34,7 @@ app.UsePlatformAuthentication();
   | A person, through Web.Bff (**default**) | every business API, platform admin API, worker job API | user JWT + `.RequirePermission(...)` |
   | Another of our services | gRPC on port 8081 | service token + `.RequireServiceCaller("<scope>")` (§4) |
   | A partner | `Integration.Gateway` webhooks and queries | partner key + timestamp + HMAC signature, per-partner rate limit (§6 rule 5) |
-  | A browser signing in | `/bff/auth/login`, `token`, `refresh`, `logout`; Identity `/connect/*`, `/account/*` | anonymous; login, token and refresh rate-limited per IP; password + lockout at Identity |
+  | A browser signing in | `/bff/auth/login`, `token`, `refresh`, `logout`; Identity `/connect/*`, `/account/*` | anonymous; rate-limited in Web.Bff per sign-in, session or account, with an IP fallback (§5); password + lockout at Identity |
   | Kubernetes, tooling | `/health`, `/health/ready`, the OpenAPI document (Swagger UI only in Development) | anonymous |
   | Prometheus | `/metrics` | anonymous but answered only to direct requests; a forwarded request gets `404` |
   | The SPA's realtime connection | `/hubs/notification` | user JWT, from the `access_token` query parameter only under `/hubs`; permission per topic |
@@ -145,7 +145,21 @@ API decides. See [06-FRONTEND.md §9](06-FRONTEND.md#9-permissions-in-the-ui).
 - Every `/api/*` route requires a valid access token (`AuthorizationPolicy: default`); the service checks it again.
 - Sign-in endpoints `/bff/auth/login|token|refresh|me|logout`; refresh is single-flight per session; the refresh cookie
   is HttpOnly + Secure + `SameSite=Strict`.
-- Per-IP rate limits on sign-in and refresh, per-user limits on browser error reports (`RateLimiting/`).
+- Rate limits (`RateLimiting/AuthRateLimiting.cs`): fixed windows, counted in the Coordination Redis so a limit holds
+  across pods, over the limit `429` Problem Details with `Retry-After`. A whole office behind one NAT shares one IP, so
+  each sign-in bucket is keyed by what the request carries and falls back to the client IP only when it carries
+  nothing. Defaults below; each comes from `RateLimiting:<Name>`:
+
+  | Policy | Requests | Partition | Without that key | Default |
+  |---|---|---|---|---|
+  | `sign-in` | password posts (`/identity/account/*`, gateway route) | the account (`userName` of the body) | client IP | 10 / min (`SignIn`) |
+  | `sign-in-ip` (global limiter) | password posts | client IP, whatever the account: the credential-stuffing ceiling | — | 300 / min (`SignInPerIp`) |
+  | `sign-in-flow` | `GET /bff/auth/login`, `POST /bff/auth/token` | the `company.signin` cookie of that sign-in (the code exchange carries it) | client IP; `/login` starts a sign-in, so it normally has none | 30 / min (`SignInFlow`); 600 / min per IP (`SignInFlowPerIp`) |
+  | `refresh` | `POST /bff/auth/refresh` | the session (the refresh token in the `company.refresh` cookie) | client IP | 30 / min (`Refresh`) |
+  | `client-errors` | `/bff/client-errors` | the signed-in user | — | 30 / min (`ClientErrors`) |
+
+  The client IP is only right behind a configured trusted proxy (the `ForwardedHeaders` section); outside Development
+  Web.Bff refuses to start without one, or every user would share one bucket.
 - Several pods share state in `Redis:Coordination`; Data Protection keys live in Redis. No sticky sessions.
 - No business logic and no business data in the gateway.
 - `/hubs/*` is proxied by Web.Bff only in local development (Vite → Web.Bff → Notification); in Kubernetes the ingress
@@ -164,14 +178,31 @@ API decides. See [06-FRONTEND.md §9](06-FRONTEND.md#9-permissions-in-the-ui).
 
 Rules:
 
-1. No API returns a secret value after it was set. A one-time answer (a new partner key) sets
-   `Cache-Control: no-store` **and** has no `.WithIdempotency()`: `no-store` only stops browsers and proxies, while the
-   idempotency filter would keep the body on the server for 24 h (Constitution 7.3).
+1. No API returns a secret value after it was set. The only secret ever returned is a new one, once, in the answer
+   that issues it (a new partner key, `CreatePartnerKey`). That endpoint sets `Cache-Control: no-store`, has no
+   `.WithIdempotency()` (an entry in `IdempotencyRulesTests.Exempt`), and its frontend mutation
+   (`useCreatePartnerKeyMutation`) sends no `Idempotency-Key`: `no-store` only stops browsers and proxies, while the
+   idempotency filter would keep the body on the server for 24 h and hand the secret out again on a replay
+   (Constitution 6.6, 7.3). A retry makes a second key, which the operator revokes.
 2. Logs carry `user.id` only; never bodies, headers, tokens, cookies, passwords, connection strings (07-OBSERVABILITY.md).
 3. Never put personal data or secrets in a URL or query string.
 4. Sign-in errors are the same for "unknown user" and "wrong password"; lockout after repeated failures.
-5. Partner webhooks are verified (API key, timestamp window, HMAC signature) by `Integration.Gateway` before anything
-   runs; every refusal is a bare `401`.
+5. Partner requests are verified (API key, timestamp window, HMAC signature, per-partner rate limit) by
+   `Integration.Gateway` before anything runs. Every answer is Problem Details, and none carries our internal reason
+   (a `503` carries only an `errorId` to quote to us):
+
+   | Answer | Webhook `POST /partners/v1/events/{eventType}` | Query `GET /partners/v1/queries/{queryName}` |
+   |---|---|---|
+   | `401` "Unauthorized." | every authentication refusal, with no detail | the same |
+   | `403` | — | a correctly signed query this partner is not allowed to ask |
+   | `429` + `Retry-After` | over the partner's rate limit | the same |
+   | `413` | body over the size limit | — |
+   | `414` | — | query string over 2 KB |
+   | `400` | `X-Partner-Event-Id` missing, body not UTF-8 | a parameter given twice, or parameters the connector refuses |
+   | success / other | `202` with a receipt id; `200` with the same receipt for a repeated event id | `200` with the connector's JSON; `422` refused by the connector (code + `errorId`); `503` + `errorId` when it cannot be answered now |
+
+   Sources: `Integration.Infrastructure/Inbound/PartnerWebhookEndpoints.cs`, `Inbound/Queries/PartnerQueryEndpoints.cs`
+   and the partner-facing [PARTNER-GUIDE.md](../../backend/Platform/Integration/docs/PARTNER-GUIDE.md).
 6. Containers run as non-root with a read-only file system (09-DEPLOYMENT-AND-CONFIG.md).
 
 ## 7. Checklist: a new protected endpoint

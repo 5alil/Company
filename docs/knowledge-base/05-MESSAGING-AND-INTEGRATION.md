@@ -53,10 +53,13 @@ Does the caller need the answer to finish its own request?
         operations: [Read, Describe]
   ```
 
-  Without the literal grant the service builds and its tests pass locally (compose has no ACLs), but after deployment
-  its inbox consumers cannot join the group and read nothing. `KafkaDeployRulesTests`
-  (`Every_service_user_may_use_its_own_groups`) checks both grants for every service's `appsettings.json`, and
-  `Every_consumer_group_in_code_is_a_ClientId_prefix_or_the_configured_group` refuses any other group name.
+  Local Compose does not enforce the production ACLs, so a missing grant does not show when you run the service
+  locally: it shows after deployment, when the inbox consumers cannot join their group and read nothing. The local
+  test run still catches it: `KafkaDeployRulesTests.Every_service_user_may_use_its_own_groups` (in
+  `Solution.ArchitectureTests`, part of `dotnet test Company.sln`) reads `backend/deploy/kafka/kafka-users.yaml` and
+  fails when a service's user has no `<ClientId>-` prefix grant or no grant covering its configured
+  `Kafka:ConsumerGroupId`. `Every_consumer_group_in_code_is_a_ClientId_prefix_or_the_configured_group` refuses any
+  other group name.
 - Auto-creation is off everywhere. *Enforced by:* `KafkaDeployRulesTests`, `KafkaRulesTests`.
 
 ## 3. Events (the contract)

@@ -64,14 +64,13 @@ readiness fixes are listed in [docs/ROUND2-FIXES.md](docs/ROUND2-FIXES.md) and [
 
 | Service | Feature |
 |---|---|
-| **Gateway** (`Web.Bff`, YARP) | Single entry point: routes `/api/sales`, `/api/inventory`, `/api/identity`, `/api/authz`, `/api/audit`, `/api/workflow` and Identity's sign-in pages. Checks the access token on every `/api/*` call. Sign-in endpoints for the SPA (`/bff/auth/login`, `/token`, `/refresh`, `/logout`, `/me`) with the refresh token in an HttpOnly cookie. Per-IP rate limits on sign-in. One Swagger page for every service. Receives browser errors of signed-in users (`POST /bff/client-errors`). |
+| **Gateway** (`Web.Bff`, YARP) | Single entry point: routes `/api/sales`, `/api/inventory`, `/api/identity`, `/api/authz`, `/api/audit`, `/api/workflow` and Identity's sign-in pages. Checks the access token on every `/api/*` call. Sign-in endpoints for the SPA (`/bff/auth/login`, `/token`, `/refresh`, `/logout`, `/me`) with the refresh token in an HttpOnly cookie. Sign-in rate limits per account, sign-in or session, with a per-IP fallback ([04-SECURITY §5](docs/knowledge-base/04-SECURITY-AND-PERMISSIONS.md#5-the-gateway-webbff)). One Swagger page for every service. Receives browser errors of signed-in users (`POST /bff/client-errors`). |
 | **Identity** (`Identity.Api`) | Users and our own OpenID Connect server (OpenIddict on Oracle): authorization code + PKCE, one-time refresh tokens, revoke, discovery and JWKS. Login page support: lockout after failed attempts, forced password change on first sign-in. Users admin API: create (with `Idempotency-Key`), edit, disable / enable, reset password, unlock, list and end sessions. The first administrator is seeded once per release, in the migration Job. Publishes user lifecycle events and security events (`SignInSucceeded`, `SignInFailed`, `UserLockedOut`, `PasswordChanged`, `SessionRevoked`). |
 | **Authorization** (`AuthZ.Api`) | Permission catalog built from the manifests every service publishes (Arabic and English names; removed permissions are marked deprecated). Roles made of permissions, roles given to users (never permissions directly; create and assign take an `Idempotency-Key`), read-only system role **Platform Administrator**. Publishes every user's effective permissions to a compacted topic, so services and the gateway apply a change within about a second, without a new sign-in. |
 | **Audit** (`Audit.Api`) | Append-only store of **data changes** (who changed which record, from which value to which value) from every service, and of Identity's **security events**. Search with filters and keyset paging, one record's details, history of one record, everything done in one request (by correlation / trace id), filter values, user picker. Retention job (2 years by default, deleted in batches), run by one pod per cycle (`IJobLock`). |
 | **Notification** (`Notification.Api`) | Realtime hub (SignalR, `/hubs/notification`) with a Redis backplane, so it runs as many pods. Consumes `notification.realtime.v1` and tells the subscribed browsers "this changed, refetch it"; who may subscribe to a topic comes from each service's topic manifest (`notification.realtime-topics.v1`). |
 | **Background jobs** (`Sales.Worker`, `Inventory.Worker`, `BB.Jobs`) | One job server per business service (Hangfire on the service's own Oracle schema, 2 pods). Recurring housekeeping jobs (old outbox/inbox rows, job history), run history with progress, retries, timeouts and one-runner locks. Management API per worker under `/api/jobs/{service}` (View / Manage permissions, `Idempotency-Key`, audited) and **Administration → Background jobs** in the app: overview of every service, run now / run at, pause / resume, run details, retry / cancel. A killed pod's run resumes on another pod; docs/BACKGROUND-JOBS-PLAN.md. |
-| Files, MasterData, Scheduler, Workflow | Folders reserved, nothing built yet. |
-| **Workflow** (`Workflow.Api`) | The platform's generic workflow engine, being built to [docs/WORKFLOW-PLAN.md](docs/WORKFLOW-PLAN.md). In place so far: the layers, the host (permission manifest, realtime topics, health), the gateway route `/api/workflow`, its Kafka topics and user, and its deploy files. No endpoint yet. |
+| **Workflow** (`Workflow.Api`) | The platform's generic workflow engine ([docs/WORKFLOW-PLAN.md](docs/WORKFLOW-PLAN.md)). Built: the HTTP API under `/api/workflow` (definitions, cases, tasks, jobs, messages, directory, calendars, settings, version moves; published in `backend/Platform/Workflow/docs/api/openapi.json`), Kafka commands in (`workflow.commands.v1`, transactional inbox) and events out through the outbox (`asyncapi.json`), timers and background rounds in the API host, and `Platform.Workflow.Client` for the systems that use it. Not everything is proven: of the 45 points of [docs/WORKFLOW-STATUS.md](docs/WORKFLOW-STATUS.md), 11 are built and tested, 29 built but not proven (open review findings), and 6 not built or missing a promised behaviour (definitions, cases, conditions, voting, read rules per case, the outside scheduler). |
 | Files, MasterData, Scheduler | Folders reserved, nothing built yet. |
 
 ### Building blocks (shared libraries)
@@ -97,7 +96,7 @@ readiness fixes are listed in [docs/ROUND2-FIXES.md](docs/ROUND2-FIXES.md) and [
 |---|---|
 | Shell | Layout with topbar, sidebar and mobile drawer; Arabic by default (RTL) and English; error pages; modules and routes guarded by permissions (`<Can>`, route and sidebar permissions). |
 | Sign-in | Login page (lockout, rate-limit and forced password change messages), silent token refresh, sign-out, "no access yet" page for users with no permissions. The access token lives in memory only (never `localStorage`); a reload gets a new one through the refresh cookie. |
-| Sales / Inventory | Customers and Warehouses screens: table, search, paging (Customers page with a cursor and count once per search), create / edit dialogs (Zod validation, server field errors), delete, and a **History** link to the audit trail of the record. Create forms send an `Idempotency-Key` and keep it while the form is unchanged, so a retry after a timeout never creates twice. Screens refresh by themselves when the data changes (SignalR). |
+| Sales / Inventory | Customers and Warehouses screens: table, search, paging (Customers page with a cursor and count once per search), create / edit dialogs (Zod validation, server field errors), delete, and a **History** link to the audit trail of the record. Create forms send an `Idempotency-Key` and keep it while the form is unchanged, so a retry after a timeout normally gets the first answer back instead of creating twice (the limits of that guarantee: [02-BACKEND §8](docs/knowledge-base/02-BACKEND.md#8-concurrency-idempotency-consistency)). Screens refresh by themselves when the data changes (SignalR). |
 | Administration | Overview, Users, Sessions, Roles (permissions grouped by service), User roles, User permissions (with their source role), Permission catalog. |
 | Audit | Audit log (filters, details panel with old / new values, "everything in this request"), Security events, History of one record. |
 | Errors | Every API call sends a W3C `traceparent`. A `5xx` shows a **reference number** with a copy button; a JavaScript crash of a signed-in user is reported to the gateway and shows its own reference. |
@@ -190,8 +189,14 @@ Key ideas:
     permission cache age, cache hits) to Prometheus. Grafana shows them per service, and alerts fire when the outbox
     backlog or a consumer's lag keeps growing for 5 minutes. See [docs/METRICS.md](docs/METRICS.md).
 - **Safe to retry, safe to run as many pods.**
-  - Create endpoints accept an `Idempotency-Key`: a retried request gets the first answer instead of a second record.
-  - Updates use optimistic concurrency (`409` when someone saved first).
+  - Create endpoints accept an `Idempotency-Key`: a retry with the same key normally gets the first answer instead of a
+    second record. The default path is not exactly-once (a crash between the business commit and the stored answer
+    lets the retry run again); where a duplicate must be impossible the answer is stored in the business transaction
+    (`atomic: true`) or a unique business key decides
+    ([02-BACKEND §8](docs/knowledge-base/02-BACKEND.md#8-concurrency-idempotency-consistency)). The one create
+    without it is a new partner key, whose secret is shown once and never replayed.
+  - Updates use optimistic concurrency: `409` when someone saved first; Integration's management API uses `If-Match`
+    and answers `412` (stale) or `428` (missing).
   - One pod at a time publishes the outbox and runs each background job (row locks in Oracle); seeding runs once per
     release in the migration Job.
 - **Events change without breaking consumers.**
@@ -256,7 +261,7 @@ Company/
 │   │   ├── Authorization/       AuthZ.* + Platform.Authorization.Client
 │   │   ├── Audit/               Audit.*: audit trail store and API + Platform.Audit.Client (change capture)
 │   │   ├── Notification/        Notification.Api (SignalR hub) + Platform.Notification.Client
-│   │   ├── Workflow/            Workflow.*: workflow engine (being built) + Platform.Workflow.Client
+│   │   ├── Workflow/            Workflow.*: workflow engine (state: docs/WORKFLOW-STATUS.md) + Platform.Workflow.Client
 │   │   └── Files, MasterData, Scheduler   (placeholders)
 │   ├── BFF/Web.Bff/             API gateway (YARP) + sign-in endpoints /bff/auth (Auth/, RateLimiting/)
 │   ├── Tests/                   solution-wide tests: architecture, deploy rules, event contracts, building blocks
@@ -300,7 +305,7 @@ Company/
 | `AuthZ.Api` (Authorization) | 5063 | `/api/authz/*` | `AUTHZ` | Working (auth plan phase 3): permission catalog from the services' manifests, roles, user roles; **consumes** user events and manifests, **publishes** every user's effective permissions |
 | `Audit.Api` | 5097 | `/api/audit/*` | `AUDITLOG` | Working ([docs/AUDIT-PLAN.md](docs/AUDIT-PLAN.md) phases A-D): **consumes** audit entries from every service, Identity's security and user events; search, record details, entity history; retention job |
 | `Notification.Api` | 5065 | `/hubs/*` (dev: through Web.Bff; production: ingress straight to it) | — | Working ([docs/CACHING-REALTIME-PLAN.md](docs/CACHING-REALTIME-PLAN.md)): SignalR hub with a Redis backplane; **consumes** `notification.realtime.v1` and pushes "changed" to subscribed browsers |
-| `Workflow.Api` | 5067 | `/api/workflow/*` | `WORKFLOW` | Scaffolded ([docs/WORKFLOW-PLAN.md](docs/WORKFLOW-PLAN.md)): host with its permission manifest, realtime topics and health; gateway route, Kafka topics and deploy files registered; no endpoint yet |
+| `Workflow.Api` | 5067 | `/api/workflow/*` | `WORKFLOW` | Working, partly proven ([docs/WORKFLOW-PLAN.md](docs/WORKFLOW-PLAN.md), [docs/WORKFLOW-STATUS.md](docs/WORKFLOW-STATUS.md)): HTTP API (published OpenAPI document), **consumes** `workflow.commands.v1`, **publishes** case, task, job and definition events through its outbox, timers and background rounds; permission manifest, realtime topics, health |
 | Files, MasterData, Scheduler | — | — | — | Folders reserved |
 
 ### Ports at a glance (local development)
@@ -464,8 +469,8 @@ sequenceDiagram
 | `audit.entries.v1` (12 partitions) | every audited service (`Platform.Audit.Client`, through its outbox) | `AuditEntryRecorded` | `{Service}/{EntityType}/{EntityId}` | `audit-service` (`Audit.Api`) |
 | `notification.realtime.v1` (6 partitions) | Sales, Inventory (`Platform.Notification.Client`, through the outbox) | `RealtimeChange` | `{topic}/{entityId}` | `Notification.Api` |
 | `notification.realtime-topics.v1` (3 partitions, **compacted**) | Sales, Inventory, Workflow | `RealtimeTopicManifest` | service name | `Notification.Api` |
-| `workflow.cases.v1`, `workflow.tasks.v1`, `workflow.jobs.v1` (12 partitions each), `workflow.definitions.v1` (3 partitions) | `Workflow.Api` (through its outbox) | the events of [docs/WORKFLOW-PLAN.md](docs/WORKFLOW-PLAN.md) §6.2; none is published yet | root case id (definitions: definition key) | none yet: the client systems |
-| `workflow.commands.v1` (12 partitions, kept 7 days) | the client systems, each through its own outbox | the commands of the plan's §6.3; none is sent yet | one key per case tree | `workflow-service` (`Workflow.Api`); its consumer is not built yet |
+| `workflow.cases.v1`, `workflow.tasks.v1`, `workflow.jobs.v1` (12 partitions each), `workflow.definitions.v1` (3 partitions) | `Workflow.Api` (through its outbox) | the events of [docs/WORKFLOW-PLAN.md](docs/WORKFLOW-PLAN.md) §6.2, described in `backend/Platform/Workflow/docs/api/asyncapi.json` | root case id (definitions: definition key) | the client systems (`WorkflowEventReader` of `Platform.Workflow.Client`); no service in this repository consumes them yet |
+| `workflow.commands.v1` (12 partitions, kept 7 days) | the client systems, each through its own outbox (`IWorkflowCommands` of `Platform.Workflow.Client`); no service in this repository sends them yet | the commands of the plan's §6.3 | one key per case tree | `workflow-service` (`Workflow.Api`, `WorkflowCommandsConsumer`) |
 
 Every topic has a `<topic>.dlq` twin for messages a consumer gave up on (of the Workflow topics only
 `workflow.commands.v1` so far: the twin of an event topic comes with its first consumer). The partition counts are
@@ -592,7 +597,7 @@ dotnet run --project Services/Inventory/src/Inventory.Api --launch-profile http 
 dotnet run --project Platform/Identity/src/Identity.Api --launch-profile http    # :5061, applies migrations, seeds admin + web-bff client
 dotnet run --project Platform/Authorization/src/AuthZ.Api                        # :5063, applies migrations, seeds the Platform Administrator role
 dotnet run --project Platform/Audit/src/Audit.Api                                # :5097, applies migrations, consumes audit entries and Identity's events
-dotnet run --project Platform/Workflow/src/Workflow.Api                          # :5067, publishes its permission manifest (no endpoint yet)
+dotnet run --project Platform/Workflow/src/Workflow.Api                          # :5067, applies migrations, workflow API + background rounds
 dotnet run --project Platform/Notification/src/Notification.Api --launch-profile http  # :5065 realtime hub
 dotnet run --project BFF/Web.Bff --launch-profile http                           # :5016 gateway + /bff/auth
 ```
@@ -704,7 +709,10 @@ SPA ──/api/* with Bearer──► Web.Bff (checks the token) ──► Sales
 - **Sign-out** (`POST /bff/auth/logout`) revokes the refresh token; Identity ends the whole session.
 - **Login page** (`/login`): lockout message, rate-limit message (`429`), forced password change on first sign-in.
   A signed-in user without permissions sees "no access yet" (see [Permissions](#permissions-auth-plan-phase-3)).
-- **Rate limits** in Web.Bff (per IP): password posts 10/min, starting a sign-in / code exchange 30/min, refresh 30/min.
+- **Rate limits** in Web.Bff, keyed by what the request carries and by client IP only when it carries nothing: password
+  posts 10/min per account under a 300/min per-IP ceiling, starting a sign-in / code exchange 30/min per sign-in
+  (600/min per IP before the sign-in cookie exists), refresh 30/min per session
+  ([04-SECURITY §5](docs/knowledge-base/04-SECURITY-AND-PERMISSIONS.md#5-the-gateway-webbff)).
 - To see a refresh without waiting 15 minutes, start Identity with a short token life: environment variable
   `Identity__Tokens__AccessTokenLifetime=00:02:00`.
 
@@ -732,8 +740,13 @@ names, and the token carries none.
 - AuthZ publishes each user's effective permissions to the compacted topic `authz.effective-permissions.v1`. Every
   service and `Web.Bff` keep them in memory (`Platform.Authorization.Client`), so a change applies within about a
   second, without a new sign-in. Unknown user, missing permission or a cache still loading → `403`.
-- Every endpoint has `.RequirePermission(...)`; a service with an endpoint that has none refuses to start. Reads accept
-  `View` or `Manage`.
+- Every user-facing business and administration endpoint has `.RequirePermission(...)`; reads accept `View` or
+  `Manage`. Other callers have their own policies: service-to-service gRPC, partners, sign-in, the gateway's own
+  endpoints, the realtime hub, health probes, API documents and `/metrics`
+  ([Constitution 6.1](docs/knowledge-base/00-CONSTITUTION.md#article-6-security-by-default)). Sales, Inventory, AuthZ,
+  Audit, Workflow and Integration, and the Sales, Inventory and Integration workers, refuse to start when an endpoint
+  carries none of these markers (`VerifyEveryEndpointRequiresAPermission`); Identity, Notification, Web.Bff and
+  Integration.Gateway do not run that check.
 - The seeded `admin` gets the read-only system role **Platform Administrator** (Identity and Authorization admin
   permissions). In Development it also gets the editable role "Sales and Inventory (local demo)", which lists the four
   Sales/Inventory permissions and the Workflow permissions (`AuthZ:Seed` in `appsettings.Development.json`).
@@ -876,7 +889,11 @@ The binding rules and the full step-by-step recipes are in [`docs/knowledge-base
   - Add a baseline sample payload: `<Svc>.Contracts/Samples/<topic>/<EventType>.json`. Later changes follow
     [docs/EVENT-COMPATIBILITY.md](docs/EVENT-COMPATIBILITY.md) (optional fields only within a version).
 - **New create endpoint:** add `.WithIdempotency()` to it (an architecture test requires it on `Create*` / `Assign*`
-  posts), and send the key from the form with `useIdempotencyKeys()` in the frontend.
+  posts), and send the key from the form with `useIdempotencyKeys()` in the frontend. Decide whether the stored answer
+  must commit with the business write (`atomic: true`). The one exception is an endpoint that returns a one-time secret
+  (today `CreatePartnerKey`): no filter, no key from the frontend, `Cache-Control: no-store` and an entry in
+  `IdempotencyRulesTests.Exempt`, so the secret is never stored or replayed
+  ([Constitution 7.3](docs/knowledge-base/00-CONSTITUTION.md#article-7-data-changes-are-safe-and-traceable)).
 - **New metric:** create it on a `Meter` whose name starts with `Company.`; it is exported automatically. Add panels in
   `backend/deploy/observability/dashboards/make_dashboard.py` and regenerate the dashboard
   ([docs/METRICS.md](docs/METRICS.md)).
@@ -884,11 +901,14 @@ The binding rules and the full step-by-step recipes are in [`docs/knowledge-base
   - Add a route and a cluster in `backend/BFF/Web.Bff/appsettings.json`. Copy the `sales` route, including its transforms.
   - Add its Swagger endpoint in `Web.Bff/Program.cs`.
   - In the service's `Program.cs`, call `AddServiceApiDocs` / `UseGatewayForwardedHeaders` / `MapServiceApiDocs`.
-- **Regenerate frontend clients** after an API change, with the gateway and the service running:
+- **Regenerate a frontend client** after an API change, with Web.Bff and that service running, from `frontend/`:
   ```bash
-  cd frontend && npm run generate:api
+  npm run generate:api -- --project sales
   ```
-  For a new service, first add it to `orval.config.ts`.
+  The project names are the keys of `orval.config.ts`; for a new service, first add it there. `npm run generate:api`
+  without `--project` regenerates every client and needs every enabled OpenAPI source running, including
+  `Sales.Worker` for the `jobs` project: see
+  [06-FRONTEND §5](docs/knowledge-base/06-FRONTEND.md#5-calling-the-backend).
 - **New frontend module or feature:**
   ```bash
   npm run generate:module -- <name>
@@ -920,9 +940,11 @@ The binding rules and the full step-by-step recipes are in [`docs/knowledge-base
     `Idempotency-Key` on creates, metrics with a dashboard and alerts, event compatibility rules with contract tests.
 - **Not built yet:**
   - **Corporate SSO** (OIDC / SAML, users created on first sign-in): auth plan phase 6.
-  - **Other services:** Payments is a scaffold; Files, MasterData, Notification and Scheduler are reserved folders.
-  - **Workflow:** scaffolded and registered (gateway, Kafka, deploy, permissions); its engine and endpoints are still
-    to be built ([docs/WORKFLOW-PLAN.md](docs/WORKFLOW-PLAN.md) §12).
+  - **Other services:** Payments is a scaffold; Files, MasterData and Scheduler are reserved folders.
+  - **Workflow:** the engine, its API, Kafka commands and events are built, and the service ran on the development
+    cluster; it is not ready for production use. Open: the defects of review round 1, voting, read rules per case, the
+    outside scheduler that starts the rounds (it waits for the Scheduler service), and no business service uses it yet.
+    State per point: [docs/WORKFLOW-STATUS.md](docs/WORKFLOW-STATUS.md).
   - Open items of each plan: [AUDIT-PLAN §14](docs/AUDIT-PLAN.md#14-still-open), [LOGGING-PLAN §14](docs/LOGGING-PLAN.md#14-still-open).
 - **Not verified yet in a real cluster:** a fresh Strimzi install, several replicas of every service with pods killed
   under traffic, and the Helm chart rendered and installed. The local development Kafka is a single broker

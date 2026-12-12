@@ -7,10 +7,22 @@ How backend code is written, layer by layer. The reference is **Sales → Custom
 
 ## 1. Service skeleton
 
-Every business service, and every platform service that owns data, has exactly this shape. Create empty folders with
-a `.gitkeep`; do not invent other top-level folders. A platform service with no data of its own (Notification) has only
-`<Svc>.Api`, `<Svc>.Contracts` and `Platform.<Svc>.Client`; the other recorded platform differences are in
-[01 §2.1](01-ARCHITECTURE.md#21-which-template-applies-where).
+Sales is the base template. A **business service** has exactly this shape. A **platform service that owns data**
+starts from it and keeps its five principal layers (`Domain`, `Contracts`, `Application`, `Infrastructure`, `Api`) and
+their dependency direction (Constitution 4.1), but its full list of projects may carry recorded extensions:
+
+- **Integration** adds `Integration.Gateway` (the partner-facing host on its own address),
+  `Integration.Connectors.Abstractions` (the connector SDK) and one `Integration.Connectors.<Vendor>` project per third
+  party (today `Integration.Connectors.MockPartner`). The authoritative references are `backend/Platform/Integration/src/`,
+  `Solution.ArchitectureTests/IntegrationRulesTests.cs` (connectors reference only the SDK and the contracts, only the
+  Integration hosts reference connectors) and [INTEGRATION-PLAN.md](../INTEGRATION-PLAN.md) §4 and §6.
+- A platform service with no data of its own (**Notification**) has only `<Svc>.Api`, `<Svc>.Contracts` and
+  `Platform.<Svc>.Client`.
+- The other recorded platform differences (**Audit**, **Workflow**) are in
+  [01 §2.1](01-ARCHITECTURE.md#21-which-template-applies-where).
+
+Create empty folders with a `.gitkeep`; do not invent other top-level folders. A project kind that none of these has is
+a decision (Constitution Article 12), not a copy of an extension.
 
 ```
 backend/Services/<Svc>/                      (or backend/Platform/<Svc>/)
@@ -27,7 +39,9 @@ backend/Services/<Svc>/                      (or backend/Platform/<Svc>/)
 │   ├── <Svc>.Application/
 │   ├── <Svc>.Infrastructure/
 │   ├── <Svc>.Api/
-│   └── <Svc>.Worker/                        only with background jobs (08-BACKGROUND-JOBS.md)
+│   ├── <Svc>.Worker/                        only with background jobs (08-BACKGROUND-JOBS.md)
+│   └── Platform.<Svc>.Client/               platform services only: what callers reference
+│   (Integration also: Integration.Gateway/, Integration.Connectors.Abstractions/, Integration.Connectors.<Vendor>/)
 └── tests/
     ├── <Svc>.Domain.Tests/
     ├── <Svc>.Application.Tests/
@@ -36,8 +50,7 @@ backend/Services/<Svc>/                      (or backend/Platform/<Svc>/)
     └── <Svc>.Worker.Tests/                  only with a worker
 ```
 
-Plus: `backend/<Svc>.slnf` (solution filter), the projects in `Company.sln`, and a platform service also ships
-`src/Platform.<Svc>.Client/` for its callers. The full reference tree is in
+Plus: `backend/<Svc>.slnf` (solution filter) and the projects in `Company.sln`. The full reference tree is in
 [`SCAFFOLD-REVIEW.md`](../../SCAFFOLD-REVIEW.md): check every new folder against it.
 
 ### Inside each project
@@ -205,7 +218,7 @@ public static class CustomerErrors
 |---|---|---|
 | `Validation` | 400 | Bad input; set `field` |
 | `NotFound` | 404 | The resource does not exist |
-| `Conflict` | 409 | Uniqueness, stale version, wrong state |
+| `Conflict` | 409 | Uniqueness, stale version, wrong state (Integration's management API answers a stale version with `412`, §8) |
 | `Unprocessable` | 422 | Well-formed but refused on its merits (often by a third party) |
 | `Unavailable` | 503 | A dependency did not answer; carry the `errorId` that was logged |
 
@@ -306,7 +319,7 @@ public static class CustomerEndpoints
         var group = app.MapGroup("/customers").WithTags("Customers");
 
         group.MapPost("/", CreateCustomer)
-            .WithIdempotency()                                   // every Create*/Assign* POST (Constitution 7.3)
+            .WithIdempotency()                                   // every Create*/Assign* POST, unless it returns a one-time secret (Constitution 7.3)
             .WithName("CreateCustomer")                          // operationId → generated TS function name
             .WithSummary("Create a customer")
             .WithDescription("... every status code and what it means ...")
@@ -343,7 +356,7 @@ Rules:
    | List | `GET /things` | `200` with `CursorPage<T>` or `PagedResult<T>` |
    | Get one | `GET /things/{id:guid}` | `200` |
    | Create | `POST /things` + `.WithIdempotency()` | `201 Created` with location and the DTO |
-   | Update (replace) | `PUT /things/{id:guid}` with `version` in the body | `200` with the DTO |
+   | Update (replace) | `PUT /things/{id:guid}` with `version` in the body | `200` with the DTO; `409` when the version is stale (Integration: `If-Match`, §8) |
    | Delete | `DELETE /things/{id:guid}` | `204` |
    | Action on a resource | `POST /things/{id:guid}/<verb>` (`/enable`, `/replay`, `/cancel`) | `200` / `204` |
    | Bulk / operator action | `POST /things/<verb>` (`/republish`) | `202` / `200` |
@@ -394,8 +407,19 @@ holds no business code.
 
 - **Optimistic concurrency** for every aggregate edited in a form: implement `IVersioned`, map `Version` to
   `ROW_VERSION` with `.IsConcurrencyToken()`, run `Concurrency.Check(entity, command.Version)` first in the update
-  handler, return `Version` in the DTO. A lost race at save time also becomes `409 Concurrency.Conflict`.
-- **Idempotency** for every create and assign POST: `.WithIdempotency()` (BB.Web
+  handler, return `Version` in the DTO. A lost race at save time also becomes `409 Concurrency.Conflict`. This is the
+  reference wire contract (Sales, Inventory): the version travels in the request body.
+
+  **Integration's management API** is the recorded second contract (`Integration.Api/Http/Preconditions.cs`,
+  [INTEGRATION-PLAN.md](../INTEGRATION-PLAN.md) §11). Answers that carry a record carry its `ETag` (the quoted
+  version); a change sends it back in `If-Match`. A stale `If-Match` answers `412 Precondition Failed` (code
+  `Concurrency.Conflict`), a missing one on a route that requires it `428 Precondition Required`, a malformed one `400`.
+  Each route declares its rule with `.WithIfMatch()`; check it before generalizing: `PUT /partners/{id}` (`PutPartner`)
+  and `SetBinding` use `.WithIfMatch(required: false)` because a request without the header creates the record, while
+  an existing record still needs it (`428`). Do not mix the two contracts in one service; a new business service uses
+  the reference.
+- **Idempotency** for every create and assign POST except one that returns a one-time secret (below):
+  `.WithIdempotency()` (BB.Web
   `Idempotency/IdempotencyEndpointExtensions.cs`). The key is scoped to user + path; a repeat gets the first answer back
   for 24 h (`Idempotent-Replayed: true`); the same key with another body is `422`; the same key while the first request
   runs is `409 idempotency.in-progress` with `Retry-After`. Needs `services.AddIdempotencyStore<TDbContext>(configuration)`
@@ -403,20 +427,24 @@ holds no business code.
 
   | Decision | Default | Change it when | How |
   |---|---|---|---|
-  | Is the header **required**? | No: a request without it runs normally | An operator action must never run twice by accident (job actions, Integration's management POSTs) | `.WithIdempotency(required: true)`; Integration: `WithRequiredIdempotencyKey()` |
-  | May the **response be stored**? | Yes: the body (up to 64 KB) is kept for replay | The response holds a secret shown once: leave the filter off (only `CreatePartnerKey` today) and describe the endpoint as not idempotent | Entry with reason in `IdempotencyRulesTests.Exempt`; keep `Cache-Control: no-store` |
+  | Is the header **required**? | No: a request without it skips the filter entirely (no claim, no replay; a retry runs again) | An operator action must never run twice by accident (job actions, Integration's management POSTs) | `.WithIdempotency(required: true)` (`400` without it); Integration: `WithRequiredIdempotencyKey()` |
+  | May the **response be stored**? | Yes: the first answer that is not `5xx`, `408` or `429` is kept 24 h. The default path keeps a body of at most 64 KB (a larger one is not stored and the claim is released); the atomic path stores the body whatever its size | The response holds a secret shown once: leave the filter off (only `CreatePartnerKey` today), send no key from the frontend, and describe the endpoint as not idempotent | Entry with reason in `IdempotencyRulesTests.Exempt`; keep `Cache-Control: no-store` |
   | Must the **business write and the replay record commit atomically**? | No | A duplicate would do harm, and every write of the endpoint goes to the service's own `DbContext` | `.WithIdempotency(required, atomic: true)` (Workflow's endpoints), or a business uniqueness rule |
 
   **The failure window of the default path.** The filter first claims the key, then runs the endpoint (whose handler
   commits its own transaction), then stores the response in a second write. If the business write commits but storing
   the response fails (the error is logged and the claim released), the endpoint answers `5xx` after its commit, or the
   pod dies before the response is stored, then a retry with the same key **runs the work again** (at once, or once the
-  stale claim expires). A `5xx`, `408`, `429` or a body over 64 KB is never stored, for the same effect. So the default
-  path protects against double submits and lost answers in the normal case, not against every crash.
+  stale claim expires). On the default path a `5xx`, `408`, `429` or a body over 64 KB is never stored, for the same
+  effect. So reusing the key after a timeout normally returns the first answer, but the default path does **not**
+  guarantee that the work ran exactly once: it protects against double submits and lost answers in the normal case,
+  not against every crash. (`BB.Web/Idempotency/IdempotencyEndpointExtensions.cs`, `InvokeAsync`.)
 
   **The atomic variant** (`atomic: true`, `IAtomicIdempotency` registered by `AddIdempotencyStore`) opens one database
   transaction on the service's `DbContext`, locks the claim row, runs the endpoint and stores the response in that same
-  transaction: either both commit or neither does. It fits only when the handler's writes (outbox rows included) all go
+  transaction: either both commit or neither does. It has no 64 KB cap (`ExecuteAtomicAsync`;
+  `IdempotencyTests.Atomic_replay_survives_a_failed_save_boundary_and_keeps_a_large_body` replays a 70,000-character
+  body after a failed save). It fits only when the handler's writes (outbox rows included) all go
   through that `DbContext` and the handler calls nothing outside it that cannot be repeated.
   **A business uniqueness rule** (a unique index on a business key, such as Workflow's open case per `businessKey` or a
   job receipt per `JobId`) is the guarantee that does not depend on the HTTP layer at all; prefer it when the domain has

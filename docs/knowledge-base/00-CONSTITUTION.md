@@ -96,8 +96,10 @@ rules: [docs/EVENT-COMPATIBILITY.md](../EVENT-COMPATIBILITY.md).
 
 ## Article 4. Layers inside a service
 
-4.1 Every service that has business data has the same layers and the same dependency direction (a service with no
-data, such as Notification, has only its `Api`, `Contracts` and client projects):
+4.1 Every service that has business data has the same principal layers and the same dependency direction (a service
+with no data, such as Notification, has only its `Api`, `Contracts` and client projects). This is a baseline, not the
+full project list: a platform service may add recorded projects around it, such as Integration's gateway host and
+connectors ([02 §1](02-BACKEND.md#1-service-skeleton), [01 §2.1](01-ARCHITECTURE.md#21-which-template-applies-where)):
 
 ```
 Api ─► Application ─► Domain ─► BB.Domain
@@ -145,8 +147,8 @@ permission: `.RequirePermission(...)`. The only other policies are these, each b
 |---|---|---|---|
 | User-facing API (**the default**) | the SPA through Web.Bff, with the user's token | JWT (`BB.Security`) + `.RequirePermission(...)` | every `*.Api` / `*.Worker` HTTP endpoint |
 | Internal gRPC | another of our services | service token with a scope: `.RequireServiceCaller("<svc>.internal")`; no gateway route or ingress reaches the gRPC port | `MapPlatformGrpcService<T>()` |
-| Partner webhook or query | a registered partner | `X-Partner-Key` + timestamp window + HMAC signature, per-partner rate limit, every refusal a bare `401`; only on `Integration.Gateway`'s own host | `PartnerWebhookEndpoints`, `PartnerQueryEndpoints` |
-| Sign-in and token lifecycle | a browser without a valid token yet | `.AllowAnonymous()` + per-IP rate limit on `/bff/auth/login`, `token`, `refresh`; `/bff/auth/logout` anonymous so an expired session can still sign out; Identity's OpenID Connect endpoints and `/account/*` (password check, lockout) | `Web.Bff/Auth/AuthEndpoints.cs`, `Identity.Api/Endpoints/Connect`, `Account` |
+| Partner webhook or query | a registered partner | `X-Partner-Key` + timestamp window + HMAC signature and a per-partner rate limit, only on `Integration.Gateway`'s own host. Problem Details answers that never carry our internal reason: a failed authentication is a generic `401`; a signed query the partner may not ask is `403`; over the limit `429` with `Retry-After`; webhook input errors `400` / `413`; a query string over 2 KB `414` ([04 §6](04-SECURITY-AND-PERMISSIONS.md#6-secrets-and-sensitive-data) rule 5) | `PartnerWebhookEndpoints`, `PartnerQueryEndpoints` |
+| Sign-in and token lifecycle | a browser without a valid token yet | `.AllowAnonymous()` + Web.Bff rate limits, each with its own partition: `/bff/auth/login` per IP, `/bff/auth/token` per sign-in cookie (IP without one), `/bff/auth/refresh` per session (IP without one), password posts per account (IP without one) under a per-IP ceiling ([04 §5](04-SECURITY-AND-PERMISSIONS.md#5-the-gateway-webbff)); `/bff/auth/logout` anonymous so an expired session can still sign out; Identity's OpenID Connect endpoints and `/account/*` (password check, lockout) | `Web.Bff/Auth/AuthEndpoints.cs`, `Web.Bff/RateLimiting/AuthRateLimiting.cs`, `Identity.Api/Endpoints/Connect`, `Account` |
 | Liveness, readiness, OpenAPI document | Kubernetes, tooling | anonymous; `/health` excluded from the API document; Swagger UI only in Development | `/health`, `/health/ready`, `MapServiceApiDocs` |
 | Metrics | Prometheus inside the cluster | answered only to a direct request: any forwarding header gives `404`, so never through the ingress or Web.Bff | `/metrics` (`PlatformMetrics.ScrapePath`) |
 | Realtime hub | the SPA | user token (`[Authorize]`), query-string token only under `/hubs` (Article 3.3), permission check per topic subscription | `Notification.Api` |
@@ -172,8 +174,10 @@ by the service that enforces them, with English **and** Arabic names, and the sa
 6.5 Fail closed: no token → `401`; no permission, unknown user or cold permission cache → `403`.
 
 6.6 Secrets (passwords, keys, client secrets, connection strings of real environments) MUST NOT be committed,
-logged, cached, returned by an API or put in a URL. Development throwaway values live only in
-`appsettings.Development.json`.
+logged, cached, put in a URL or returned by an API. One exception: an endpoint that **issues** a new secret returns it
+once, in its creation answer, and never again (today only `CreatePartnerKey`: `Cache-Control: no-store`, no
+idempotency filter, no key sent by the frontend; Article 7.3). No API returns an existing secret, and none lets a
+secret be read back after it was set. Development throwaway values live only in `appsettings.Development.json`.
 
 6.7 The access token lives in memory in the browser, never in `localStorage`; the refresh token lives only in an
 HttpOnly cookie set by `Web.Bff`.
@@ -184,10 +188,18 @@ HttpOnly cookie set by `Web.Bff`.
 realtime messages commit together.
 
 7.2 Every aggregate a person edits in a form implements `IVersioned`; update handlers run `Concurrency.Check(...)` first,
-and the row version is the EF concurrency token. A stale edit answers `409`, never a silent overwrite.
+and the row version is the EF concurrency token. A stale edit is refused, never silently overwritten. Two wire
+contracts exist ([02 §8](02-BACKEND.md#8-concurrency-idempotency-consistency)): the reference (Sales, Inventory) sends
+`Version` in the request body and answers `409 Concurrency.Conflict`; Integration's management API sends the loaded
+version in `If-Match` and answers `412` when it is stale and `428` when a route that requires it gets none. A new
+business service follows the reference. The screen shows the conflict, reloads the record and lets the person make the
+change again on its current version.
 
 7.3 Every `Create*` / `Assign*` POST takes an `Idempotency-Key` (`.WithIdempotency()`), and the frontend sends one with
-`useIdempotencyKeys()`. Three things are decided for each such endpoint ([02 §8](02-BACKEND.md#8-concurrency-idempotency-consistency)):
+`useIdempotencyKeys()`, **except** an endpoint that issues a one-time secret (only `CreatePartnerKey` today): it has
+no filter and its frontend mutation sends no key, because a replayed answer would disclose the secret a second time
+(see the second decision below). Three things are decided for each create endpoint
+([02 §8](02-BACKEND.md#8-concurrency-idempotency-consistency)):
 
 - **Is the header required?** Optional by default; `.WithIdempotency(required: true)` (Integration:
   `WithRequiredIdempotencyKey()`) for operator actions that must never run twice by accident.
@@ -222,7 +234,10 @@ generators (`npm run generate:module`, `npm run generate:feature`), never by han
 boundaries (`npm run lint`).
 
 8.3 The backend is called only through the generated orval clients, wrapped in React Query hooks in the feature's
-`api/` folder. Nobody edits `src/shared/api/generated/`.
+`api/` folder. Nobody edits `src/shared/api/generated/`. One approved exception: the call to Web.Bff's own
+`GET /api/jobs/overview` is written by hand (`modules/jobs/shared/api/jobsOverview.ts`), because Web.Bff publishes no
+OpenAPI document for it ([06 §5](06-FRONTEND.md#5-calling-the-backend)). Every service API still uses a generated
+client.
 
 8.4 Every visible text goes through i18n, in Arabic (the default, RTL) and English. Styles use the shared tokens and
 logical properties only (no `left` / `right`). *Enforced by:* stylelint.

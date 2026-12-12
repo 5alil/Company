@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1700" height="1832" viewBox="0 0 1700 1832" font-family="Segoe UI, system-ui, -apple-system, Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1700" height="1852" viewBox="0 0 1700 1852" font-family="Segoe UI, system-ui, -apple-system, Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
   <title id="title">Company: full platform architecture</title>
-  <desc id="desc">Browser and operator tools on top; the edge (ingress and the Web.Bff gateway) below them; the business services (Sales, Inventory, each with a background-jobs worker) and platform services (Identity, Authorization, Audit, Notification) in the middle; Kafka with every topic, its producers and consumers below the services; the Integration service (Api, Worker, Gateway, connectors to third parties) below Kafka; Oracle, Redis (Valkey) and Elasticsearch with Kibana at the bottom; Prometheus and Grafana scraping every service's /metrics below them.</desc>
+  <desc id="desc">Browser and operator tools on top; the edge (ingress and the Web.Bff gateway) below them; the business services (Sales, Inventory, each with a background-jobs worker) and platform services (Identity, Authorization, Audit, Notification) in the middle; Kafka with every topic, its producers and consumers below the services; the Integration service (Api, Worker, Gateway, connectors to third parties) below Kafka; Oracle, Redis (Valkey) and Elasticsearch with Kibana at the bottom; Prometheus and Grafana scraping every service's /metrics below them. Workflow has no box of its own: it appears as the /api/workflow gateway route, the WORKFLOW schema and a producer of the audit and notification topics.</desc>
   <defs>
     <marker id="a-http" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
@@ -12,7 +12,7 @@
       <path d="M0,0 L10,5 L0,10 z" fill="#ea580c"/>
     </marker>
   </defs>
-  <rect x="0.5" y="0.5" width="1699" height="1831" rx="16" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="0.5" y="0.5" width="1699" height="1851" rx="16" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
   <text x="40" y="46" font-size="22" font-weight="700" fill="#0f172a">Company · full platform architecture</text>
   <text x="40" y="70" font-size="13" fill="#475569">Synchronous HTTP through one gateway · asynchronous integration through Kafka · shared state in Redis · logs in Elasticsearch · metrics in Prometheus · one Oracle schema per service</text>
   <line x1="40" y1="102" x2="76" y2="102" stroke="#475569" stroke-width="2" marker-end="url(#a-http)"/>
@@ -72,7 +72,7 @@
   <text x="418" y="442" font-size="11.5" fill="#5b21b6">• Routes /api/&lt;service&gt;/* (prefix stripped)</text>
   <text x="418" y="461" font-size="11.5" fill="#5b21b6">• Checks the access token on every /api/*</text>
   <text x="418" y="480" font-size="11.5" fill="#5b21b6">• Sign-in endpoints /bff/auth/* (login, token, refresh, me)</text>
-  <text x="790" y="442" font-size="11.5" fill="#5b21b6">• Per-IP sign-in rate limits, shared across pods</text>
+  <text x="790" y="442" font-size="11.5" fill="#5b21b6">• Sign-in limits per account / sign-in / session</text>
   <text x="790" y="461" font-size="11.5" fill="#5b21b6">• Refresh single-flight across pods</text>
   <text x="790" y="480" font-size="11.5" fill="#5b21b6">• /bff/client-errors → browser errors in ES</text>
   <rect x="418" y="492" width="126" height="20" rx="10" fill="#fee2e2" stroke="#ef4444" stroke-width="1"/>
@@ -359,5 +359,6 @@
   <text x="56" y="1752" font-size="11.2" fill="#115e59">• Every service and Web.Bff serve /metrics (OpenTelemetry), only to direct requests: never through the ingress or Web.Bff · k8s: one ServiceMonitor per service</text>
   <text x="56" y="1768" font-size="11.2" fill="#115e59">• Requests per route, runtime, Oracle pool vs max, outbox backlog and age, Kafka consumer lag, permission cache age, cache hit ratio · alerts: backlog or lag growing 5 min</text>
   <text x="40" y="1798" font-size="11" fill="#64748b">Shared building blocks in every service: BB.Domain · BB.Application · BB.Web · BB.Messaging (outbox / inbox) · BB.Security (JWT) · BB.Observability · BB.Redis · BB.Caching · BB.Grpc · BB.Jobs (workers) · Platform.Authorization / Audit / Notification clients</text>
-  <text x="40" y="1817" font-size="11" fill="#64748b">Not drawn: Workflow.Api :5067 (cases, tasks, timers, jobs; schema WORKFLOW; topics workflow.cases/tasks/jobs/definitions/commands.v1, see WORKFLOW-STATUS.md) and the Sales / Inventory workers. Also in the repo: Payments.Api (scaffold); Files, MasterData, Scheduler (reserved).</text>
+  <text x="40" y="1817" font-size="11" fill="#64748b">Workflow.Api :5067 (cases, tasks, timers, jobs) has no box: it is drawn only as the /api/workflow route, the WORKFLOW schema and a producer of audit.entries.v1 and the notification topics.</text>
+  <text x="40" y="1836" font-size="11" fill="#64748b">Not drawn: its own topics workflow.cases / tasks / jobs / definitions / commands.v1 (see WORKFLOW-STATUS.md). Also in the repo: Payments.Api (scaffold); Files, MasterData, Scheduler (reserved).</text>
 </svg>

@@ -152,7 +152,9 @@ Never:
    }
    ```
 
-5. Mutation hook (creates always send an idempotency key; [Constitution 7.3](00-CONSTITUTION.md#article-7-data-changes-are-safe-and-traceable)):
+5. Mutation hook (a create sends an idempotency key; the one exception is a create that returns a one-time secret,
+   `useCreatePartnerKeyMutation`, which sends none on purpose:
+   [Constitution 7.3](00-CONSTITUTION.md#article-7-data-changes-are-safe-and-traceable)):
 
    ```ts
    export function useCreateCustomerMutation() {
@@ -187,7 +189,9 @@ Screens refresh themselves when data changes elsewhere. No data travels over the
   `<Svc>RealtimeTopics` (`'sales.customers'`, `'inventory.warehouses'`).
 - Use `useRealtimeTopic(topic, [keysToInvalidate])` inside the query hook and pass its `staleTime` to `useQuery`.
 - `forbidden` / `unknown` answers are not errors.
-- The hub address is `env.VITE_REALTIME_HUB_URL` (default `/hubs/notification`), on the SPA's own origin. Locally Vite
+- The hub address comes from the environment variable `VITE_REALTIME_HUB_URL` (default `/hubs/notification`), which
+  `shared/config/env.ts` exposes as `env.realtimeHubUrl`; `shared/realtime/connection.ts` builds the connection with
+  `.withUrl(env.realtimeHubUrl, ...)`. It is a path on the SPA's own origin. Locally Vite
   proxies `/hubs` to Web.Bff, which forwards it to Notification; in Kubernetes the ingress sends `/hubs` straight to
   Notification ([Constitution 3.3](00-CONSTITUTION.md#article-3-how-services-talk)). The SignalR client passes the
   access token as the `access_token` query parameter, the only place a token goes into a URL; never do that anywhere
@@ -208,7 +212,13 @@ Screens refresh themselves when data changes elsewhere. No data travels over the
    into camelCase form fields and replaces known `codes` with i18n keys (`{ 'Customer.Email.Taken': ... }`). If no field
    error applies, the dialog shows `<ErrorAlert>` as `formError`.
 4. Update forms send back the `version` they loaded. A `409 Concurrency.Conflict` is shown with the common conflict
-   message and the data is reloaded.
+   message and the data is reloaded. The Integrations module follows its API's other contract
+   ([02 §8](02-BACKEND.md#8-concurrency-idempotency-consistency)): it sends the loaded version as `If-Match`
+   (`ifMatch(version)` in `modules/integrations/shared/lib/requests.ts`), and `isStale` treats a `412` and a
+   `409 Concurrency.Conflict` alike; `ActionError` shows "changed by someone else" with a **Reload** button
+   (`connection.test.tsx`: "says the connection was changed by someone else on 412 and reloads it"). With either
+   contract: show the conflict, reload the current record, and let the person repeat the change on its current
+   version. Never resend automatically with the new version: that is the silent overwrite the check exists to stop.
 5. Create forms keep their idempotency key while the form is unchanged (`useIdempotencyKeys`), and keep it after a
    lost answer (network error, `5xx`), so pressing Save again after a timeout normally gets the first request's answer
    back instead of creating a second record. It is not an absolute guarantee: on the default server path a crash

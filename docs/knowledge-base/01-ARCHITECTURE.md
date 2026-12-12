@@ -50,7 +50,7 @@ This picture shows routes, owners and schemas; the worker hosts and Kafka topics
 
 | Diagram | Scope |
 |---|---|
-| [`docs/architecture-full.svg`](../architecture-full.svg) | The whole platform: edge, gateway, services, Integration, Kafka topics, Oracle, Redis, observability. Workflow appears in the footer only; its topics are in [WORKFLOW-STATUS.md](../WORKFLOW-STATUS.md) |
+| [`docs/architecture-full.svg`](../architecture-full.svg) | The whole platform: edge, gateway, services, Integration, Kafka topics, Oracle, Redis, observability. Workflow has no box: it appears as the `/api/workflow` route, the `WORKFLOW` schema and a producer of `audit.entries.v1` and the notification topics, and the footer says so; its own topics are in [WORKFLOW-STATUS.md](../WORKFLOW-STATUS.md) |
 | [`docs/architecture.svg`](../architecture.svg) | **Historical, focused**: the first Kafka example (Inventory → `inventory.warehouses.v1` → Sales) as it was first built; other services are out of scope there |
 | [`docs/auth-architecture.svg`](../auth-architecture.svg) | **Focused**: sign-in, tokens and permissions (phases 1–5 of [AUTH-PLAN.md](../AUTH-PLAN.md)) |
 
@@ -68,12 +68,12 @@ This picture shows routes, owners and schemas; the worker hosts and Kafka topics
 
 ### 2.1 Which template applies where
 
-The Sales / Inventory template has four parts. Each applies to the services below; the differences are recorded
-decisions, not patterns to copy for a business feature.
+The Sales / Inventory template is the base for every service and has four parts. Each applies to the services below;
+the differences are recorded decisions, not patterns to copy for a business feature.
 
 | Part of the template | Applies to | Recorded differences (and their source) |
 |---|---|---|
-| Layers Domain / Application / Infrastructure / Api / Contracts (Constitution 4.1) | Business services; platform services that own data (Identity, Authorization, Audit, Workflow, Integration) | **Notification** has only `Notification.Api`, `Notification.Contracts`, `Platform.Notification.Client`: it keeps no data ([CACHING-REALTIME-PLAN.md](../CACHING-REALTIME-PLAN.md) §6, `Notification.Api/Program.cs`) |
+| Layers Domain / Application / Infrastructure / Api / Contracts (Constitution 4.1) | Business services; platform services that own data (Identity, Authorization, Audit, Workflow, Integration) | **Notification** has only `Notification.Api`, `Notification.Contracts`, `Platform.Notification.Client`: it keeps no data ([CACHING-REALTIME-PLAN.md](../CACHING-REALTIME-PLAN.md) §6, `Notification.Api/Program.cs`). **Integration** keeps the five layers and adds `Integration.Gateway` (partner host), `Integration.Connectors.Abstractions` (connector SDK) and one `Integration.Connectors.<Vendor>` per third party (`backend/Platform/Integration/src/`, `IntegrationRulesTests`, [INTEGRATION-PLAN.md](../INTEGRATION-PLAN.md) §4, §6; [02 §1](02-BACKEND.md#1-service-skeleton)) |
 | One Oracle schema per service (Constitution 2.2) | Every service that keeps data | **Notification** has no schema and no `DbContext`; its shared state is in Redis. The ban on reading another service's schema applies to every service without exception |
 | Transactional inbox for consumers (Constitution 3.5) | Every consumer whose handling changes the service's data | **Notification's** `RealtimeChangesConsumer` has no inbox table on purpose: it only forwards "changed" signals, and a duplicate only makes clients refetch twice (see the class comment) |
 | A separate `<Svc>.Worker` host on `BB.Jobs` (08) | Business services with scheduled or on-demand work | **Audit**'s `AuditRetentionJob` and **Workflow**'s `WorkflowWorker` are `BackgroundService`s in the API host, made single-holder with `IJobLock` where needed (`Audit.Infrastructure/DependencyInjection.cs`, `Workflow.Infrastructure/DependencyInjection.cs`). Audit's is kept on purpose by [BACKGROUND-JOBS-PLAN.md](../BACKGROUND-JOBS-PLAN.md) D18 (moving it is a possible later decision, §15 there). Workflow's rounds are designed in [WORKFLOW-PLAN.md](../WORKFLOW-PLAN.md) §5.11; starting them from an outside scheduler is an open migration item ([WORKFLOW-STATUS.md](../WORKFLOW-STATUS.md) items 41–42), not a pattern. **Integration.Worker** consumes `integration.requests.v1` by design ([INTEGRATION-PLAN.md](../INTEGRATION-PLAN.md)) |

@@ -78,8 +78,14 @@ logger.LogInformation($"Published {eventType} to {topic}");                     
   | Name | Where it is written | Example |
   |---|---|---|
   | Meter | `new Meter(MeterName)` in code | `Company.Messaging` |
-  | Instrument | `Meter.CreateObservableGauge("<name>", ..., unit: "s")` in code: lower case, dotted, `company.` (or `integration.` for `Company.Integration`) prefix, no unit in the name | `company.outbox.oldest_pending_age`, unit `s` |
+  | Instrument | `Meter.CreateObservableGauge("<name>", ..., unit: "s")` in code: lower case, dotted, no unit in the name, prefixed by its family: `company.` for the building blocks, `integration.` for `Company.Integration`, `workflow.` for `Company.Workflow` | `company.outbox.oldest_pending_age`, unit `s` |
   | Prometheus series | alerts, dashboard panels, PromQL: the exporter turns dots into underscores and appends the unit (`_seconds`), `_total` for counters and `_bucket` / `_sum` / `_count` for histograms | `company_outbox_oldest_pending_age_seconds` |
+
+  A second family, for contrast: the meter `Company.Workflow` (`Workflow.Infrastructure/Workers/WorkflowMetricsCollector.cs`)
+  publishes gauges such as `workflow.cases`, `workflow.jobs.backlog`, `workflow.jobs.oldest` (unit `s`) and
+  `workflow.timers.lag` (unit `s`), exported as `workflow_cases`, `workflow_jobs_backlog`,
+  `workflow_jobs_oldest_seconds` and so on. `PlatformMetrics` exports every `Company.*` meter, so the family prefix of
+  the instrument, not the meter name, decides the series prefix.
 
   Follow the naming of [docs/METRICS.md](../METRICS.md). After adding one, run the service and read
   `curl http://localhost:<port>/metrics` directly (not through Web.Bff, which answers `404`) to see the exact series
@@ -91,9 +97,11 @@ logger.LogInformation($"Published {eventType} to {topic}");                     
 - *Enforced by:* `MetricsDeployRulesTests` and the CI job `alert-rules` (promtool). `MetricsDeployRulesTests` checks
   that `alerts.yaml` and `prometheus-rule.yaml` carry the same groups, and that every series starting with `company_`
   or `integration_` used in `alerts.yaml` or the dashboard equals an instrument name found in code (dots → underscores)
-  plus one of the suffixes `""`, `_total`, `_seconds`, `_seconds_bucket`, `_seconds_sum`, `_seconds_count`. It does
-  **not** check the meter name, series of other families (`http_*`, `odp_*`, …), other units, or that the series is
-  really exported; the `/metrics` check above covers that.
+  plus one of the suffixes `""`, `_total`, `_seconds`, `_seconds_bucket`, `_seconds_sum`, `_seconds_count`. Those two
+  prefixes are the coverage of this static test today, not the list of exported families: it does **not** check
+  `workflow_*` or other families (`http_*`, `odp_*`, …), the meter name, other units, or that the series is really
+  exported; the `/metrics` check above covers that. An alert or panel on a `workflow_*` series is checked only by
+  that manual read.
 
 ## 6. Health
 
