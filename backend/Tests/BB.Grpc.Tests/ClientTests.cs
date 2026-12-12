@@ -121,13 +121,19 @@ public sealed class ClientTests : IAsyncLifetime
 
         await Task.Delay(500);
         Assert.True(_pods[1].Served > 0, "the pod to stop got no calls before it stopped");
+        var beforeStop = Volatile.Read(ref calls);
         // Graceful stop, as on SIGTERM: GOAWAY, running calls finish, new connections are refused.
         await _pods[1].StopAsync();
+        var atStop = Volatile.Read(ref calls);
         await Task.Delay(1500);
         stop.Cancel();
         await Task.WhenAll(load);
 
-        Assert.True(calls > 100, $"only {calls} calls");
+        // The load must have run through the stop and after it. The test checks what happened, not how fast the
+        // machine is: on a busy CI runner (test assemblies in parallel) 2 s may hold ~100 calls, alone ~1,000.
+        var summary = $"{beforeStop} calls before the stop, {atStop - beforeStop} while stopping, {calls - atStop} after";
+        Assert.True(beforeStop >= 8, summary);
+        Assert.True(calls - atStop >= 8, summary);
         Assert.Empty(failures);
     }
 
