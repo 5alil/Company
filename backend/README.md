@@ -132,9 +132,10 @@ dotnet run --project Platform/Audit/src/Audit.Api            # migrations, then 
 
 ### Platform service: Integration (third parties)
 
-`Platform/Integration`, built as [docs/INTEGRATION-PLAN.md](../docs/INTEGRATION-PLAN.md) (phases I2-I7 so far: skeleton,
+`Platform/Integration`, built as [docs/INTEGRATION-PLAN.md](../docs/INTEGRATION-PLAN.md) (phases I0-I9, done: skeleton,
 storage, connector SDK, management API, the outbound sync path with Sales' tax-number verification, the outbound
-async path with Sales' CRM upsert, and partner webhooks that revoke tax numbers in Sales). `Integration.Domain` (connections with settings and per-operation policies,
+async path with Sales' CRM upsert, partner webhooks that revoke tax numbers in Sales, partner queries, the
+Integrations screen, and the purge jobs, metrics, alerts and many-pod checks of I9). `Integration.Domain` (connections with settings and per-operation policies,
 encrypted secrets, capability bindings, partners, the calls log, async requests, inbound messages),
 `Integration.Application` (`Features/Connectors`, `Connections`, `Bindings`, `Secrets`), `Integration.Infrastructure`
 (Oracle `INTEGRATION` schema, AES-256-GCM secret protector, connector registry, config cache, seeding),
@@ -233,6 +234,16 @@ dotnet run --project Platform/Integration/src/Integration.Api --launch-profile h
 - Sales: `services.AddIntegrationInboundHandler<PartyVerificationRevoked, …>(…)` consumes
   `integration.inbound.party-verification.v1`; every customer with the revoked tax number becomes `Revoked` (audited,
   one realtime change each on `sales.customers`, the customer list refreshes by itself).
+- **Jobs, metrics and alerts (phase I9).** `Integration.Worker` is a `BB.Jobs` job server on the `INTEGRATION` schema
+  (`HF_*`, `JOB_*`; `dotnet Integration.Worker.dll --migrate` creates both, as the Helm migration Job does):
+  `integration.calls.purge` (`INT_CALLS` older than 30 days, 02:45 UTC), `integration.history.purge` (finished async
+  requests and handled inbound messages older than 90 days, with their actions, 03:00), `integration.messaging.purge`
+  (sent outbox and handled inbox rows older than 7 days, 03:15) and `integration.jobs.history-purge`. Each takes
+  `olderThanDays` / `batchSize` when run by hand. Permissions `Integration.Jobs.View` / `Integration.Jobs.Manage`
+  (declared by Integration.Api); Web.Bff routes `jobs-integration*` to cluster `integration-worker`
+  (`http://localhost:5082/` locally), and Administration → Background jobs shows Integration. Metrics:
+  `integration_async_pending{operation,state}` and `integration_inbound_failed_current` (counted by the worker every
+  30 s), the dashboard's Integration row (incl. gRPC calls per answering pod) and five alerts ([METRICS.md](../docs/METRICS.md)).
 - **Management API through Web.Bff (phase I7).** The React app calls `/api/integration/...`; Web.Bff (routes
   `integration`, `integration-openapi`, `integration-swagger`, cluster `integration` = `http://integration-api:8080/`,
   local `http://localhost:5081/`) strips only `/api`, so the service's routes stay `/integration/...`. Never the gRPC port
@@ -349,6 +360,7 @@ builder.Services.AddPlatformGrpcClient<SalesInternal.SalesInternalClient>("sales
 | `Grpc:Clients:<target>:Address` | `dns:///<release>-grpc.<namespace>.svc.cluster.local:8081` (the **headless** Service: every ready pod); compose `dns:///sales-api:8081`; `http://localhost:<port>` in Development only, anything else stops the start |
 | Balancing | round-robin **per call** over every resolved pod, DNS refreshed every 15 s and at once on a failed connection |
 | `Grpc:Clients:<target>:Timeout` | deadline of a call that sets none (5 s); inside a gRPC call the incoming deadline and cancellation apply |
+| `Grpc:Clients:<target>:ConnectTimeout` | opening a connection to one pod (default 1 s, or half of `Timeout` when shorter; at most half of `Timeout`): a pod that went away fails the attempt fast with `UNAVAILABLE`, which is retried on another pod, instead of using up the deadline (phase I9) |
 | Retries | `UNAVAILABLE` only, only methods marked `option idempotency_level = NO_SIDE_EFFECTS` / `IDEMPOTENT`, up to `MaxAttempts` (3), on another pod |
 | Circuit breaker | per target: 50 % failures of ≥ 20 calls in 30 s → `UNAVAILABLE` at once for 15 s |
 | `ServiceClient:ClientId` / `ClientSecret` | the deployable's machine client at Identity; tokens (5 min) are cached and renewed at 80 % |

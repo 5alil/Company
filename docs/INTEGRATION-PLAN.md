@@ -2,12 +2,12 @@
 
 | | |
 |---|---|
-| Status | **In progress** (2026-12-11). I0 (this plan) done, revised the same day: internal sync calls between services use **gRPC** with client-side load balancing (D22–D24, §5). **I1 done** (2026-12-11): service tokens and the gRPC transport, load balancing proven on compose (see Phase I1, As built). **I2 done** (2026-12-11): Integration skeleton, `INTEGRATION` schema, connector SDK and registry, encrypted secrets with key rotation, config cache, management API, MockPartner (see Phase I2, As built). **I3 done** (2026-12-12): the outbound sync path (`PartyVerification` over gRPC, the shared invoke pipeline, calls log API), `Platform.Integration.Client`, and Sales' tax-number verification with its React screens (see Phase I3, As built). **I4 done** (2026-12-12): the outbound async path (`EnqueueAsync` through the caller's outbox, `Integration.Worker` with leases, back-off, pause and order per key, results per caller, replay and cancel) and Sales' CRM upsert (see Phase I4, As built). **I5 done** (2026-12-12): inbound webhooks (Integration.Gateway with API key + HMAC, partners and keys, the worker's inbound pump, `integration.inbound.party-verification.v1`) and Sales revoking tax numbers, with the partner guide (see Phase I5, As built; the browser check waits for the user's sign-in). **I6 done** (2026-12-12): inbound queries (`GET /partners/v1/queries/{name}` on the Gateway, signed like webhooks, answered through Sales' internal gRPC `GetCustomerStatusByTaxNumber` with the Gateway's service token, 503 when Sales cannot answer in 5 s), spread over the Sales pods on compose (see Phase I6, As built). **I7 done** (2026-12-12): the rest of the management API (`GET /integration/overview`, `GET /integration/callers`, `actions` on every DTO the UI acts on), one strictly typed OpenAPI document that orval generates from, Web.Bff routes `integration` / `integration-openapi` / `integration-swagger` with an architecture test, and the Gateway's service token warmed at start (see Phase I7, As built; the signed-in browser check waits for the user's sign-in). **I8 done** (2026-12-12): the React Integrations module (overview, connection with settings from the JSON Schema / secrets / policies / bindings / activity, capabilities and callers, calls log, async requests, inbound, partners with one-time key secrets), `actions`-driven buttons, `If-Match` with a 412 reload prompt, an `Idempotency-Key` per action, 10 s polling, en/ar, the Sales CRM id column, 42 new tests (see Phase I8, As built; the four live browser scenarios wait for the user's sign-in); I9 not started |
+| Status | **Done** (2026-12-12). I0 (this plan) done, revised the same day: internal sync calls between services use **gRPC** with client-side load balancing (D22–D24, §5). **I1 done** (2026-12-11): service tokens and the gRPC transport, load balancing proven on compose (see Phase I1, As built). **I2 done** (2026-12-11): Integration skeleton, `INTEGRATION` schema, connector SDK and registry, encrypted secrets with key rotation, config cache, management API, MockPartner (see Phase I2, As built). **I3 done** (2026-12-12): the outbound sync path (`PartyVerification` over gRPC, the shared invoke pipeline, calls log API), `Platform.Integration.Client`, and Sales' tax-number verification with its React screens (see Phase I3, As built). **I4 done** (2026-12-12): the outbound async path (`EnqueueAsync` through the caller's outbox, `Integration.Worker` with leases, back-off, pause and order per key, results per caller, replay and cancel) and Sales' CRM upsert (see Phase I4, As built). **I5 done** (2026-12-12): inbound webhooks (Integration.Gateway with API key + HMAC, partners and keys, the worker's inbound pump, `integration.inbound.party-verification.v1`) and Sales revoking tax numbers, with the partner guide (see Phase I5, As built; the browser check waits for the user's sign-in). **I6 done** (2026-12-12): inbound queries (`GET /partners/v1/queries/{name}` on the Gateway, signed like webhooks, answered through Sales' internal gRPC `GetCustomerStatusByTaxNumber` with the Gateway's service token, 503 when Sales cannot answer in 5 s), spread over the Sales pods on compose (see Phase I6, As built). **I7 done** (2026-12-12): the rest of the management API (`GET /integration/overview`, `GET /integration/callers`, `actions` on every DTO the UI acts on), one strictly typed OpenAPI document that orval generates from, Web.Bff routes `integration` / `integration-openapi` / `integration-swagger` with an architecture test, and the Gateway's service token warmed at start (see Phase I7, As built; the signed-in browser check waits for the user's sign-in). **I8 done** (2026-12-12): the React Integrations module (overview, connection with settings from the JSON Schema / secrets / policies / bindings / activity, capabilities and callers, calls log, async requests, inbound, partners with one-time key secrets), `actions`-driven buttons, `If-Match` with a 412 reload prompt, an `Idempotency-Key` per action, 10 s polling, en/ar, the Sales CRM id column, 42 new tests (see Phase I8, As built; the four live browser scenarios wait for the user's sign-in). **I9 done** (2026-12-12): rebased on `main` with PR #9, purge jobs on `BB.Jobs` in Integration.Worker, backlog metrics, the Grafana Integration row and five alerts, the gRPC pod-loss fix (connect timeout), and the many-pod checks on compose (see Phase I9, As built; the Kubernetes run waits for the user to allow installing kind). **Status: Done** |
 | Date | 2026-12-11 |
 | Branch | `feature/integration-service` (from `main` @ `11043fd`) |
 | Scope | A platform **Integration service** that owns every conversation with third parties: outbound **sync** calls (the caller waits for the answer), outbound **async** requests (the caller continues, the result comes back as an event), inbound **webhooks** and inbound **sync queries** from partners. Business services use it only through a client package (`Platform.Integration.Client`). Connections are managed (enable, disable, settings, secrets, test, logs, replay) from React through `Web.Bff` |
 | Target | Kubernetes, **several pods** of every deployable |
-| Related | [AUTH-PLAN.md](AUTH-PLAN.md) (client registry, `client_credentials` "later"), [PLATFORM-CHALLENGES.md](PLATFORM-CHALLENGES.md) (service-to-service authentication "not built yet"), [LOGGING-PLAN.md](LOGGING-PLAN.md), [METRICS.md](METRICS.md), [EVENT-COMPATIBILITY.md](EVENT-COMPATIBILITY.md), [AUDIT-PLAN.md](AUDIT-PLAN.md), [CACHING-REALTIME-PLAN.md](CACHING-REALTIME-PLAN.md), [BACKGROUND-JOBS-PLAN.md](BACKGROUND-JOBS-PLAN.md) (PR #9, not on `main` yet) |
+| Related | [AUTH-PLAN.md](AUTH-PLAN.md) (client registry, `client_credentials` "later"), [PLATFORM-CHALLENGES.md](PLATFORM-CHALLENGES.md) (service-to-service authentication "not built yet"), [LOGGING-PLAN.md](LOGGING-PLAN.md), [METRICS.md](METRICS.md), [EVENT-COMPATIBILITY.md](EVENT-COMPATIBILITY.md), [AUDIT-PLAN.md](AUDIT-PLAN.md), [CACHING-REALTIME-PLAN.md](CACHING-REALTIME-PLAN.md), [BACKGROUND-JOBS-PLAN.md](BACKGROUND-JOBS-PLAN.md) (PR #9, on `main` since I9) |
 
 The plan in one paragraph: a new platform service, **Integration** (`backend/Platform/Integration`), holds one
 **connector** per third party (an adapter written in code), and the configured **connection** of each connector in this
@@ -1075,6 +1075,106 @@ The seed `admin` password on the shared `IDENTITY` schema was changed; it was no
 - Many-pod checks: compose ×2 per deployable; config change propagation; worker killed mid-attempt; gateway pod killed during webhooks (nothing lost or duplicated); Oracle stop/start; Integration.Api down while Sales serves users; the §5.3 load-balancing checks again **on Kubernetes** (kind or the test cluster), including a scale-out of `integration-api` and a rolling restart under load, with the per-pod Grafana panel as evidence.
 - **Exit:** plan Status **Done**.
 
+#### As built (phase I9, 2026-12-12)
+
+**Rebase**
+
+- `feature/integration-service` rebased onto `origin/main` @ `8910076` (PR #9, background jobs). Conflicts resolved keeping both sides: `Company.sln`, CI (`backend-oracle` + `protos` jobs), `LogFields`, the Helm chart (`terminationGracePeriodSeconds` = the chart's value + the gRPC drain delay when gRPC is on), Web.Bff settings and Swagger, `orval.config.ts`, `modules.ts` (Integrations after Background jobs), `HOW-TO-RUN.md`, the compose header. Fixes after the rebase in their own commit (`Integration service: fixes after rebasing on main (background jobs)`): Sales' Integration wiring moved out of `AddSalesPersistence` into `AddSalesIntegration` (Sales.Worker shares the persistence and must not need the Integration client), and the Web.Bff Helm values got the `integration` cluster override.
+
+**Built**
+
+- **Purge jobs** (`Integration.Worker`, `BB.Jobs` on the `INTEGRATION` schema, §10 retention):
+  - `integration.calls.purge`, 02:45 UTC: `INT_CALLS` older than 30 days.
+  - `integration.history.purge`, 03:00: `Succeeded` / `Failed` / `Cancelled` async requests (by `COMPLETED_AT_UTC`) and `Processed` / `Failed` inbound messages (by `UPDATED_AT_UTC`) older than 90 days, each batch with its `*_ACTIONS` rows in one transaction that checks the state again.
+  - `integration.messaging.purge`, 03:15: sent outbox and handled inbox rows older than 7 days, through `IMessagePurge` (an addition: Integration has its own outbox and inbox).
+  - `integration.jobs.history-purge`, and `integration.diagnostics.fail` in Development.
+  - Every job: retries 3, timeout 1 h, never concurrent (`JOB_LOCK` rows seeded by the migration `AddJobHistory`), input `olderThanDays` / `batchSize` (1–3650 days, 1–10,000 rows) when run by hand, progress per batch.
+  - The use cases live in `Integration.Application/Features/Maintenance`; the deletes are in `EfIntegrationRetention`.
+  - `dotnet Integration.Worker.dll --migrate` applies the EF migrations and the `HF_*` tables (the Helm chart runs it as the worker release's migration Job; `values.worker.yaml`: 2 replicas, grace 45 s).
+- **Job management**:
+  - `Integration.Jobs.View` / `Integration.Jobs.Manage` are declared by Integration.Api (the worker publishes no manifest); the worker serves `/jobs/integration/*` with them and checks that every endpoint needs a permission.
+  - Web.Bff: routes `jobs-integration`, `jobs-integration-openapi`, `jobs-integration-swagger`, cluster `integration-worker` (`:5082` locally, `http://integration-worker/` in Helm), and the `Jobs:Workers` overview entry, so Administration → Background jobs shows Integration.
+  - The frontend's `integrations/permissions.ts` knows the two permissions; `kafka-users.yaml` lets integration-worker read `authz.effective-permissions.v1`.
+- **Metrics (§15)**:
+  - `integration_async_pending{operation,state}` (`Pending`, `WaitingRetry`, `Paused`, `Failed`; an operation seen once keeps reporting 0) and `integration_inbound_failed_current`, both from `IntegrationBacklogMonitor` (worker pods, every 30 s; two indexed counts).
+  - The Grafana dashboard's **Integration** row: calls by outcome, failure ratio, p95 duration, **gRPC calls per answering pod**, circuit state, and async requests plus inbound failures.
+  - The local Prometheus scrapes Integration's three hosts.
+  - The `pod` caveat of I1: the scrape sets `pod`, so BB.Grpc's own `pod` arrives as `exported_pod` (the same pod in Kubernetes). The panel prefers `exported_pod` through `label_replace`, and the alert groups by both.
+- **Alerts** (`alerts.yaml`, the `PrometheusRule`, METRICS.md):
+  - `IntegrationCallFailureRate`: more than 20 % `Unavailable` / `Timeout` / `Forbidden` / `NotConfigured` for 10 min. `Rejected` and `Invalid` are answers, not failures.
+  - `IntegrationCircuitOpen`: a circuit open for 5 min (an isolated one is not alerted).
+  - `IntegrationAsyncRequestsFailed`: async requests in `Failed` (`> 0` for 5 min).
+  - `IntegrationInboundFailed`: inbound messages in `Failed` (`> 0` for 5 min).
+  - `GrpcPodImbalance`: a pod answering more than twice its peers' average for 15 min, on targets with more than 1 call/s.
+  - promtool unit tests cover each alert, with negative cases (Rejected answers, an isolated circuit, an even spread, a single pod, a quiet target).
+  - The architecture test that checks that every series used exists in the code now covers `integration_*` too.
+- **Log labels**: already per §15 since I3–I5 (`labels.integration_connection`, `_operation`, `_call_id`, `_caller`, `_outcome`, plus the request or receipt id). The purge jobs log through BB.Jobs with `labels.job_run_id`.
+- **gRPC calls survive a pod that goes away** (the flaky `Idempotent_calls_do_not_fail_when_a_pod_stops_under_load`, about 1 run in 4). The root cause, from a trace of the client's balancer logs:
+  - Two calls picked the stopping pod in the ~3 ms before the round-robin picker dropped it. Its old HTTP/2 connection had received GOAWAY, so each call needed a new connection to a pod that was gone.
+  - SocketsHttpHandler queues such requests behind one connect attempt at a time. A refused loopback connect takes ~2 s on Windows, and a node that drops SYNs takes the full connect timeout anywhere.
+  - With `ConnectTimeout` 5 s equal to the call deadline of 5 s, the second queued call used 4 s before its first retry and ran out of deadline. Widening the timeout would have hidden this.
+  - Fix in BB.Grpc:
+    - `Grpc:Clients:<target>:ConnectTimeout`: default 1 s, or half of `Timeout` when that is shorter; validated at most half of `Timeout`.
+    - `ConnectTimeoutHandler`: a connect timeout reaches gRPC as a connection failure over a `SocketException(TimedOut)`, so `UNAVAILABLE`, which is retried on another pod. Without it, SocketsHttpHandler's timeout is a `TaskCanceledException` that gRPC reports as `CANCELLED` (not retryable); a caller's own cancellation stays `CANCELLED`.
+  - Proof: the test passed **20 runs in a row** (before the fix it failed 2 of 8), and the whole BB.Grpc suite passed 5 runs in a row (36 tests, 5 new).
+- **Many-pod check script** `backend/multipod/integration-checks.sh` (checks: spread, scale, stop, rolling, apidown, webhooks, oracle) with two new probe modes in `Tests/Grpc.LoadBalancing.Probe`:
+  - `integration-load`: Sales' Verify calls for a while, with per-second outcomes, the slowest call, and each pod's answered count from its `/metrics`;
+  - `webhooks`: a partner that resends a failed webhook with the same event id.
+
+**Exit checks**
+
+- `dotnet build Company.sln`: 0 warnings, 0 errors.
+- `dotnet test Company.sln`: 1,404 tests in 43 assemblies; 1,320 passed, 82 skipped (live tests without their switch), 2 failed:
+  - `Platform.Integration.Client.Tests.Integration_down_is_unavailable_with_an_error_id` failed every time after the connect-timeout fix. Windows refuses a closed loopback port only after about 2 s, longer than the 1 s connect timeout, so the retries used up the 3 s deadline (Timeout instead of Unavailable). The test now sets `ConnectTimeout` 4 s / `Timeout` 8 s (Linux refuses at once); 44/44, 3 runs in a row.
+  - `BB.Observability.Tests.Full_buffer_drops_new_lines_instead_of_waiting`: a timing flake under the full run's load (code untouched in I9); 79/79, 3 runs in a row alone.
+- New or changed in I9: Integration.Worker.Tests 11 (new project), Integration.Application.Tests 149 (`RetentionTests`), BB.Grpc.Tests 36 (5 new), Solution.ArchitectureTests 116, Web.Bff.Tests 99 (jobs routes), promtool rule tests SUCCESS.
+- **Live suite** (`COMPANY_INTEGRATION_LIVE_TESTS=1`, real Oracle / Kafka / Redis, compose workers stopped meanwhile): **46/46** in 1 min 46 s. Among them are the new `RetentionLiveTests` ("calls 5 deleted, 1 young kept; async requests 3 deleted, WaitingRetry and young kept; inbound 2 deleted, Received and young kept; actions 0 left") and `BacklogMetricsLiveTests` (Paused 1, Failed 1; inbound Failed 0 → 1).
+- Frontend: `npm run typecheck` and eslint clean (only `integrations/permissions.ts` changed).
+
+**Many-pod checks on compose** (`docker-compose.multipod.yml`, this branch's images, Production settings): integration-api ×3 (×2 before the scale-out), integration-worker ×2, integration-gateway ×2, sales-api ×3, and two callers with Sales' machine client calling `PartyVerification/Verify` through `Platform.Integration.Client`. The numbers are each Integration.Api pod's own `grpc_server_calls_total`.
+
+| Check (§5.3, §15) | Target | Result |
+|---|---|---|
+| Spread: 3,000 calls from 2 callers | each pod 25–42 % | integration-api-1 995 (33.2 %), -2 1,010 (33.7 %), -3 995 (33.2 %); 0 failed — **pass** |
+| Scale-out 2 → 3 under load (2 callers, 80 s, callers not restarted) | the new pod answers within 20 s | the new pod started listening at 02:29:08.7 and answered its first calls by 02:29:11.9 (3.2 s; 1 s resolution). Totals: 10,583 / 10,586 on the old pods, 5,287 on the new one; 26,957 calls, 0 failed — **pass** |
+| One pod stopped (SIGTERM) under load | no failed call | 13,728 calls, 0 failed — **pass** |
+| Rolling restart of the 3 pods under load (one every ~28 s, each back in ~9 s) | no failed call | 44,264 calls, 0 failed — **pass** |
+| Integration.Api down (every pod stopped for 20 s) while Sales serves, 100 s of load | Sales keeps serving; Integration calls fail at once or at their deadline, never hang; they recover | Sales' own gRPC (Ping, a second caller) 20,778 calls, **0 failed**. Integration calls: 16,802 `Unavailable` and 24 `Timeout`, the slowest at 5.02 s (the 5 s deadline), most under 300 ms and under 50 ms once the client's circuit opened. Calls succeeded again 12 s after Integration listened (the breaker's 15 s break) — **pass** |
+| 600 partner webhooks (4 at a time, 27 s), each Gateway pod killed (SIGKILL) in turn mid-run | nothing lost, nothing twice | kills at +4 s and +16 s of the run; 3 webhooks answered 5xx and were resent with the same event id; **600 rows, 600 distinct event ids, 600 Processed, 600 events published to Kafka** (the outbox) — **pass** |
+| Oracle stopped for 30 s and started under load | calls fail no later than their deadline and recover | during the outage 74 of 28,610 calls ended `Timeout` at their 5 s deadline (none slower), a few still succeeded; full traffic 7 s after Oracle reported healthy — **pass** |
+
+Config change propagation between the two API pods, and a worker killed mid-attempt, are proven by the live suite on the real Oracle, Kafka and Redis:
+
+- `Enable_and_disable_on_one_instance_are_seen_by_the_other_within_about_a_second`: two Integration.Api hosts.
+- `A_worker_killed_mid_attempt_is_taken_over_after_its_lease_and_the_change_happens_once`: the host is killed while the CRM is answering; another takes over after the 2-minute lease; the CRM applies the change once and answers the repeat from the Idempotency-Key.
+- `Two_workers_share_the_requests_and_no_request_is_processed_twice`.
+
+They ran again in I9 (see the test counts above). On compose these two need a management-API user token (config) or a connection pointed at the containers' mock partner (async), which the shared development data does not have.
+
+**Kubernetes (§18 I9: "the §5.3 checks again on Kubernetes"): not run.**
+
+- Neither kind nor helm is installed, kubectl has no context, and Docker Desktop's built-in Kubernetes is off.
+- Installing kind (a download of the kind binary and its node image), pulling a k3s image, or turning on Docker Desktop's Kubernetes needs the user's go-ahead, so it waits for them. The compose numbers above are the evidence until then.
+- Steps, once allowed:
+  1. `kind create cluster`.
+  2. `kind load docker-image company-multipod-integration-api company-multipod-grpc-probe`.
+  3. Install `integration-api` with `deploy/helm/platform-service` and `Platform/Integration/deploy/helm/values.yaml` (images from step 2, `pullPolicy: Never`, Oracle / Redis / Kafka / Identity reachable from the cluster).
+  4. Run two probe Jobs in `integration-load` mode with `Grpc__Clients__integration__Address=dns:///integration-api-grpc.<ns>.svc.cluster.local:8081`.
+  5. During the load: `kubectl scale deploy/integration-api --replicas=3`, then `kubectl rollout restart deploy/integration-api`, and read the per-pod panel.
+- One thing only Kubernetes can show: with every pod down, CoreDNS should answer the headless name with NXDOMAIN at once, so Docker's 5 s lookup (see apidown) should not occur.
+
+**Left / caveats**
+
+- The Kubernetes run above.
+- In compose only: with every integration-api pod down, a lookup of the name takes 5.2 s (Docker forwards an unknown name to the host's resolver). Calls queued behind the re-resolution reach their deadline (Timeout) until the client's circuit breaker opens, which can take up to its 30 s window after much traffic.
+- The client's breaker keeps answering `Unavailable` for its 15 s `BreakDuration` after Integration is back; that is by design.
+- `Failed` async requests and inbound messages keep their alert on until an operator replays them; there is no "dismiss". Cancelling a `Failed` request is not allowed by the domain.
+- **One undeliverable outbox message blocks the whole outbox** (BB.Messaging, all services): the publisher sends in order and retries the oldest message without limit. Found in I9: a result for a test caller whose results topic does not exist (`Local: Unknown topic`, left by a failed run of the retention live test, picked up by a compose worker) stopped every later Integration event, including the webhook checks' 1,500 events, for about 30 minutes (257 attempts). Deleting that row drained the backlog in 12 s. The test now schedules its kept request a day ahead and cleans up in `finally`, and the webhooks check now also requires the 600 events to be published. Fixing BB.Messaging itself (a dead-letter state after N attempts, or skipping a message whose topic is unknown, plus an alert on the oldest unsent message's age) is a follow-up for all services.
+- On Windows, a caller whose Integration is not running locally now gets `Unavailable` after about 3.5 s (three 1 s connect timeouts) instead of about 2 s; Linux refuses at once.
+- `BB.Observability`'s full-buffer test is timing-sensitive under a full parallel run.
+- A sync call needs Oracle (Integration reads its connection, the calls log is written): with Oracle down, calls wait for their deadline instead of failing fast. An open-circuit-like fast path for "database unavailable" was not added.
+- Unchanged from before: the four browser scenarios of I5/I7/I8 wait for the user's sign-in.
+
 ---
 
 ## 19. Still open
@@ -1089,6 +1189,10 @@ The seed `admin` password on the shared `IDENTITY` schema was changed; it was no
 - Polling connectors (vendor has no webhooks): a `BB.Jobs` recurring job per connector that pulls and feeds the inbound pump.
 - File-based (SFTP) and SOAP connectors: possible with the same SDK; not needed yet.
 - Moving the existing `IExchangeRateProvider` stub (MasterData ACL) to an Integration capability if exchange rates come from a vendor.
+- The §5.3 load-balancing checks on Kubernetes (kind): waiting for the user to allow installing kind (I9, As built); compose evidence only so far.
+- Failing fast when Integration's database is down (sync calls now wait for their deadline during an Oracle outage, I9).
+- A way to dismiss a `Failed` async request or inbound message without replaying it (their alerts stay on until then).
+- BB.Messaging: one undeliverable outbox message (e.g. an unknown topic) blocks every later message of the service; a dead-letter state after N attempts and an alert on the oldest unsent message (I9, As built).
 
 ---
 

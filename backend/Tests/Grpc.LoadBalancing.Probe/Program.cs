@@ -21,6 +21,16 @@ using Sales.Contracts.Internal.V1;
 //                         (as Sales makes them, with Sales' machine client), then the calls each Integration.Api pod
 //                         answered: grpc_server_calls_total{pod} read from every pod's /metrics before and after
 //                         (Probe__MetricsHost, default integration-api; Probe__MetricsPort, default 8080)
+//   Probe__Mode = integration-load
+//                         the same calls for Probe__Duration (phase I9: scale-out, a pod stopped, a rolling restart and
+//                         Integration.Api down under load): a TICK line per second (outcomes in that second, how long the
+//                         slowest call took, and each pod's answered calls so far from /metrics), FAIL lines for calls
+//                         that did not succeed, and POD lines with when each pod answered its first call
+//   Probe__Mode = webhooks
+//                         Probe__Calls signed partner webhooks through the mock partner (/admin/send-webhook) with event
+//                         ids Probe__Tag-1..N, Probe__Concurrency at a time; a send that fails (5xx, no answer) is sent
+//                         again with the same event id, as the partner guide asks (phase I9: a Gateway pod killed
+//                         mid-run must lose and duplicate nothing). Probe__PartnerUrl, default http://mockpartner:8080.
 //
 // Settings as for a service: ServiceClient:*, Authentication:Authority, Grpc:Clients:sales:Address.
 var builder = WebApplication.CreateSlimBuilder(args);
@@ -29,7 +39,7 @@ var tokenRequests = new TokenRequestCounter();
 builder.Services.AddPlatformGrpcClient<SalesInternal.SalesInternalClient>("sales", audience: "sales", scope: "sales.internal");
 builder.Services.AddSingleton(tokenRequests);
 builder.Services.AddHttpClient("BB.Security.ServiceTokens").AddHttpMessageHandler(() => new CountingHandler(tokenRequests));
-if (builder.Configuration["Probe:Mode"] == "integration")
+if (builder.Configuration["Probe:Mode"] is "integration" or "integration-load")
 {
     builder.Services.AddPlatformIntegrationClient(builder.Configuration);
 }
@@ -49,6 +59,16 @@ if (mode == "auth")
 if (mode == "integration")
 {
     return await IntegrationSpread.RunAsync(app.Services, settings, tokenRequests);
+}
+
+if (mode == "webhooks")
+{
+    return await WebhookRun.RunAsync(settings);
+}
+
+if (mode == "integration-load")
+{
+    return await IntegrationSpread.RunLoadAsync(app.Services, settings, tokenRequests);
 }
 
 var client = app.Services.GetRequiredService<SalesInternal.SalesInternalClient>();
@@ -319,13 +339,132 @@ internal static class IntegrationSpread
         return outcomes.Keys.All(o => o == nameof(IntegrationOutcome.Success)) && perPod.Count > 1 && perPod.Values.All(c => c > 0) ? 0 : 1;
     }
 
-    /// <summary>pod → PartyVerification calls it answered, from every address of <paramref name="host"/>.</summary>
+    /// <summary>
+    /// Integration calls for a while under load; per second the outcomes, the slowest call and each pod's answered count
+    /// (a pod that appears gets a first-seen time: the scale-out check). Exit 0 when every call succeeded, unless
+    /// Probe__ExpectFailures is true (Integration.Api down: then the failures must be fast, under Probe__FastFailMs).
+    /// </summary>
+    public static async Task<int> RunLoadAsync(IServiceProvider services, IConfiguration settings, TokenRequestCounter tokens)
+    {
+        var client = services.GetRequiredService<IIntegrationClient>();
+        var duration = settings.GetValue("Duration", TimeSpan.FromSeconds(60));
+        var concurrency = settings.GetValue("Concurrency", 8);
+        var pause = settings.GetValue("Pause", TimeSpan.FromMilliseconds(10));
+        var expectFailures = settings.GetValue("ExpectFailures", false);
+        var fastFailMs = settings.GetValue("FastFailMs", 1000);
+        var host = settings["MetricsHost"] ?? "integration-api";
+        var port = settings.GetValue("MetricsPort", 8080);
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+
+        var baseline = await CountsAsync(http, host, port);
+        var firstSeen = new ConcurrentDictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+        var outcomes = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
+        var tick = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
+        long slowestTick = 0, slowestFailure = 0;
+        var calls = 0;
+        using var stop = new CancellationTokenSource(duration);
+        var reporter = Task.Run(async () =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                await Task.Delay(1000);
+                var counts = await CountsAsync(http, host, port);
+                foreach (var (pod, count) in counts)
+                {
+                    // When the pod answered its first call of this run (seen within the 1 s tick): the scale-out check.
+                    if (count - baseline.GetValueOrDefault(pod) > 0)
+                    {
+                        firstSeen.TryAdd(pod, DateTimeOffset.UtcNow);
+                    }
+                }
+
+                var snapshot = tick.ToArray();
+                tick.Clear();
+                Console.WriteLine($"TICK {DateTimeOffset.UtcNow:HH:mm:ss} {JsonSerializer.Serialize(snapshot.OrderBy(p => p.Key).ToDictionary(p => p.Key, p => p.Value))} "
+                    + $"slowestMs={Interlocked.Exchange(ref slowestTick, 0)} pods={JsonSerializer.Serialize(counts.OrderBy(p => p.Key).ToDictionary(p => p.Key, p => p.Value - baseline.GetValueOrDefault(p.Key)))}");
+            }
+        });
+        var n = 0;
+        await Task.WhenAll(Enumerable.Range(0, concurrency).Select(async _ =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                var i = Interlocked.Increment(ref n);
+                var taxNumber = $"3{i % 1_000_000:D6}{(i % 7) + 1}11";
+                var watch = Stopwatch.StartNew();
+                var outcome = (await client.PartyVerification.VerifyAsync(new VerifyRequest { TaxNumber = taxNumber, CountryCode = "SA" }, CancellationToken.None)).Outcome.ToString();
+                var ms = watch.ElapsedMilliseconds;
+                InterlockedMax(ref slowestTick, ms);
+                outcomes.AddOrUpdate(outcome, 1, (_, c) => c + 1);
+                tick.AddOrUpdate(outcome, 1, (_, c) => c + 1);
+                if (outcome != nameof(IntegrationOutcome.Success))
+                {
+                    InterlockedMax(ref slowestFailure, ms);
+                    Console.WriteLine($"FAIL {DateTimeOffset.UtcNow:HH:mm:ss.fff} {outcome} after {ms} ms");
+                }
+
+                Interlocked.Increment(ref calls);
+                await Task.Delay(pause);
+            }
+        }));
+        await reporter;
+        await Task.Delay(TimeSpan.FromSeconds(1));
+        var final = await CountsAsync(http, host, port);
+
+        var failed = outcomes.Where(o => o.Key != nameof(IntegrationOutcome.Success)).Sum(o => o.Value);
+        Console.WriteLine("RESULT " + JsonSerializer.Serialize(new
+        {
+            mode = "integration-load",
+            calls,
+            failed,
+            slowestFailureMs = slowestFailure,
+            outcomes,
+            tokenRequests = tokens.Count,
+            perPod = final.OrderBy(p => p.Key).ToDictionary(p => p.Key, p => p.Value - baseline.GetValueOrDefault(p.Key)),
+        }));
+        foreach (var (pod, count) in final.OrderBy(p => p.Key))
+        {
+            Console.WriteLine($"POD {pod} {count - baseline.GetValueOrDefault(pod)} {(firstSeen.TryGetValue(pod, out var at) ? at.ToString("HH:mm:ss.fff") : "-")}");
+        }
+
+        Console.WriteLine($"TOTAL calls={calls} failed={failed}");
+        return expectFailures ? (failed > 0 && slowestFailure < fastFailMs ? 0 : 1) : (failed == 0 ? 0 : 1);
+    }
+
+    private static void InterlockedMax(ref long target, long value)
+    {
+        long current;
+        while (value > (current = Interlocked.Read(ref target)) && Interlocked.CompareExchange(ref target, value, current) != current)
+        {
+        }
+    }
+
+    /// <summary>pod → PartyVerification calls it answered, from every address of <paramref name="host"/> (a pod going away is skipped).</summary>
     private static async Task<Dictionary<string, long>> CountsAsync(HttpClient http, string host, int port)
     {
         var counts = new Dictionary<string, long>(StringComparer.Ordinal);
-        foreach (var address in await System.Net.Dns.GetHostAddressesAsync(host))
+        System.Net.IPAddress[] addresses;
+        try
         {
-            var text = await http.GetStringAsync(new Uri($"http://{address}:{port}/metrics"));
+            addresses = await System.Net.Dns.GetHostAddressesAsync(host);
+        }
+        catch (System.Net.Sockets.SocketException)
+        {
+            return counts;
+        }
+
+        foreach (var address in addresses)
+        {
+            string text;
+            try
+            {
+                text = await http.GetStringAsync(new Uri($"http://{address}:{port}/metrics"));
+            }
+            catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+            {
+                continue;
+            }
+
             foreach (var line in text.Split('\n'))
             {
                 if (!line.StartsWith("grpc_server_calls_total{", StringComparison.Ordinal) || !line.Contains("integration.v1.PartyVerification", StringComparison.Ordinal))
@@ -341,5 +480,74 @@ internal static class IntegrationSpread
         }
 
         return counts;
+    }
+}
+
+/// <summary>
+/// Sends partner webhooks through the mock partner and resends each failed one with its event id until it is accepted
+/// (202 stored, or 200 already stored), as the partner guide asks. Exit 0 when every event was accepted.
+/// </summary>
+internal static class WebhookRun
+{
+    public static async Task<int> RunAsync(IConfiguration settings)
+    {
+        var total = settings.GetValue("Calls", 200);
+        var concurrency = settings.GetValue("Concurrency", 4);
+        // A pause after each event spreads the run over time, so pods can be killed while it is still sending.
+        var pause = settings.GetValue("Pause", TimeSpan.Zero);
+        var tag = settings["Tag"] ?? "i9-" + Guid.NewGuid().ToString("N")[..8];
+        var partner = new Uri((settings["PartnerUrl"] ?? "http://mockpartner:8080").TrimEnd('/') + "/admin/send-webhook");
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        var statuses = new ConcurrentDictionary<int, int>();
+        var resends = 0;
+        var lost = 0;
+        var next = 0;
+        var started = DateTimeOffset.UtcNow;
+        await Task.WhenAll(Enumerable.Range(0, concurrency).Select(async _ =>
+        {
+            int n;
+            while ((n = Interlocked.Increment(ref next)) <= total)
+            {
+                var eventId = $"{tag}-{n}";
+                var accepted = false;
+                for (var attempt = 1; attempt <= 10 && !accepted; attempt++)
+                {
+                    int status;
+                    try
+                    {
+                        using var response = await http.PostAsJsonAsync(partner, new { eventId, taxNumber = "399999999999993", reason = "i9 gateway check" });
+                        // The mock partner answers 200 with the Gateway's status, or 5xx when it could not reach the Gateway.
+                        status = response.IsSuccessStatusCode ? (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("status").GetInt32() : 599;
+                    }
+                    catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+                    {
+                        status = 598;
+                    }
+
+                    statuses.AddOrUpdate(status, 1, (_, c) => c + 1);
+                    accepted = status is 200 or 202;
+                    if (!accepted)
+                    {
+                        Interlocked.Increment(ref resends);
+                        Console.WriteLine($"RESEND {DateTimeOffset.UtcNow:HH:mm:ss.fff} {eventId} after {status} (attempt {attempt})");
+                        await Task.Delay(500 * attempt);
+                    }
+                }
+
+                if (!accepted)
+                {
+                    Interlocked.Increment(ref lost);
+                    Console.WriteLine($"LOST {eventId}");
+                }
+
+                if (pause > TimeSpan.Zero)
+                {
+                    await Task.Delay(pause);
+                }
+            }
+        }));
+        var ended = DateTimeOffset.UtcNow;
+        Console.WriteLine($"RESULT {JsonSerializer.Serialize(new { mode = "webhooks", tag, events = total, started = started.ToString("HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture), ended = ended.ToString("HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture), resends, lost, statuses = statuses.OrderBy(p => p.Key).ToDictionary(p => p.Key.ToString(System.Globalization.CultureInfo.InvariantCulture), p => p.Value) })}");
+        return lost == 0 ? 0 : 1;
     }
 }

@@ -34,7 +34,7 @@ on top of that.
 | `Inventory.Api` | Warehouses | 5071 | Oracle `INVENTORY`, Kafka, Redis |
 | `Inventory.Worker` | Inventory background jobs (Hangfire): message purge, job history purge | 5072 | Oracle `INVENTORY` (+ `HF_*` tables), Kafka, Redis |
 | `Integration.Api` | Third-party connections (management API); capability gRPC on its own port | 5081, gRPC 5084 | Oracle `INTEGRATION`, Kafka, Redis |
-| `Integration.Worker` / `Integration.Gateway` | Async requests to third parties and the inbound pump (phases I4-I5) / partner webhooks (phase I5) and queries (phase I6) | 5082 / 5083 | Oracle `INTEGRATION`, Kafka, Redis; the Gateway also Identity and Sales gRPC for queries |
+| `Integration.Worker` / `Integration.Gateway` | Async requests to third parties, the inbound pump and Integration's background jobs (purges, phase I9) / partner webhooks (phase I5) and queries (phase I6) | 5082 / 5083 | Oracle `INTEGRATION` (+ `HF_*` tables for the worker), Kafka, Redis; the Gateway also Identity and Sales gRPC for queries |
 | `MockPartner` | Fake third party for Integration (Development and CI only) | 5099 | — |
 | Oracle Free 23 | One schema (user) per service | 1521 | — |
 | Kafka (KRaft) + Kafka UI | Events between services | 9092 / UI 8080 | — |
@@ -149,8 +149,8 @@ cd ../frontend && npm install
    Through the gateway the workers are at `http://localhost:5016/api/jobs/sales/...` and `.../api/jobs/inventory/...`
    (Swagger: http://localhost:5016/swagger → "Sales jobs" / "Inventory jobs"), and `GET /api/jobs/overview` lists
    every job service the signed-in user may see, each `ok`, `unavailable` (worker stopped or slower than 3 s) or
-   `forbidden`. A user needs `Sales.Jobs.View` / `Inventory.Jobs.View` (read) or `Sales.Jobs.Manage` /
-   `Inventory.Jobs.Manage` (run, pause, retry, cancel); neither Platform Administrator nor the local demo role has
+   `forbidden`. A user needs `Sales.Jobs.View` / `Inventory.Jobs.View` / `Integration.Jobs.View` (read) or
+   `Sales.Jobs.Manage` / `Inventory.Jobs.Manage` / `Integration.Jobs.Manage` (run, pause, retry, cancel); neither Platform Administrator nor the local demo role has
    them, so give them through a role in the Authorization screens. They reach the catalog once Sales.Api /
    Inventory.Api has started. With one
    of them, **Administration → Background jobs** (`/jobs`) appears in the app: the overview card per service, the
@@ -248,7 +248,7 @@ also deletes the key ring, so everyone has to sign in again.
 ### 2.8 Several pods on one machine (optional)
 
 `backend/docker-compose.multipod.yml` runs 2–3 copies of each service behind an nginx that behaves like the Kubernetes
-ingress (http://localhost:5180). Use it to test anything that depends on several pods (`sh multipod/grpc-lb-check.sh` checks that gRPC calls spread
+ingress (http://localhost:5180). Use it to test anything that depends on several pods (`sh multipod/integration-checks.sh` runs the Integration service's many-pod checks of phase I9; `sh multipod/grpc-lb-check.sh` checks that gRPC calls spread
 over every Sales pod). Steps and checks:
 [backend/README.md](backend/README.md#many-pods-locally-docker-composemultipodyml-phase-c6). Stop your `dotnet run`
 processes first, because they share the Kafka consumer groups and Oracle schemas. Remove it afterwards with
@@ -315,11 +315,11 @@ dotnet ef migrations bundle --project Services/Sales/src/Sales.Infrastructure \
 
 Do the same for Inventory, Identity, Authorization, Audit and Integration (`Integration.Api` migrates the `INTEGRATION` schema). Notification has no database.
 
-**Sales.Worker** and **Inventory.Worker** (background jobs) share their service's migrations with its API and add the
-Hangfire tables (`HF_*`). The image's `--migrate` applies both, in that order, and the worker's chart release
+**Sales.Worker**, **Inventory.Worker** and **Integration.Worker** (background jobs) share their service's migrations
+with its API and add the Hangfire tables (`HF_*`). The image's `--migrate` applies both, in that order, and the worker's chart release
 (`values.worker.yaml`) runs it as the same kind of hook. Deploy `sales-api` first and `sales-worker` after it (and
 `inventory-api` before `inventory-worker`), never both releases of one service at once. Without the chart, run
-`dotnet Sales.Worker.dll --migrate` (or `Inventory.Worker.dll`) with the service's connection string after the EF
+`dotnet Sales.Worker.dll --migrate` (or `Inventory.Worker.dll`, `Integration.Worker.dll`) with the service's connection string after the EF
 bundle; the `HF_*` tables are not in
 the bundle. Alternatively, produce an
 idempotent SQL script with `dotnet ef migrations script --idempotent` and let a DBA apply it.

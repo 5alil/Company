@@ -237,7 +237,11 @@ public sealed class SyncInvocationTests
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Grpc:Clients:integration:Address"] = address,
-            ["Grpc:Clients:integration:Timeout"] = "00:00:03",
+            // A refused connection must arrive before the connect timeout, or the attempt is a connect timeout (still
+            // UNAVAILABLE and retried, but the deadline may end the retries first: Timeout). Linux refuses a closed
+            // loopback port at once; Windows retries the SYN and refuses after about 2 s, more than the default 1 s.
+            ["Grpc:Clients:integration:Timeout"] = "00:00:08",
+            ["Grpc:Clients:integration:ConnectTimeout"] = "00:00:04",
             ["ServiceClient:ClientId"] = "sales-api",
             ["ServiceClient:ClientSecret"] = "test-secret",
             ["ServiceClient:TokenEndpoint"] = "http://127.0.0.1:1/connect/token",

@@ -37,7 +37,8 @@ public sealed class RetentionLiveTests(LiveStack stack)
         var cancelled = Request(old, tag);
         Assert.True(cancelled.Cancel(old).IsSuccess);
         var waiting = Request(old, tag);
-        waiting.ScheduleRetry(now.AddMinutes(5), old);
+        // A day ahead: no worker may attempt it before the cleanup below (its caller has no results topic).
+        waiting.ScheduleRetry(now.AddDays(1), old);
         var youngSucceeded = Request(young, tag);
         youngSucceeded.Succeed("{}", young);
 
@@ -49,46 +50,57 @@ public sealed class RetentionLiveTests(LiveStack stack)
         var youngProcessed = Inbound(young, tag);
         youngProcessed.Processed("party-verification", young);
 
-        await using (var scope = stack.A.Services.CreateAsyncScope())
+        try
         {
-            var db = scope.ServiceProvider.GetRequiredService<IntegrationDbContext>();
-            db.AddRange(oldCalls);
-            db.Add(youngCall);
-            db.AddRange(succeeded, failed, cancelled, waiting, youngSucceeded);
-            db.AddRange(processed, mappingFailed, received, youngProcessed);
-            db.Add(AsyncRequestAction.Record(failed.Id, "Replay", "Failed", old));
-            db.Add(InboundMessageAction.Record(mappingFailed.Id, "Replay", "Failed", old));
-            await db.SaveChangesAsync();
+            await using (var scope = stack.A.Services.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<IntegrationDbContext>();
+                db.AddRange(oldCalls);
+                db.Add(youngCall);
+                db.AddRange(succeeded, failed, cancelled, waiting, youngSucceeded);
+                db.AddRange(processed, mappingFailed, received, youngProcessed);
+                db.Add(AsyncRequestAction.Record(failed.Id, "Replay", "Failed", old));
+                db.Add(InboundMessageAction.Record(mappingFailed.Id, "Replay", "Failed", old));
+                await db.SaveChangesAsync();
+            }
+
+            RetentionResult calls, history;
+            await using (var scope = stack.A.Services.CreateAsyncScope())
+            {
+                // Batch 2: several batches per step, each its own commit.
+                calls = (await scope.ServiceProvider.GetRequiredService<PurgeCallsCommandHandler>().Handle(new PurgeCallsCommand(Days, 2), null, default)).Value;
+                history = (await scope.ServiceProvider.GetRequiredService<PurgeHistoryCommandHandler>().Handle(new PurgeHistoryCommand(Days, 2), null, default)).Value;
+            }
+
+            await using (var scope = stack.A.Services.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<IntegrationDbContext>();
+                var callIds = await db.Calls.Where(c => c.Operation == "it-retention." + tag).Select(c => c.Id).ToListAsync();
+                var requestIds = await db.AsyncRequests.Where(r => r.Caller == "it-retention-" + tag).Select(r => r.Id).ToListAsync();
+                var messageIds = await db.InboundMessages.Where(m => m.PartnerId == "it-retention-" + tag).Select(m => m.Id).ToListAsync();
+                var requestActions = await db.Set<AsyncRequestAction>().CountAsync(a => a.RequestId == failed.Id);
+                var messageActions = await db.Set<InboundMessageAction>().CountAsync(a => a.ReceiptId == mappingFailed.Id);
+
+                Assert.Equal([youngCall.Id], callIds);
+                Assert.Equal(new[] { waiting.Id, youngSucceeded.Id }.Order(), requestIds.Order());
+                Assert.Equal(new[] { received.Id, youngProcessed.Id }.Order(), messageIds.Order());
+                Assert.Equal((0, 0), (requestActions, messageActions));
+                // Only this test's rows are 365+ days old, so the counts are exactly ours.
+                Assert.Equal(5, calls.Deleted["calls"]);
+                Assert.Equal((3L, 2L), (history.Deleted["async-requests"], history.Deleted["inbound-messages"]));
+                Console.WriteLine($"[I9] retention: calls {calls.Deleted["calls"]} deleted (1 young kept); async requests {history.Deleted["async-requests"]} deleted "
+                    + $"(WaitingRetry and young kept); inbound {history.Deleted["inbound-messages"]} deleted (Received and young kept); actions 0 left");
+            }
         }
-
-        RetentionResult calls, history;
-        await using (var scope = stack.A.Services.CreateAsyncScope())
+        finally
         {
-            // Batch 2: several batches per step, each its own commit.
-            calls = (await scope.ServiceProvider.GetRequiredService<PurgeCallsCommandHandler>().Handle(new PurgeCallsCommand(Days, 2), null, default)).Value;
-            history = (await scope.ServiceProvider.GetRequiredService<PurgeHistoryCommandHandler>().Handle(new PurgeHistoryCommand(Days, 2), null, default)).Value;
-        }
-
-        await using (var scope = stack.A.Services.CreateAsyncScope())
-        {
+            // Whatever the purge kept on purpose, and everything if an assertion failed (the compose workers would pick it up).
+            await using var scope = stack.A.Services.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<IntegrationDbContext>();
-            var callIds = await db.Calls.Where(c => c.Operation == "it-retention." + tag).Select(c => c.Id).ToListAsync();
-            var requestIds = await db.AsyncRequests.Where(r => r.Caller == "it-retention-" + tag).Select(r => r.Id).ToListAsync();
-            var messageIds = await db.InboundMessages.Where(m => m.PartnerId == "it-retention-" + tag).Select(m => m.Id).ToListAsync();
-            var requestActions = await db.Set<AsyncRequestAction>().CountAsync(a => a.RequestId == failed.Id);
-            var messageActions = await db.Set<InboundMessageAction>().CountAsync(a => a.ReceiptId == mappingFailed.Id);
-
-            Assert.Equal([youngCall.Id], callIds);
-            Assert.Equal(new[] { waiting.Id, youngSucceeded.Id }.Order(), requestIds.Order());
-            Assert.Equal(new[] { received.Id, youngProcessed.Id }.Order(), messageIds.Order());
-            Assert.Equal((0, 0), (requestActions, messageActions));
-            // Only this test's rows are 365+ days old, so the counts are exactly ours.
-            Assert.Equal(5, calls.Deleted["calls"]);
-            Assert.Equal((3L, 2L), (history.Deleted["async-requests"], history.Deleted["inbound-messages"]));
-            Console.WriteLine($"[I9] retention: calls {calls.Deleted["calls"]} deleted (1 young kept); async requests {history.Deleted["async-requests"]} deleted "
-                + $"(WaitingRetry and young kept); inbound {history.Deleted["inbound-messages"]} deleted (Received and young kept); actions 0 left");
-
-            // Clean up what the purge kept on purpose.
+            var requests = db.AsyncRequests.Where(r => r.Caller == "it-retention-" + tag).Select(r => r.Id);
+            var messages = db.InboundMessages.Where(m => m.PartnerId == "it-retention-" + tag).Select(m => m.Id);
+            await db.Set<AsyncRequestAction>().Where(a => requests.Contains(a.RequestId)).ExecuteDeleteAsync();
+            await db.Set<InboundMessageAction>().Where(a => messages.Contains(a.ReceiptId)).ExecuteDeleteAsync();
             await db.Calls.Where(c => c.Operation == "it-retention." + tag).ExecuteDeleteAsync();
             await db.AsyncRequests.Where(r => r.Caller == "it-retention-" + tag).ExecuteDeleteAsync();
             await db.InboundMessages.Where(m => m.PartnerId == "it-retention-" + tag).ExecuteDeleteAsync();
