@@ -31,8 +31,32 @@ Does the caller need the answer to finish its own request?
   - `backend/deploy/kafka/kafka-topics.yaml` (Strimzi `KafkaTopic`, `replicas: 3`, `min.insync.replicas: 2`);
   - `backend/docker-compose.kafka.yml` (`kafka-init`, same partitions and config; the `.dlq` loop).
 - Each deployable has its own `KafkaUser` in `backend/deploy/kafka/kafka-users.yaml` (SCRAM-SHA-512) with literal
-  topic ACLs (`Write, Describe` for producers, `Read, Describe` for consumers) and a prefix group ACL `<client-id>-`.
-  `Kafka:ClientId` = KafkaUser name = Helm `service` name (`sales-api`).
+  topic ACLs (`Write, Describe` for producers, `Read, Describe` for consumers). `Kafka:ClientId` = KafkaUser name =
+  Helm `service` name (`sales-api`).
+- **Consumer-group ACLs.** A group can be joined only with `Read` on that group. Two grants cover every group in code:
+  - the **prefix** grant `<client-id>-` (`patternType: prefix`) covers every group named `{ClientId}-<purpose>`, such as
+    `sales-api-permission-cache` or `sales-api-realtime-topics`;
+  - the inbox group set in **`Kafka:ConsumerGroupId`** does not start with the client id (`sales-service` for client
+    `sales-api`), so the prefix does not cover it: it needs its **own literal grant**.
+
+  ```yaml
+  # backend/deploy/kafka/kafka-users.yaml, KafkaUser sales-api
+      - resource:
+          type: group
+          name: sales-service        # Kafka:ConsumerGroupId of Sales.Api: the inbox consumers' group
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: group
+          name: sales-api-           # every "sales-api-<purpose>" group (permission cache, realtime topics)
+          patternType: prefix
+        operations: [Read, Describe]
+  ```
+
+  Without the literal grant the service builds and its tests pass locally (compose has no ACLs), but after deployment
+  its inbox consumers cannot join the group and read nothing. `KafkaDeployRulesTests`
+  (`Every_service_user_may_use_its_own_groups`) checks both grants for every service's `appsettings.json`, and
+  `Every_consumer_group_in_code_is_a_ClientId_prefix_or_the_configured_group` refuses any other group name.
 - Auto-creation is off everywhere. *Enforced by:* `KafkaDeployRulesTests`, `KafkaRulesTests`.
 
 ## 3. Events (the contract)
@@ -57,7 +81,29 @@ Rules:
    to it.
 7. Contracts projects reference nothing of ours.
 
-*Enforced by:* `EventContractTests`. Full rules and the checklist: [docs/EVENT-COMPATIBILITY.md](../EVENT-COMPATIBILITY.md).
+*Enforced by:* `EventContractTests` (`backend/Tests/Solution.ArchitectureTests`), but only for the contracts projects in
+its explicit `ContractAssemblies` list: today `Inventory.Contracts`, `Identity.Contracts`, `AuthZ.Contracts`,
+`Audit.Contracts`, `Notification.Contracts`, `Workflow.Contracts`. A sample in a project that is not listed is **not**
+read by any test. What the test enforces for a listed project:
+
+- every topic constant ends in `.v<n>`;
+- every `Samples/<topic>/<EventType>.json` names a topic and an exported type of its project, and the current record
+  reads it, writes every field of it and ignores a field it does not know;
+- every event type of a listed project that a `*Consumer.cs` reads (`case nameof(X)`, `Read<X>`, `Deserialize<X>`) has a
+  sample.
+
+A **new producer's contracts project** is enrolled in the same pull request as its first event: add
+`typeof(<Svc>.Contracts.Topics).Assembly` to `ContractAssemblies` (and a `ProjectReference` to the test project if it
+lacks one), then run `dotnet test backend/Tests/Solution.ArchitectureTests --filter "FullyQualifiedName~EventContractTests"
+--logger "console;verbosity=normal"` and check that the output lists
+`The_contract_reads_the_sample_and_writes_every_field_of_it(key: "<topic>/<EventType>")` for the new sample.
+
+`Integration.Contracts` is not enrolled and has no samples (README §5 G15): its messages
+(`IntegrationRequestMessage`, `IntegrationResultMessage`, `IntegrationInboundEvent`) are checked only by
+`Platform.Integration.Client.Tests` and Integration's live tests, which do not test old payloads against the current
+records. Treat a change to them as a breaking change until that gap is closed.
+
+Full rules and the checklist: [docs/EVENT-COMPATIBILITY.md](../EVENT-COMPATIBILITY.md).
 
 ## 4. Publishing (outbox)
 
@@ -101,6 +147,11 @@ internal sealed class InventoryWarehouseEventsConsumer(IServiceScopeFactory scop
             default: return false;   // unknown event types are logged and skipped
         }
     }
+
+    // Runs only after the change and its inbox row committed (not for duplicates, unknown or unreadable events).
+    // The base class's default does nothing: without this override the cached warehouse list stays stale.
+    protected override Task AfterSaveAsync(string eventType, IServiceProvider services, CancellationToken ct) =>
+        services.GetRequiredService<WarehouseEventsHandler>().AfterSaveAsync();
 }
 
 // Application/IntegrationEventHandlers/<Producer>: the business reaction, NO SaveChanges
@@ -111,10 +162,23 @@ public sealed class WarehouseEventsHandler(IWarehouseRepository warehouses, IClo
 }
 ```
 
+What happens to one message (`BB.Messaging/Inbox/KafkaInboxConsumer.cs`):
+
+1. The base class opens a scope and checks `INBOX_MESSAGES` for the message id; a duplicate is skipped.
+2. `HandleAsync` calls the Application handler, which changes the local copy and queues its realtime change; it does
+   not save.
+3. The base class adds the inbox row and calls `SaveChangesAsync` once: copy, outbox row and inbox row commit together.
+4. Only then `AfterSaveAsync` runs, in the same scope: here, `cache.InvalidateAsync(WarehouseCache.Tag)` drops the
+   cached list on every pod. An exception there retries the message, which is then skipped as a duplicate, so keep this
+   step to work that does not throw.
+5. The offset is stored for commit; a crash before that only brings the message back, where step 1 skips it.
+
 Rules:
 
 1. Derive from `KafkaInboxConsumer<TDbContext>`; register with `services.AddKafkaConsumer<T>()`; set
-   `Kafka:ConsumerGroupId` (`<svc>-service`); apply `InboxMessageConfiguration` in the `DbContext`.
+   `Kafka:ConsumerGroupId` (`<svc>-service`) **and** grant that group by name in the service's `KafkaUser` (§2); apply
+   `InboxMessageConfiguration` in the `DbContext`. Override `AfterSaveAsync` whenever the handler's change affects a
+   cache.
 2. The base class gives: exactly-once processing by message id (`INBOX_MESSAGES` in the same transaction), retries, then
    a copy to `<topic>.dlq` so the partition is not blocked, trace context continued, consumer-lag metrics.
 3. Handlers are **idempotent** and tolerate out-of-order or old events: apply full state and ignore events older than the
@@ -125,7 +189,10 @@ Rules:
 6. In a business service, Kafka consumers run in the **API host only**, never in its `<Svc>.Worker`
    ([BACKGROUND-JOBS-PLAN.md](../BACKGROUND-JOBS-PLAN.md) D12). A platform worker whose purpose is consuming (for example
    `Integration.Worker` for `integration.requests.v1`) is designed that way in its plan.
-7. Every event a consumer reads must have a baseline sample (contract test).
+7. Every event a consumer reads must have a baseline sample (contract test, §3).
+8. A consumer that changes no data and for which a duplicate is harmless may skip the inbox, as Notification's
+   `RealtimeChangesConsumer` does (it only forwards "changed" signals). It says why in its class comment. Any consumer
+   that writes to the database uses the inbox.
 
 ## 6. Realtime pushes to the browser
 
@@ -196,10 +263,14 @@ builder.Services.AddPlatformGrpcClient<SalesInternal.SalesInternalClient>("sales
 
 ## 9. Checklist: a new event
 
-1. Record in `<Svc>.Contracts/IntegrationEvents/`, topic constant in `Topics.cs`, sample JSON in `Samples/<topic>/`.
+1. Record in `<Svc>.Contracts/IntegrationEvents/`, topic constant in `Topics.cs`, sample JSON in `Samples/<topic>/`;
+   if this is the project's first event, add it to `EventContractTests.ContractAssemblies` and check that the sample is
+   listed as a test case (§3).
 2. `outbox.Enqueue(...)` in the handler before the save; registration of outbox + interceptor if new to the service.
 3. Topic (+ `.dlq` if an inbox reads it) in `kafka-topics.yaml` and `docker-compose.kafka.yml`; ACLs in
    `kafka-users.yaml` for the producer and every consumer.
-4. Consumer + Application handler + `AddKafkaConsumer<T>()` + `Kafka:ConsumerGroupId` in the consuming service.
+4. Consumer + Application handler (+ `AfterSaveAsync` for cache invalidation) + `AddKafkaConsumer<T>()` +
+   `Kafka:ConsumerGroupId` in the consuming service, and the literal `Read, Describe` grant on that group in its
+   `KafkaUser` if it is the service's first inbox consumer (§2; `sales-service` for `sales-api`).
 5. Tests: handler test (idempotent, old event ignored); `dotnet test` runs the contract and deploy-rule tests.
 6. Table row in the root README "Messaging between services".

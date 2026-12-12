@@ -23,8 +23,17 @@ writing anything, find the closest existing example and copy its shape:
 | Consuming an event | `Sales.Infrastructure/Messaging/Consumers/InventoryWarehouseEventsConsumer.cs` + `Sales.Application/IntegrationEventHandlers/Inventory/WarehouseEventsHandler.cs` |
 | A synchronous service-to-service call | `Sales.Contracts/Protos` + `SalesInternalGrpcService` (gRPC through `BB.Grpc`) |
 | Calling a third party | Sales tax-number verification through `Platform.Integration.Client` |
-| A background job | `Sales.Worker` + `Sales.Infrastructure/Jobs/SalesJobs.cs` |
+| A background job in a business service | `Sales.Worker` + `Sales.Infrastructure/Jobs/SalesJobs.cs` |
+| Background processing inside an existing platform service | `Audit.Infrastructure/BackgroundJobs/AuditRetentionJob.cs` (`BackgroundService` + `IJobLock`), `Workflow.Infrastructure/Workers/WorkflowWorker.cs`: recorded platform differences ([01 §2.1](01-ARCHITECTURE.md#21-which-template-applies-where)) |
+| A platform service with no data of its own | `backend/Platform/Notification` (Api, Contracts, client; no schema, no `DbContext`) |
+| A feature that starts a workflow, works a human task or handles a workflow job or event | [Recipe L](12-RECIPES.md#recipe-l-using-the-workflow-engine-from-a-service) and `backend/Platform/Workflow/docs/INTEGRATION-GUIDE.md` |
 | An admin screen | `frontend/src/modules/authz-admin`, `frontend/src/modules/jobs` |
+
+The Sales / Inventory shape (the layers of Article 4, one schema, the transactional inbox, a separate `<Svc>.Worker`)
+is the template for **business services** and for platform services that own data. Where an existing platform service
+differs, the difference is a recorded decision, listed in
+[01-ARCHITECTURE.md §2.1](01-ARCHITECTURE.md#21-which-template-applies-where); copy that service only for the same kind
+of need.
 
 1.2 You MUST NOT introduce a new pattern, library, folder kind or framework when an existing one covers the need. A
 new pattern is a decision (Article 12), not a coding choice.
@@ -36,8 +45,9 @@ new pattern is a decision (Article 12), not a coding choice.
 2.1 Every business capability belongs to exactly **one service**. A service owns its data, its rules, its
 permissions, its events and its screens' API.
 
-2.2 Every service owns **one Oracle schema** and only that schema. A service MUST NOT read or write another
-service's schema, and no two services share a table.
+2.2 Every service that keeps data owns **one Oracle schema** and only that schema. A service MUST NOT read or write
+another service's schema, and no two services share a table. A service with no data of its own (Notification) has no
+schema and no `DbContext`; it is never given access to another service's schema instead.
 
 2.3 A service MUST NOT reference another service's projects except its `*.Contracts` project or a `Platform.*.Client`
 package. *Enforced by:* `<Service>.ArchitectureTests/LayerDependencyTests` (`Other_services_are_reached_only_through_their_contracts`),
@@ -55,22 +65,39 @@ answer now. Chains of synchronous calls (A → B → C) MUST NOT be built withou
 *Enforced by:* `GrpcRulesTests` (only `BB.Grpc` creates channels; every gRPC service requires a service caller; no
 gateway route reaches a gRPC port).
 
-3.3 The browser talks only to `Web.Bff` over REST/JSON. Services are never exposed to the browser directly.
+3.3 The browser calls every REST/JSON API through `Web.Bff` (`/api/*`, `/bff/*`, and Identity's sign-in pages under
+`/identity/*`). No service's REST API is exposed to the browser directly. The **one** other browser route is the realtime
+WebSocket `/hubs/notification`, served by Notification:
+
+- locally, Vite proxies `/hubs` to Web.Bff, whose YARP route `notification-hubs` forwards it to Notification;
+- in Kubernetes, the ingress sends `/hubs` straight to Notification, never through Web.Bff
+  (`backend/Platform/Notification/deploy/helm/values.yaml`).
+
+Because a browser cannot set an `Authorization` header on a WebSocket, Notification alone accepts the access token
+from the `access_token` query parameter, and only for paths under `/hubs` when no header token is present
+(`HubAccessTokenFromQuery`). The hub requires a valid token and checks the permission of every topic subscription. No
+other host reads a token from a URL; a new browser route is a decision (Article 12).
 
 3.4 Third parties are reached **only through the Integration service** (`Platform.Integration.Client`), and reach us
 only through `Integration.Gateway`. A business service MUST NOT call an external HTTP endpoint itself.
 
 3.5 An event is published **if and only if** the change was committed: `outbox.Enqueue(...)` and
 `IRealtimeNotifier.Changed(...)` are called **before** `IUnitOfWork.SaveChangesAsync`, never after and never directly
-to Kafka. Consumers derive from `KafkaInboxConsumer<TDbContext>` (exactly-once by message id, `.dlq` on repeated failure).
+to Kafka. A consumer whose handling changes the service's data derives from `KafkaInboxConsumer<TDbContext>` (exactly-once by
+message id, `.dlq` on repeated failure). The only consumers without an inbox are those that change no data and for
+which a duplicate is harmless, such as Notification's `RealtimeChangesConsumer` (a duplicate makes clients refetch
+twice); each states that reason in its own documentation comment.
 
 3.6 Events are contracts. Topic names end in `.v<n>`; within a version only optional fields are added; a breaking
-change gets `.v<n+1>`; every event has a baseline sample. *Enforced by:* `EventContractTests`, `KafkaDeployRulesTests`.
-Full rules: [docs/EVENT-COMPATIBILITY.md](../EVENT-COMPATIBILITY.md).
+change gets `.v<n+1>`; every event has a baseline sample. *Enforced by:* `EventContractTests` for the contracts
+projects listed in its `ContractAssemblies` (a new producer's project must be added there), `KafkaDeployRulesTests`.
+`Integration.Contracts` is not in that list yet and is checked by its own client tests (05 §3, README §5 G15). Full
+rules: [docs/EVENT-COMPATIBILITY.md](../EVENT-COMPATIBILITY.md).
 
 ## Article 4. Layers inside a service
 
-4.1 Every service has the same layers and the same dependency direction:
+4.1 Every service that has business data has the same layers and the same dependency direction (a service with no
+data, such as Notification, has only its `Api`, `Contracts` and client projects):
 
 ```
 Api ─► Application ─► Domain ─► BB.Domain
@@ -110,9 +137,30 @@ and per-field `errors`. A `Program.cs` MUST NOT set up its own problem details o
 
 ## Article 6. Security by default
 
-6.1 Every endpoint requires a valid token **and** a permission (`.RequirePermission(...)`). Only health checks and
-API documents are `.AllowAnonymous()`. *Enforced at startup by:* `app.VerifyEveryEndpointRequiresAPermission()` — a
-service with an unprotected endpoint does not start.
+6.1 An endpoint is protected according to **who calls it**. The default, for every endpoint a person reaches through
+the gateway (every business API, every platform admin API, every worker's job API), is a valid user token **and** a
+permission: `.RequirePermission(...)`. The only other policies are these, each bound to its caller:
+
+| Endpoint kind | Caller | Protection | Where |
+|---|---|---|---|
+| User-facing API (**the default**) | the SPA through Web.Bff, with the user's token | JWT (`BB.Security`) + `.RequirePermission(...)` | every `*.Api` / `*.Worker` HTTP endpoint |
+| Internal gRPC | another of our services | service token with a scope: `.RequireServiceCaller("<svc>.internal")`; no gateway route or ingress reaches the gRPC port | `MapPlatformGrpcService<T>()` |
+| Partner webhook or query | a registered partner | `X-Partner-Key` + timestamp window + HMAC signature, per-partner rate limit, every refusal a bare `401`; only on `Integration.Gateway`'s own host | `PartnerWebhookEndpoints`, `PartnerQueryEndpoints` |
+| Sign-in and token lifecycle | a browser without a valid token yet | `.AllowAnonymous()` + per-IP rate limit on `/bff/auth/login`, `token`, `refresh`; `/bff/auth/logout` anonymous so an expired session can still sign out; Identity's OpenID Connect endpoints and `/account/*` (password check, lockout) | `Web.Bff/Auth/AuthEndpoints.cs`, `Identity.Api/Endpoints/Connect`, `Account` |
+| Liveness, readiness, OpenAPI document | Kubernetes, tooling | anonymous; `/health` excluded from the API document; Swagger UI only in Development | `/health`, `/health/ready`, `MapServiceApiDocs` |
+| Metrics | Prometheus inside the cluster | answered only to a direct request: any forwarding header gives `404`, so never through the ingress or Web.Bff | `/metrics` (`PlatformMetrics.ScrapePath`) |
+| Realtime hub | the SPA | user token (`[Authorize]`), query-string token only under `/hubs` (Article 3.3), permission check per topic subscription | `Notification.Api` |
+| The gateway's own endpoints | the SPA | `.RequireAuthorization()`; `/api/jobs/overview` lists only services the user may see | `/bff/auth/me`, `/bff/client-errors`, `/api/jobs/overview` |
+
+A business endpoint MUST use the first row. `.AllowAnonymous()`, a bare `.RequireAuthorization()` or a custom scheme on
+a business endpoint is a defect, whatever the reason given; a new kind of caller is a decision (Article 12).
+
+*Enforced at startup by:* `app.VerifyEveryEndpointRequiresAPermission()`, called by Sales.Api, Inventory.Api, AuthZ.Api,
+Audit.Api, Workflow.Api, Integration.Api and the Sales, Inventory and Integration workers: the host refuses to start
+when an HTTP endpoint carries none of `.RequirePermission(...)`, `.AllowAnonymous()` or `.RequireServiceCaller(...)`. It
+checks only that one marker is present, not that an `.AllowAnonymous()` is justified (review does). Identity.Api,
+Notification.Api, Web.Bff and Integration.Gateway do not call it (README §5 G16) and rely on review and their own
+tests.
 
 6.2 Permissions are codes `<Service>.<Resource>.<Action>` (`Sales.Customers.View`, `Sales.Customers.Manage`), declared
 by the service that enforces them, with English **and** Arabic names, and the same strings in the frontend.
@@ -139,7 +187,22 @@ realtime messages commit together.
 and the row version is the EF concurrency token. A stale edit answers `409`, never a silent overwrite.
 
 7.3 Every `Create*` / `Assign*` POST takes an `Idempotency-Key` (`.WithIdempotency()`), and the frontend sends one with
-`useIdempotencyKeys()`. *Enforced by:* `IdempotencyRulesTests`.
+`useIdempotencyKeys()`. Three things are decided for each such endpoint ([02 §8](02-BACKEND.md#8-concurrency-idempotency-consistency)):
+
+- **Is the header required?** Optional by default; `.WithIdempotency(required: true)` (Integration:
+  `WithRequiredIdempotencyKey()`) for operator actions that must never run twice by accident.
+- **May the response be stored?** The filter keeps the first response, body included, for 24 h to replay it. An
+  endpoint whose response carries a secret shown only once MUST NOT take the filter. Today that is only
+  `CreatePartnerKey` (`PartnerEndpoints.CreateKey`), exempted in `IdempotencyRulesTests` and described as not idempotent
+  (a retry makes a second key, which the operator revokes). Its `Cache-Control: no-store` stops browsers and proxies from
+  keeping the secret; it does **not** stop the server-side filter from storing the response, which is why the filter is
+  left off. A new exemption needs all three: a one-time secret in the response, an entry with its reason in
+  `IdempotencyRulesTests.Exempt`, and an endpoint description that says it is not idempotent.
+- **Must the business write and the replay record commit together?** By default they do not, so a retry can run the
+  work again in a narrow failure window. Use `.WithIdempotency(required, atomic: true)` or a business uniqueness rule
+  when a duplicate would do harm.
+
+*Enforced by:* `IdempotencyRulesTests` (every create has the filter unless exempt); the third decision by review.
 
 7.4 Business entities are audited (`builder.IsAuditable(...)` in their EF configuration); secret or noisy columns are
 marked `.IsNotAudited()`.
@@ -175,8 +238,12 @@ data beyond `user.id`.
 9.3 Every host calls `AddPlatformObservability("<service>")` and `UsePlatformObservability()`.
 *Enforced by:* `ObservabilityRulesTests`.
 
-9.4 A new metric is created on a `Meter` whose name starts with `Company.`; a new alert or dashboard panel references
-only metrics that exist. *Enforced by:* `MetricsDeployRulesTests`.
+9.4 A new metric is created on a `Meter` whose name starts with `Company.` (BB.Observability exports every `Company.*`
+meter). An alert or a dashboard panel uses the **Prometheus series**, not the instrument name: meter `Company.Messaging`,
+instrument `company.outbox.oldest_pending_age` (unit `s`) → series `company_outbox_oldest_pending_age_seconds`
+([07 §5](07-OBSERVABILITY.md#5-metrics)). *Enforced by:* `MetricsDeployRulesTests`, which checks that every `company_*`
+and `integration_*` series in `alerts.yaml` and the dashboard matches an instrument name in code with a known suffix. It
+does not check the meter name or the live `/metrics` output; check those by hand.
 
 ## Article 10. Everything ships through the same pipeline
 
@@ -221,8 +288,9 @@ updates the enforcement (test, lint rule) in the same change.
 12.2 A bigger design (a new service, a new building block, a new kind of infrastructure) starts with a plan document in
 `docs/<NAME>-PLAN.md`, written in English, with decisions, phases and "as built" notes, like the existing plans.
 
-12.3 When the code and this knowledge base disagree, do not silently follow either: report the difference, and fix
-whichever is wrong in the same pull request.
+12.3 When the code and this knowledge base (or any other document) disagree, do not silently follow either. Decide
+whether the document is wrong, the code is wrong, or the difference is an approved exception, and act as
+[README §3](README.md#3-order-of-authority-and-resolving-conflicts) says for that case.
 
 ## Article 13. Rules for AI agents
 

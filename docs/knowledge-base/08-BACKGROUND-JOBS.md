@@ -14,6 +14,12 @@ Reference: `Sales.Worker`, `Sales.Infrastructure/Jobs/SalesJobs.cs`, `Sales.Appl
 - Only `BB.Jobs`, `BB.Jobs.OracleStorage` and `*.Worker` projects reference Hangfire; Api, Application and Domain never
   reference Hangfire or `BB.Jobs` (`HangfireRulesTests`).
 - Do not use `BackgroundService` timers, `Task.Delay` loops or Quartz for business work.
+- Platform services that already run their own background processing keep it: Audit's `AuditRetentionJob`
+  (`BackgroundService` + `IJobLock`, [BACKGROUND-JOBS-PLAN.md](../BACKGROUND-JOBS-PLAN.md) D18) and Workflow's
+  `WorkflowWorker` rounds in the API host ([WORKFLOW-PLAN.md](../WORKFLOW-PLAN.md) §5.11; the outside scheduler is still
+  open, [WORKFLOW-STATUS.md](../WORKFLOW-STATUS.md) items 41–42); Integration has its own
+  `Integration.Worker` on `BB.Jobs`. New work in those services follows the service's existing model; a business
+  service always uses `<Svc>.Worker` ([01 §2.1](01-ARCHITECTURE.md#21-which-template-applies-where)).
 
 ## 2. Anatomy of a job
 
@@ -50,7 +56,40 @@ Reference: `Sales.Worker`, `Sales.Infrastructure/Jobs/SalesJobs.cs`, `Sales.Appl
 - Read needs `<Svc>.Jobs.View` or `<Svc>.Jobs.Manage`; actions need `<Svc>.Jobs.Manage`, a **required**
   `Idempotency-Key`, and are audited. The permissions are declared in the API host's manifest.
 - The frontend's **Administration → Background jobs** (`modules/jobs`) shows every service through one generated client;
-  its permission rule is `*.Jobs.View`.
+  its permission rule is `*.Jobs.View`. Its first page reads `GET /api/jobs/overview` (Web.Bff), which lists **only the
+  workers registered in Web.Bff's `Jobs:Workers`** and only those the user may see.
+
+**Adding a job to an existing worker** needs nothing in Web.Bff: the worker already serves it and the overview already
+lists the service.
+
+**Onboarding a new worker** (a service's first job) also registers it in Web.Bff, in the same pull request:
+
+1. YARP routes `jobs-<svc>`, `jobs-<svc>-openapi`, `jobs-<svc>-swagger` and a cluster `<svc>-worker` in
+   `backend/BFF/Web.Bff/appsettings.json` (copy the `jobs-sales*` routes and the `sales-worker` cluster), and the
+   cluster address in `backend/BFF/deploy/helm/values.yaml`
+   (`ReverseProxy__Clusters__<svc>-worker__Destinations__primary__Address: "http://<svc>-worker/"`).
+2. An entry in `Jobs:Workers` of the same file (`JobsOverviewOptions`, validated at start: a broken entry stops
+   Web.Bff):
+
+   ```json
+   {
+     "Service": "inventory",
+     "Cluster": "inventory-worker",
+     "ViewPermission": "Inventory.Jobs.View",
+     "ManagePermission": "Inventory.Jobs.Manage",
+     "Name": "Inventory",
+     "NameAr": "المخزون"
+   }
+   ```
+
+   `Service` is lowercase, unique and the `{service}` of `/api/jobs/{service}/...`; `Cluster` must name a
+   `ReverseProxy:Clusters` entry; `ViewPermission`, `Name` and `NameAr` are required; `ManagePermission` is optional
+   (a user holding only Manage then sees the service too).
+
+3. Check: a test in `backend/Tests/Web.Bff.Tests/JobsRoutesTests.cs` like
+   `Api_jobs_integration_reaches_the_integration_worker_and_the_overview_lists_it_for_its_permission`, and by hand, with
+   Web.Bff and the worker running, `GET /api/jobs/overview` as a user holding `<Svc>.Jobs.View` returns an item with
+   `"service": "<svc>"` and `"status": "ok"` (a user without the permission does not see it).
 
 ## 5. Deployment
 

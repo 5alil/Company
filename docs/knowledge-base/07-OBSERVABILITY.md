@@ -70,15 +70,30 @@ logger.LogInformation($"Published {eventType} to {topic}");                     
 - Exposed at `/metrics` (Prometheus format, port 8080, only to direct requests, not through the gateway).
 - Built in: requests per route, runtime, HTTP client, Oracle pool, outbox backlog and age, consumer lag, cache, gRPC
   calls per pod, jobs, Integration.
-- A new metric: create it on a `Meter` whose name starts with `Company.` (it is exported automatically), name the
-  instrument `company_<area>_<what>_<unit>` style as in [docs/METRICS.md](../METRICS.md), and keep label values
-  bounded (never ids, users or free text).
+- A new metric: create it on a `Meter` whose name starts with `Company.` (`BB.Observability/Metrics/PlatformMetrics.cs`
+  subscribes to `Company.*`, so nothing else is registered), and keep label values bounded (never ids, users or free
+  text). Three different names are involved; this is one real example (`BB.Messaging/MessagingMetrics.cs` and
+  `backend/observability/metrics/alerts.yaml`, alert `OutboxStuck`):
+
+  | Name | Where it is written | Example |
+  |---|---|---|
+  | Meter | `new Meter(MeterName)` in code | `Company.Messaging` |
+  | Instrument | `Meter.CreateObservableGauge("<name>", ..., unit: "s")` in code: lower case, dotted, `company.` (or `integration.` for `Company.Integration`) prefix, no unit in the name | `company.outbox.oldest_pending_age`, unit `s` |
+  | Prometheus series | alerts, dashboard panels, PromQL: the exporter turns dots into underscores and appends the unit (`_seconds`), `_total` for counters and `_bucket` / `_sum` / `_count` for histograms | `company_outbox_oldest_pending_age_seconds` |
+
+  Follow the naming of [docs/METRICS.md](../METRICS.md). After adding one, run the service and read
+  `curl http://localhost:<port>/metrics` directly (not through Web.Bff, which answers `404`) to see the exact series
+  name before you write an alert or a panel.
 - A new dashboard panel: edit `backend/deploy/observability/dashboards/make_dashboard.py` and regenerate
   `company-services.json`. Never hand-edit the JSON.
 - A new alert: add it to `backend/observability/metrics/alerts.yaml` **and** `backend/deploy/observability/prometheus-rule.yaml`
   (same groups), with a unit test in `alerts.test.yaml` (promtool in CI) and a `severity` label.
-- *Enforced by:* `MetricsDeployRulesTests` (alerts and dashboard reference existing metrics; the PrometheusRule matches
-  `alerts.yaml`), CI job `alert-rules`.
+- *Enforced by:* `MetricsDeployRulesTests` and the CI job `alert-rules` (promtool). `MetricsDeployRulesTests` checks
+  that `alerts.yaml` and `prometheus-rule.yaml` carry the same groups, and that every series starting with `company_`
+  or `integration_` used in `alerts.yaml` or the dashboard equals an instrument name found in code (dots → underscores)
+  plus one of the suffixes `""`, `_total`, `_seconds`, `_seconds_bucket`, `_seconds_sum`, `_seconds_count`. It does
+  **not** check the meter name, series of other families (`http_*`, `odp_*`, …), other units, or that the series is
+  really exported; the `/metrics` check above covers that.
 
 ## 6. Health
 

@@ -53,15 +53,16 @@ Do not duplicate these in review; do not weaken them to pass.
 |---|---|
 | `LayerDependencyTests` (per service) | Layer references, handlers only in Application, `DbContext` only in Infrastructure, other services only through `*.Contracts` |
 | `ObservabilityRulesTests` | Every host uses `BB.Observability`; no own problem details/exception handler; Serilog/Elastic only in the building block |
-| `IdempotencyRulesTests` | Every `Create*` / `Assign*` POST has `.WithIdempotency()` |
-| `EventContractTests` | Topic names versioned, samples exist and stay compatible |
+| `IdempotencyRulesTests` | Every `Create*` / `Assign*` POST has `.WithIdempotency()`, except the endpoints in its `Exempt` list (one-time secrets: `CreatePartnerKey`, Constitution 7.3). It does not check `required` or `atomic` |
+| `EventContractTests` | For the projects in its `ContractAssemblies` list only: topic names versioned, samples exist and stay compatible, every consumed event has a sample. `Integration.Contracts` is not listed (README §5 G15) |
 | `KafkaRulesTests`, `KafkaDeployRulesTests` | Kafka client settings, topics and `.dlq` twins as code, ACLs, consumer groups, replication |
 | `GrpcRulesTests` | Only `BB.Grpc` makes channels; service callers required; no gateway route to gRPC; headless Service |
 | `CachingRulesTests` | Who references Redis; Domain/Application see only `ICacheInvalidator` |
 | `RealtimeRulesTests` | Only Notification references SignalR; Domain/Application see only the realtime port |
 | `HangfireRulesTests` | Only the jobs projects reference Hangfire |
 | `IntegrationRulesTests` | Connectors reference only the SDK; services reach Integration only through client and contracts |
-| `DeployRulesTests`, `BffDeployRulesTests`, `MetricsDeployRulesTests` | ≥ 2 pods + PDB; gateway destinations; alerts and dashboard use real metrics |
+| `DeployRulesTests`, `BffDeployRulesTests`, `MetricsDeployRulesTests` | ≥ 2 pods + PDB; gateway destinations; `company_*` / `integration_*` series in alerts and dashboard match instruments in code (07 §5) |
+| Startup guard `VerifyEveryEndpointRequiresAPermission()` (not a test) | In the hosts that call it (04 §2), every HTTP endpoint carries a permission, `.AllowAnonymous()` or `.RequireServiceCaller(...)`; checks presence, not correctness |
 
 When you add a new kind of rule to the knowledge base, add a test like these in the same change whenever the rule can
 be checked by code.
@@ -82,7 +83,15 @@ request; tests query by role and label; unhandled requests fail.
 
 - [ ] The change follows the reference slice for its kind of work (Constitution 1.1).
 - [ ] Layers: no business rule in an endpoint, no EF in Application, no cross-service reference.
-- [ ] Every endpoint: permission, OpenAPI description of each status, idempotency on creates, version on updates.
+- [ ] Every endpoint: the protection of its caller ([Constitution 6.1](00-CONSTITUTION.md#article-6-security-by-default));
+      a business endpoint has a permission and no `.AllowAnonymous()`. OpenAPI description of each status, version on
+      updates.
+- [ ] Creates: `.WithIdempotency()` (none on a one-time secret response); `required` and `atomic` chosen on purpose
+      ([02 §8](02-BACKEND.md#8-concurrency-idempotency-consistency)).
+- [ ] A new consumer: inbox, `AfterSaveAsync` for cache invalidation, and the literal group ACL for
+      `Kafka:ConsumerGroupId` ([05 §2](05-MESSAGING-AND-INTEGRATION.md#2-kafka-topics)); a new producer's contracts
+      project enrolled in `EventContractTests`.
+- [ ] A new worker: registered in Web.Bff `Jobs:Workers` ([08 §4](08-BACKGROUND-JOBS.md#4-management-api-and-screen)).
 - [ ] Errors are `Result`s with stable codes and fields; no swallowed exceptions.
 - [ ] One `SaveChanges`; events/realtime before it; cache invalidation after it.
 - [ ] Event changes are additive or a new version, with a sample.
@@ -90,5 +99,6 @@ request; tests query by role and label; unhandled requests fail.
 - [ ] Migrations included, safe for a rolling upgrade.
 - [ ] Frontend: generated client, query keys, i18n in both languages, logical CSS, `<Can>` for actions, tests.
 - [ ] Infra as code updated (topics, ACLs, routes, values, CI matrix) for anything new.
-- [ ] Docs updated: root README tables, the service's docs, this knowledge base if a rule changed.
+- [ ] Docs updated: root README tables, the service's docs, this knowledge base if a rule changed. Any disagreement
+      between code and docs handled by [README §3](README.md#3-order-of-authority-and-resolving-conflicts).
 - [ ] All gates of §1 pass.

@@ -8,21 +8,36 @@ are:
 2. [`docs/knowledge-base/README.md`](docs/knowledge-base/README.md): the index. Read the layer files of the area you
    touch (backend, frontend, data, security, messaging, observability, jobs, deployment, testing, workflow).
 3. The reference slice for your kind of work (Constitution Article 1.1): Sales → Customers for a full-stack feature.
+4. Integrating a feature with the Workflow engine (start a case, human tasks, workflow jobs or events) is a different
+   starting point: [`docs/knowledge-base/12-RECIPES.md`](docs/knowledge-base/12-RECIPES.md) Recipe L and
+   [`backend/Platform/Workflow/docs/INTEGRATION-GUIDE.md`](backend/Platform/Workflow/docs/INTEGRATION-GUIDE.md).
 
 ## Non-negotiable (short form)
 
 - Copy the reference slices; no new pattern, library or folder kind without a written decision.
-- One service = one Oracle schema; other services only through `*.Contracts`, Kafka (default) or gRPC via `BB.Grpc`;
-  third parties only through the Integration service.
+- A service that keeps data owns one Oracle schema and never touches another's; other services only through
+  `*.Contracts`, Kafka (default) or gRPC via `BB.Grpc`; third parties only through the Integration service. The Sales
+  template is for business services; platform differences (Notification, Audit, Workflow) are listed in
+  `docs/knowledge-base/01-ARCHITECTURE.md` §2.1.
+- The browser reaches REST APIs only through `Web.Bff`; the realtime hub `/hubs/notification` is the one other route
+  (Constitution 3.3).
 - Layers: Domain → `BB.Domain` only; Application has no EF/ASP.NET/Kafka; endpoints only bind, call the handler, map
   the `Result`.
 - Errors are `Result`/`Error` values → RFC 7807 through `ToProblem()`.
-- Every endpoint: `.RequirePermission(...)`; creates: `.WithIdempotency()`; updates: `Version` + `Concurrency.Check`.
+- Every user-facing endpoint: user token + `.RequirePermission(...)`. The only other policies (internal gRPC service
+  tokens, signed partner requests, sign-in, health/API documents, direct-only `/metrics`, the realtime hub) are listed
+  in Constitution 6.1; a business endpoint never uses them.
+- Creates: `.WithIdempotency()`, except an endpoint that returns a one-time secret (`CreatePartnerKey`), which must not
+  have its response stored (Constitution 7.3). Decide whether replay must be atomic with the write (`atomic: true`).
+- Updates: `Version` + `Concurrency.Check`.
 - Events and realtime messages through the outbox before `SaveChanges`; cache invalidation after it.
 - Logs: `ILogger<T>` with message templates, no personal data or secrets.
 - Frontend: generators, module boundaries, generated orval clients wrapped in React Query hooks, i18n in Arabic and
   English, logical CSS properties, `<Can>` for show/hide only.
 - Never weaken a test, analyzer, lint rule or security check to make a change pass. Never commit secrets.
+- When the code and a document disagree, follow `docs/knowledge-base/README.md` §3: fix a wrong document of the area
+  this PR changes here; fix a code defect here only if it is the task or small and in files you already change,
+  otherwise record it as a known gap; keep an approved exception and write its evidence into the rule.
 - Done = `dotnet build` + `dotnet test Company.sln`, `npm run typecheck && npm run lint && npm test && npm run build`
   pass, docs updated, real result reported.
 

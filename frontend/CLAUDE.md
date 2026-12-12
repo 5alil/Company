@@ -12,7 +12,7 @@ Stack: React 19 + Vite + TypeScript, React Router, SCSS Modules, TanStack Query,
 
 ## Hard rules (ESLint / stylelint enforce them: run `npm run lint`)
 - Imports follow docs/knowledge-base/06-FRONTEND.md §4. A module never imports another module; `app/` imports a module only through its `index.ts`; features import other features only through their `index.ts`.
-- Backend calls: only through generated clients (`npm run generate:api`), wrapped in the feature's `/api` folder. Never edit `src/shared/api/generated/`.
+- Backend calls: only through generated clients (`npm run generate:api -- --project <service>` after an API change), wrapped in the feature's `/api` folder. Never edit `src/shared/api/generated/`.
 - Query keys come from `modules/<m>/shared/api/queryKeys.ts`; mutations invalidate through them.
 - Components in `/components`: props in, events out, no API calls.
 - `localStorage` and the token: only `shared/auth/tokenStorage.ts`. Env: only `shared/config/env.ts`.

@@ -17,7 +17,8 @@ Reference: `Sales.Infrastructure/Persistence` and `Sales.Infrastructure/Caching`
 | Workflow | `WORKFLOW` | `WorkflowDb` |
 | Integration | `INTEGRATION` | `IntegrationDb` |
 
-Check the exact connection string name in the service's `appsettings.json` before you use it.
+Check the exact connection string name in the service's `appsettings.json` before you use it. Notification keeps no
+data and has no schema ([01 §2.1](01-ARCHITECTURE.md#21-which-template-applies-where)).
 
 - Each service connects as its own Oracle user and can see **only** its own schema.
 - A new service gets a new Oracle user (`docker exec company-oracle createAppUser <SCHEMA> <Password> FREEPDB1` locally)

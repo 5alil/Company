@@ -7,8 +7,10 @@ How backend code is written, layer by layer. The reference is **Sales → Custom
 
 ## 1. Service skeleton
 
-Every service, business or platform, has exactly this shape. Create empty folders with a `.gitkeep`; do not invent
-other top-level folders.
+Every business service, and every platform service that owns data, has exactly this shape. Create empty folders with
+a `.gitkeep`; do not invent other top-level folders. A platform service with no data of its own (Notification) has only
+`<Svc>.Api`, `<Svc>.Contracts` and `Platform.<Svc>.Client`; the other recorded platform differences are in
+[01 §2.1](01-ARCHITECTURE.md#21-which-template-applies-where).
 
 ```
 backend/Services/<Svc>/                      (or backend/Platform/<Svc>/)
@@ -304,7 +306,7 @@ public static class CustomerEndpoints
         var group = app.MapGroup("/customers").WithTags("Customers");
 
         group.MapPost("/", CreateCustomer)
-            .WithIdempotency()                                   // every Create*/Assign* POST
+            .WithIdempotency()                                   // every Create*/Assign* POST (Constitution 7.3)
             .WithName("CreateCustomer")                          // operationId → generated TS function name
             .WithSummary("Create a customer")
             .WithDescription("... every status code and what it means ...")
@@ -393,10 +395,32 @@ holds no business code.
 - **Optimistic concurrency** for every aggregate edited in a form: implement `IVersioned`, map `Version` to
   `ROW_VERSION` with `.IsConcurrencyToken()`, run `Concurrency.Check(entity, command.Version)` first in the update
   handler, return `Version` in the DTO. A lost race at save time also becomes `409 Concurrency.Conflict`.
-- **Idempotency** for every create and assign POST: `.WithIdempotency()` (key scoped to user + path, replay for 24 h,
-  422 on a different body, 409 while running). Operator actions that must never run twice use
-  `.WithIdempotency(required: true)`. Needs `services.AddIdempotencyStore<TDbContext>(configuration)` and the
-  `IdempotencyRecordConfiguration` in the `DbContext`.
+- **Idempotency** for every create and assign POST: `.WithIdempotency()` (BB.Web
+  `Idempotency/IdempotencyEndpointExtensions.cs`). The key is scoped to user + path; a repeat gets the first answer back
+  for 24 h (`Idempotent-Replayed: true`); the same key with another body is `422`; the same key while the first request
+  runs is `409 idempotency.in-progress` with `Retry-After`. Needs `services.AddIdempotencyStore<TDbContext>(configuration)`
+  and the `IdempotencyRecordConfiguration` in the `DbContext`. Decide three things separately (Constitution 7.3):
+
+  | Decision | Default | Change it when | How |
+  |---|---|---|---|
+  | Is the header **required**? | No: a request without it runs normally | An operator action must never run twice by accident (job actions, Integration's management POSTs) | `.WithIdempotency(required: true)`; Integration: `WithRequiredIdempotencyKey()` |
+  | May the **response be stored**? | Yes: the body (up to 64 KB) is kept for replay | The response holds a secret shown once: leave the filter off (only `CreatePartnerKey` today) and describe the endpoint as not idempotent | Entry with reason in `IdempotencyRulesTests.Exempt`; keep `Cache-Control: no-store` |
+  | Must the **business write and the replay record commit atomically**? | No | A duplicate would do harm, and every write of the endpoint goes to the service's own `DbContext` | `.WithIdempotency(required, atomic: true)` (Workflow's endpoints), or a business uniqueness rule |
+
+  **The failure window of the default path.** The filter first claims the key, then runs the endpoint (whose handler
+  commits its own transaction), then stores the response in a second write. If the business write commits but storing
+  the response fails (the error is logged and the claim released), the endpoint answers `5xx` after its commit, or the
+  pod dies before the response is stored, then a retry with the same key **runs the work again** (at once, or once the
+  stale claim expires). A `5xx`, `408`, `429` or a body over 64 KB is never stored, for the same effect. So the default
+  path protects against double submits and lost answers in the normal case, not against every crash.
+
+  **The atomic variant** (`atomic: true`, `IAtomicIdempotency` registered by `AddIdempotencyStore`) opens one database
+  transaction on the service's `DbContext`, locks the claim row, runs the endpoint and stores the response in that same
+  transaction: either both commit or neither does. It fits only when the handler's writes (outbox rows included) all go
+  through that `DbContext` and the handler calls nothing outside it that cannot be repeated.
+  **A business uniqueness rule** (a unique index on a business key, such as Workflow's open case per `businessKey` or a
+  job receipt per `JobId`) is the guarantee that does not depend on the HTTP layer at all; prefer it when the domain has
+  a natural key, and use the HTTP key on top for a clean replayed answer.
 - **One transaction per use case.** Never call `SaveChangesAsync` twice in one handler; never open a transaction by
   hand around several handlers.
 - **External calls inside a use case** go last, after every local check, and the save waits for them only when the
@@ -411,7 +435,7 @@ holds no business code.
 3. In the service: `AddServiceApiDocs`, `UseGatewayForwardedHeaders`, `MapServiceApiDocs`.
 4. Never route a gRPC port through Web.Bff (`GrpcRulesTests`). Kubernetes destinations use the chart's service name on
    the service port (`BffDeployRulesTests`).
-5. Add the service to `frontend/orval.config.ts` and run `npm run generate:api`.
+5. Add the service to `frontend/orval.config.ts` and run `npm run generate:api -- --project <svc>`.
 
 ## 10. What not to do (backend)
 

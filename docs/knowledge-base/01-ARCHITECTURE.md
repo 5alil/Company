@@ -10,8 +10,9 @@ dependency between services, or a new piece of infrastructure. The binding rules
 
 ```mermaid
 flowchart LR
-    B[Browser<br/>React SPA] -->|REST/JSON /api/*, /bff/*| BFF[Web.Bff<br/>YARP gateway + sign-in]
-    B -->|WebSocket /hubs/*| NOTIF[Notification.Api<br/>SignalR]
+    B[Browser<br/>React SPA] -->|REST/JSON /api/*, /bff/*, /identity/*| BFF[Web.Bff<br/>YARP gateway + sign-in]
+    B -->|WebSocket /hubs/notification<br/>Kubernetes: ingress, direct| NOTIF[Notification.Api<br/>SignalR, no schema]
+    BFF -.->|/hubs, local development only| NOTIF
     BFF --> SALES[Sales.Api]
     BFF --> INV[Inventory.Api]
     BFF --> ID[Identity.Api]
@@ -19,11 +20,11 @@ flowchart LR
     BFF --> AUDIT[Audit.Api]
     BFF --> WF[Workflow.Api]
     BFF --> INTG[Integration.Api]
-    BFF --> JOBS[Sales.Worker / Inventory.Worker<br/>job management API]
+    BFF --> JOBS[Sales / Inventory / Integration workers<br/>job management API]
     SALES -. gRPC, service token .-> INTG
     INTG -->|HTTPS| EXT[Third parties]
-    EXT -->|webhooks, queries + HMAC| IGW[Integration.Gateway]
-    IGW -. gRPC .-> SALES
+    EXT -->|webhooks, queries + HMAC| IGW[Integration.Gateway<br/>own ingress host]
+    IGW -. gRPC, service token .-> SALES
     subgraph Kafka
       K[(topics *.v1 + .dlq)]
     end
@@ -44,8 +45,14 @@ flowchart LR
     INTG --- INDB[(INTEGRATION schema)]
 ```
 
-Bigger diagrams: [`docs/architecture.svg`](../architecture.svg), [`docs/architecture-full.svg`](../architecture-full.svg),
-[`docs/auth-architecture.svg`](../auth-architecture.svg).
+This picture shows routes, owners and schemas; the worker hosts and Kafka topics are in §3 and
+[05](05-MESSAGING-AND-INTEGRATION.md). Bigger diagrams, each with its scope:
+
+| Diagram | Scope |
+|---|---|
+| [`docs/architecture-full.svg`](../architecture-full.svg) | The whole platform: edge, gateway, services, Integration, Kafka topics, Oracle, Redis, observability. Workflow appears in the footer only; its topics are in [WORKFLOW-STATUS.md](../WORKFLOW-STATUS.md) |
+| [`docs/architecture.svg`](../architecture.svg) | **Historical, focused**: the first Kafka example (Inventory → `inventory.warehouses.v1` → Sales) as it was first built; other services are out of scope there |
+| [`docs/auth-architecture.svg`](../auth-architecture.svg) | **Focused**: sign-in, tokens and permissions (phases 1–5 of [AUTH-PLAN.md](../AUTH-PLAN.md)) |
 
 ## 2. Kinds of projects
 
@@ -58,6 +65,21 @@ Bigger diagrams: [`docs/architecture.svg`](../architecture.svg), [`docs/architec
 | `backend/Tests/` | Solution-wide tests | Architecture, deploy, event-contract and building-block tests. |
 | `backend/Tools/` | Development tools | `MockPartner` (a fake third party). Never referenced by product code. |
 | `frontend/` | The React application | One SPA; one module per business area. |
+
+### 2.1 Which template applies where
+
+The Sales / Inventory template has four parts. Each applies to the services below; the differences are recorded
+decisions, not patterns to copy for a business feature.
+
+| Part of the template | Applies to | Recorded differences (and their source) |
+|---|---|---|
+| Layers Domain / Application / Infrastructure / Api / Contracts (Constitution 4.1) | Business services; platform services that own data (Identity, Authorization, Audit, Workflow, Integration) | **Notification** has only `Notification.Api`, `Notification.Contracts`, `Platform.Notification.Client`: it keeps no data ([CACHING-REALTIME-PLAN.md](../CACHING-REALTIME-PLAN.md) §6, `Notification.Api/Program.cs`) |
+| One Oracle schema per service (Constitution 2.2) | Every service that keeps data | **Notification** has no schema and no `DbContext`; its shared state is in Redis. The ban on reading another service's schema applies to every service without exception |
+| Transactional inbox for consumers (Constitution 3.5) | Every consumer whose handling changes the service's data | **Notification's** `RealtimeChangesConsumer` has no inbox table on purpose: it only forwards "changed" signals, and a duplicate only makes clients refetch twice (see the class comment) |
+| A separate `<Svc>.Worker` host on `BB.Jobs` (08) | Business services with scheduled or on-demand work | **Audit**'s `AuditRetentionJob` and **Workflow**'s `WorkflowWorker` are `BackgroundService`s in the API host, made single-holder with `IJobLock` where needed (`Audit.Infrastructure/DependencyInjection.cs`, `Workflow.Infrastructure/DependencyInjection.cs`). Audit's is kept on purpose by [BACKGROUND-JOBS-PLAN.md](../BACKGROUND-JOBS-PLAN.md) D18 (moving it is a possible later decision, §15 there). Workflow's rounds are designed in [WORKFLOW-PLAN.md](../WORKFLOW-PLAN.md) §5.11; starting them from an outside scheduler is an open migration item ([WORKFLOW-STATUS.md](../WORKFLOW-STATUS.md) items 41–42), not a pattern. **Integration.Worker** consumes `integration.requests.v1` by design ([INTEGRATION-PLAN.md](../INTEGRATION-PLAN.md)) |
+
+So: new platform background processing of the same kind may follow Audit or Workflow; new business work always uses a
+`<Svc>.Worker`. A new stateless service may follow Notification only if it truly keeps no data.
 
 ## 3. Services, ports and ownership
 
@@ -90,7 +112,7 @@ README in the same change.
 | From → to | When | Transport | How |
 |---|---|---|---|
 | Browser → backend | Screens | REST/JSON through `Web.Bff` | orval-generated clients + React Query |
-| Browser ← backend | "This changed, refetch it" | SignalR (`/hubs/notification`) | `IRealtimeNotifier` → outbox → `notification.realtime.v1` → Notification |
+| Browser ← backend | "This changed, refetch it" | SignalR (`/hubs/notification`): ingress → Notification in Kubernetes, Vite → Web.Bff → Notification locally | `IRealtimeNotifier` → outbox → `notification.realtime.v1` → Notification |
 | Service → service | Tell others something happened; ask for work that can finish later | **Kafka (default)** | `IOutbox.Enqueue` before `SaveChanges`; consumer `KafkaInboxConsumer<TDbContext>` |
 | Service → service | The caller cannot continue without the answer now | gRPC | `AddPlatformGrpcClient<T>(...)`, `MapPlatformGrpcService<T>().RequireServiceCaller(scope)` |
 | Service → third party | Anything | Integration only | `Platform.Integration.Client` (sync capability over gRPC, async over Kafka) |

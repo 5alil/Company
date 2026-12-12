@@ -74,7 +74,8 @@ A change is done only when all of these are true:
 - [ ] Backend: `dotnet build Company.sln` and `dotnet test Company.sln` pass. Frontend: `typecheck`, `lint`, `test`,
       `build` pass.
 - [ ] New behaviour has tests; a fixed bug has a test that failed before.
-- [ ] Every endpoint is protected, documented in OpenAPI, idempotent on create, versioned on update.
+- [ ] Every endpoint is protected as its caller requires (Constitution 6.1), documented in OpenAPI, idempotent on
+      create as Constitution 7.3 decides, versioned on update.
 - [ ] The frontend client is regenerated if the API changed; texts exist in Arabic and English.
 - [ ] Migrations, topics, ACLs, gateway routes, Helm values, CI matrix and launch settings are updated for anything new.
 - [ ] Documentation is updated: root README tables (services, ports, topics, features, status), `backend/README.md` or
@@ -104,7 +105,10 @@ A change is done only when all of these are true:
 
 ## 8. Keeping this knowledge base true
 
-- When code and knowledge base disagree, fix the wrong one in the same pull request and say which.
+- When code and knowledge base disagree, apply the procedure of
+  [README §3](README.md#3-order-of-authority-and-resolving-conflicts): a wrong document in the PR's area is fixed in
+  the PR; a code defect found in passing becomes a row of README §5; an approved exception is written into its rule
+  with its evidence. Say in the PR which case it was.
 - When a new pattern is accepted, it is added here with its reference file and, if possible, a test that enforces it.
 - Known differences between the code and these rules are tracked in [README.md §5](README.md#5-known-gaps-between-the-rules-and-the-code)
   until they are fixed.

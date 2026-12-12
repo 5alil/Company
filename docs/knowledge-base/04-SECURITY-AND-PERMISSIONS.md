@@ -25,7 +25,28 @@ app.UsePlatformAuthentication();
 
 - Settings section `Authentication` (`Authority` = Identity issuer, audience `company-api`, `ServiceAudience` for gRPC).
 - The fallback policy is "authenticated": an endpoint without a token answers `401` unless it is
-  `.AllowAnonymous()`. Only `/health`, `/health/ready`, `/metrics` and the API documents are anonymous.
+  `.AllowAnonymous()`.
+- Which protection an endpoint gets depends on its caller. The full table is
+  [Constitution 6.1](00-CONSTITUTION.md#article-6-security-by-default); in short:
+
+  | Caller | Endpoints | Protection |
+  |---|---|---|
+  | A person, through Web.Bff (**default**) | every business API, platform admin API, worker job API | user JWT + `.RequirePermission(...)` |
+  | Another of our services | gRPC on port 8081 | service token + `.RequireServiceCaller("<scope>")` (§4) |
+  | A partner | `Integration.Gateway` webhooks and queries | partner key + timestamp + HMAC signature, per-partner rate limit (§6 rule 5) |
+  | A browser signing in | `/bff/auth/login`, `token`, `refresh`, `logout`; Identity `/connect/*`, `/account/*` | anonymous; login, token and refresh rate-limited per IP; password + lockout at Identity |
+  | Kubernetes, tooling | `/health`, `/health/ready`, the OpenAPI document (Swagger UI only in Development) | anonymous |
+  | Prometheus | `/metrics` | anonymous but answered only to direct requests; a forwarded request gets `404` |
+  | The SPA's realtime connection | `/hubs/notification` | user JWT, from the `access_token` query parameter only under `/hubs`; permission per topic |
+
+  A business endpoint never uses any row but the first. `.AllowAnonymous()` on a business endpoint is a defect even if
+  the data looks harmless.
+- `app.VerifyEveryEndpointRequiresAPermission()` (Platform.Authorization.Client) runs after all endpoints are mapped and
+  stops the start when an HTTP endpoint has none of `.RequirePermission(...)`, `.AllowAnonymous()`,
+  `.RequireServiceCaller(...)`. It proves a decision was written on each endpoint, not that the decision is right.
+  Hosts that call it: Sales.Api, Inventory.Api, AuthZ.Api, Audit.Api, Workflow.Api, Integration.Api and the Sales,
+  Inventory, Integration workers. Identity.Api, Notification.Api, Web.Bff and Integration.Gateway do not
+  ([README §5](README.md#5-known-gaps-between-the-rules-and-the-code) G16).
 - The current user comes from the `ICurrentUser` port (`BB.Application.Security`), never from `HttpContext` in
   Application code. Use `currentUser.UserId` (the internal `sub`), never a name or e-mail as an identifier.
 
@@ -127,6 +148,8 @@ API decides. See [06-FRONTEND.md §9](06-FRONTEND.md#9-permissions-in-the-ui).
 - Per-IP rate limits on sign-in and refresh, per-user limits on browser error reports (`RateLimiting/`).
 - Several pods share state in `Redis:Coordination`; Data Protection keys live in Redis. No sticky sessions.
 - No business logic and no business data in the gateway.
+- `/hubs/*` is proxied by Web.Bff only in local development (Vite → Web.Bff → Notification); in Kubernetes the ingress
+  sends `/hubs` straight to Notification (Constitution 3.3).
 
 ## 6. Secrets and sensitive data
 
@@ -136,12 +159,14 @@ API decides. See [06-FRONTEND.md §9](06-FRONTEND.md#9-permissions-in-the-ui).
 | Development throwaway values | `appsettings.Development.json`, `docker-compose*.yml` | used outside Development |
 | Third-party credentials | Integration's encrypted secrets (AES-256-GCM, rotated master keys) | in a business service |
 | User passwords | Identity only, hashed (PBKDF2/Argon2) | logged, returned, compared in plain text |
-| Access token | browser memory | `localStorage`, URLs, logs |
+| Access token | browser memory | `localStorage`, logs, URLs (the one exception: the `/hubs` WebSocket connect, Constitution 3.3; the request log never writes a query string) |
 | Refresh token | HttpOnly cookie | readable by JavaScript |
 
 Rules:
 
-1. No API returns a secret value after it was set; one-time answers (a new key) set `Cache-Control: no-store`.
+1. No API returns a secret value after it was set. A one-time answer (a new partner key) sets
+   `Cache-Control: no-store` **and** has no `.WithIdempotency()`: `no-store` only stops browsers and proxies, while the
+   idempotency filter would keep the body on the server for 24 h (Constitution 7.3).
 2. Logs carry `user.id` only; never bodies, headers, tokens, cookies, passwords, connection strings (07-OBSERVABILITY.md).
 3. Never put personal data or secrets in a URL or query string.
 4. Sign-in errors are the same for "unknown user" and "wrong password"; lockout after repeated failures.
@@ -151,9 +176,12 @@ Rules:
 
 ## 7. Checklist: a new protected endpoint
 
-1. Permission constant exists in `<Svc>Permissions` (or add it, with its manifest entry in both languages).
-2. `.RequirePermission(...)` is the last call on the endpoint.
-3. The service still calls `VerifyEveryEndpointRequiresAPermission()`.
-4. The frontend `permissions.ts` has the same string; routes, nav and `<Can>` use it.
-5. A test proves `403` without the permission (backend) and hidden actions without it (frontend).
-6. If the endpoint changes data of a person or a security setting, the change is audited.
+1. Name the caller. A person through the gateway → steps 2 to 7. Any other caller → the matching row of
+   [Constitution 6.1](00-CONSTITUTION.md#article-6-security-by-default) and its reference file; a caller that is in no row
+   needs a decision first.
+2. Permission constant exists in `<Svc>Permissions` (or add it, with its manifest entry in both languages).
+3. `.RequirePermission(...)` is the last call on the endpoint; no `.AllowAnonymous()` and no bare `.RequireAuthorization()`.
+4. The host still calls `VerifyEveryEndpointRequiresAPermission()` after mapping (one of the hosts listed in §2).
+5. The frontend `permissions.ts` has the same string; routes, nav and `<Can>` use it.
+6. A test proves `403` without the permission (backend) and hidden actions without it (frontend).
+7. If the endpoint changes data of a person or a security setting, the change is audited.

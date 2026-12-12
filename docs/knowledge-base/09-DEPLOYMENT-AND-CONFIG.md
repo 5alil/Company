@@ -21,11 +21,18 @@ RUN dotnet publish "Services/Sales/src/Sales.Api/Sales.Api.csproj" -c Release -o
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 WORKDIR /app
-USER $APP_UID            # UID 1654, never root; nothing is written under /app
-EXPOSE 8080              # add 8081 when the service serves gRPC
+# Run as the image's unprivileged "app" user (UID $APP_UID = 1654), never root. Nothing is written under /app.
+USER $APP_UID
+# 8080: HTTP/1.1 (REST, health, metrics). A service that serves gRPC declares both ports: EXPOSE 8080 8081
+EXPOSE 8080
 COPY --from=build /app/publish .
 ENTRYPOINT ["dotnet", "Sales.Api.dll"]
 ```
+
+A Dockerfile comment is a line that **starts** with `#`. Text after an instruction on the same line is part of its
+arguments (`EXPOSE 8080 # http` tries to expose ports named `#` and `http` and fails the build), so explanations always
+go on their own line above the instruction. `EXPOSE` only documents the ports; the chart's `grpc.enabled` opens 8081
+(see `backend/Platform/Integration/deploy/Dockerfile`: `EXPOSE 8080 8081`).
 
 | Deployable kind | File | Image name |
 |---|---|---|

@@ -107,9 +107,20 @@ Never:
 
 ## 5. Calling the backend
 
-1. After an API change, regenerate the clients with Web.Bff and the service running: `npm run generate:api`. A new
-   service is first added to `orval.config.ts` (`service('<name>', ...)`, mutator `httpRequest`). The generated files
-   are committed.
+1. After an API change, regenerate **only that service's client**, with Web.Bff and the service running:
+
+   ```bash
+   npm run generate:api -- --project sales      # orval --config orval.config.ts --project sales (Orval 8)
+   ```
+
+   The project names are the keys of `orval.config.ts`: `sales`, `inventory`, `identity`, `authz`, `audit`, `jobs`,
+   `integration`. `npm run generate:api` without `--project` regenerates every client and needs every source running:
+   Web.Bff plus Sales.Api, Inventory.Api, Identity.Api, AuthZ.Api, Audit.Api, Integration.Api and Sales.Worker (the
+   `jobs` document is read from `/api/jobs/sales/openapi/v1.json`). A new service is first added to `orval.config.ts`
+   (`service('<name>', ...)`, mutator `httpRequest`). The generated files are committed.
+   The one call written by hand is `modules/jobs/shared/api/jobsOverview.ts` (`GET /api/jobs/overview`): Web.Bff
+   publishes no OpenAPI document ([BACKGROUND-JOBS-PLAN.md](../BACKGROUND-JOBS-PLAN.md) §14, phase J6). It is an
+   approved exception; do not copy it for a service endpoint.
 2. Features wrap the **plain generated functions** (`listCustomers`, `createCustomer`) in their own hooks in `api/`. The
    React Query hooks orval also emits are not used.
 3. Query keys come from the module's key factory, never written inline:
@@ -141,7 +152,7 @@ Never:
    }
    ```
 
-5. Mutation hook (creates always send an idempotency key):
+5. Mutation hook (creates always send an idempotency key; [Constitution 7.3](00-CONSTITUTION.md#article-7-data-changes-are-safe-and-traceable)):
 
    ```ts
    export function useCreateCustomerMutation() {
@@ -176,6 +187,11 @@ Screens refresh themselves when data changes elsewhere. No data travels over the
   `<Svc>RealtimeTopics` (`'sales.customers'`, `'inventory.warehouses'`).
 - Use `useRealtimeTopic(topic, [keysToInvalidate])` inside the query hook and pass its `staleTime` to `useQuery`.
 - `forbidden` / `unknown` answers are not errors.
+- The hub address is `env.VITE_REALTIME_HUB_URL` (default `/hubs/notification`), on the SPA's own origin. Locally Vite
+  proxies `/hubs` to Web.Bff, which forwards it to Notification; in Kubernetes the ingress sends `/hubs` straight to
+  Notification ([Constitution 3.3](00-CONSTITUTION.md#article-3-how-services-talk)). The SignalR client passes the
+  access token as the `access_token` query parameter, the only place a token goes into a URL; never do that anywhere
+  else.
 
 ## 7. Forms
 
@@ -193,7 +209,12 @@ Screens refresh themselves when data changes elsewhere. No data travels over the
    error applies, the dialog shows `<ErrorAlert>` as `formError`.
 4. Update forms send back the `version` they loaded. A `409 Concurrency.Conflict` is shown with the common conflict
    message and the data is reloaded.
-5. Create forms keep their idempotency key while the form is unchanged, so a retry after a timeout never creates twice.
+5. Create forms keep their idempotency key while the form is unchanged (`useIdempotencyKeys`), and keep it after a
+   lost answer (network error, `5xx`), so pressing Save again after a timeout normally gets the first request's answer
+   back instead of creating a second record. It is not an absolute guarantee: on the default server path a crash
+   between the business commit and the stored answer lets the retry run again
+   ([02 §8](02-BACKEND.md#8-concurrency-idempotency-consistency)); where a duplicate must be impossible, the backend
+   uses the atomic variant or a uniqueness rule. A changed form or a success starts a new key.
 
 ## 8. UI and errors
 
@@ -256,7 +277,8 @@ Screens refresh themselves when data changes elsewhere. No data travels over the
 - Settings only through `env` from `@shared/config/env` (`VITE_*` variables, validated). `.env*` files hold public
   build-time settings only, never secrets.
 - The access token lives in memory (`tokenStorage.ts`); a reload gets a new one through the refresh cookie. Never put
-  a token, a secret or personal data in `localStorage`, `sessionStorage`, a URL or a log.
+  a token, a secret or personal data in `localStorage`, `sessionStorage`, a URL or a log (the SignalR connect of §6 is
+  the one exception, handled by the realtime client).
 - Redirects after sign-in go through `safeRedirect`.
 - Browser errors of signed-in users are reported automatically (`shared/errors/clientErrors.ts`); do not add another
   reporter.
@@ -276,7 +298,7 @@ Screens refresh themselves when data changes elsewhere. No data travels over the
 
 ## 14. Checklist for a new screen
 
-1. Backend endpoint exists, documented, protected, client regenerated (`npm run generate:api`).
+1. Backend endpoint exists, documented, protected, client regenerated (`npm run generate:api -- --project <service>`).
 2. `npm run generate:feature -- <module> <feature> page`.
 3. Permission codes in `permissions.ts`, route `handle.permission`, `nav.ts` item.
 4. Query keys in `shared/api/queryKeys.ts`; hooks in `api/`; realtime topic if the data changes elsewhere.

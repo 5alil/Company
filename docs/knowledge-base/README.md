@@ -28,7 +28,14 @@ wrote it.
 | 09 | [DEPLOYMENT-AND-CONFIG](09-DEPLOYMENT-AND-CONFIG.md) | add a deployable or a setting, change Docker, Helm, Kafka-as-code, CI |
 | 10 | [TESTING-AND-QUALITY](10-TESTING-AND-QUALITY.md) | write tests, review a change, need the list of enforced rules |
 | 11 | [WORKFLOW-AND-DEFINITION-OF-DONE](11-WORKFLOW-AND-DEFINITION-OF-DONE.md) | branch, commit, plan, open a PR, decide whether you are done; AI agent protocol |
-| 12 | [RECIPES](12-RECIPES.md) | need the ordered steps for a feature, a service, an event, a gRPC call, a job, a screen |
+| 12 | [RECIPES](12-RECIPES.md) | need the ordered steps for a feature, a service, an event, a gRPC call, a job, a screen, a workflow integration |
+
+Two different starting points:
+
+| You are | Start at |
+|---|---|
+| **Contributing to this repository**: changing any code, configuration or document here | This folder, from [00-CONSTITUTION.md](00-CONSTITUTION.md), as §2 says |
+| **Integrating a feature with the Workflow engine**: starting cases, working human tasks, handling workflow jobs or events | [Recipe L](12-RECIPES.md#recipe-l-using-the-workflow-engine-from-a-service), then [`backend/Platform/Workflow/docs/INTEGRATION-GUIDE.md`](../../backend/Platform/Workflow/docs/INTEGRATION-GUIDE.md), its `docs/api/openapi.json` and `asyncapi.json`, and [WORKFLOW-STATUS.md](../WORKFLOW-STATUS.md) for what is proven |
 
 ## 2. How to use it
 
@@ -64,7 +71,7 @@ flowchart TD
     W --> R[12 Recipes]
 ```
 
-## 3. Order of authority
+## 3. Order of authority and resolving conflicts
 
 1. [00-CONSTITUTION.md](00-CONSTITUTION.md).
 2. The other files of this folder.
@@ -73,8 +80,16 @@ flowchart TD
 5. `backend/README.md`, `frontend/README.md`, `HOW-TO-RUN.md`, `SCAFFOLD-REVIEW.md` (how to run and where things are).
 6. Comments in the code.
 
-When two of them disagree, the higher one wins, and the lower one is fixed in the same pull request
-(Constitution 12.3).
+The order says which **rule** is intended when two documents disagree. When a document and the **code** disagree,
+decide which of three cases it is (Constitution 12.3) and act as the table says. Never silently follow either side.
+
+| Case | How you know | What you do |
+|---|---|---|
+| **The document is wrong** | The code is intended: it is the reference slice, it is held by a test, or a plan decision describes it | Correct the document in the current pull request when that document is in the area the PR changes, together with every copy of the rule (agent files, layer guides, recipes, checklists, diagrams). A wrong document outside that area, found in passing, becomes a row of §5 |
+| **The code is wrong** (an implementation defect) | A rule that is still intended is broken, and no exception evidence exists | Never change the rule to match the code. If the fix is the task, or small and inside the files the PR already changes, fix it here with a test that failed before. Otherwise add a row to §5 in this PR and fix it in its own PR |
+| **An approved exception** | There is written evidence: a numbered decision or section of a plan (`docs/*-PLAN.md` D18, `WORKFLOW-PLAN.md` §5.11), an exemption with its reason in an enforcing test (`IdempotencyRulesTests.Exempt`), or a code comment that cites one of these | Keep the code. Write the exception, with its evidence, into the rule it departs from, so nobody "fixes" it. Without such evidence it is not an exception: treat it as a defect |
+
+When you cannot tell which case it is, stop, say so in the PR and ask the maintainer.
 
 ## 4. Where the rules come from
 
@@ -88,27 +103,35 @@ When two of them disagree, the higher one wins, and the lower one is fixed in th
 | Event changes | [EVENT-COMPATIBILITY.md](../EVENT-COMPATIBILITY.md) |
 | Background jobs | [BACKGROUND-JOBS-PLAN.md](../BACKGROUND-JOBS-PLAN.md) |
 | Third parties, gRPC standard | [INTEGRATION-PLAN.md](../INTEGRATION-PLAN.md) |
-| Workflow engine | [WORKFLOW-PLAN.md](../WORKFLOW-PLAN.md), [WORKFLOW-STATUS.md](../WORKFLOW-STATUS.md) |
+| Workflow engine: contributing to the engine | [WORKFLOW-PLAN.md](../WORKFLOW-PLAN.md), [WORKFLOW-STATUS.md](../WORKFLOW-STATUS.md) |
+| Workflow engine: integrating a feature with it | [`backend/Platform/Workflow/docs/INTEGRATION-GUIDE.md`](../../backend/Platform/Workflow/docs/INTEGRATION-GUIDE.md), [Recipe L](12-RECIPES.md#recipe-l-using-the-workflow-engine-from-a-service), [WORKFLOW-STATUS.md](../WORKFLOW-STATUS.md) |
 | Production readiness | [ROUND2-FIXES.md](../ROUND2-FIXES.md), [ROUND3-FIXES.md](../ROUND3-FIXES.md), [PLATFORM-CHALLENGES.md](../PLATFORM-CHALLENGES.md) |
 
 ## 5. Known gaps between the rules and the code
 
-Found while writing this knowledge base (2026-12-12, `main` at `1fc55c0`). They are not new rules: they are places where
-the code or another document does not yet match the rules. Fix each in its own pull request and remove its row.
+Found while writing and reviewing this knowledge base (2026-12-12, `main` at `1fc55c0`). They are not new rules. Under
+§3 every row is either an implementation defect (**code**) or a wrong document outside the area of this knowledge-base
+PR (**doc**); approved exceptions are not listed here but in the rule they depart from. Fix each row in its own pull
+request and remove the row there.
 
-| # | Gap | Rule |
-|---|---|---|
-| G1 | The Helm values comments and the chart README name the Redis secret keys `Redis__Configuration` / `Redis__Password`; the code (`BB.Redis/RedisOptions.cs`) and HOW-TO-RUN use `Redis__Environment`, `Redis__Cache__ConnectionString`, `Redis__Coordination__ConnectionString` | 09 §4 |
-| G2 | The CI `images` matrix does not build `integration-api`, `integration-worker`, `integration-gateway` | 09 §7 |
-| G3 | `Sales/deploy/Dockerfile` exposes only 8080 although Sales serves gRPC on 8081 (Integration's exposes both) | 09 §1 |
-| G4 | The chart README's service table omits the three `integration-*` releases | 09 §8 |
-| G5 | No `helm lint` / `helm template` step in CI | 09 §3 |
-| G6 | No test checks that `appsettings.json` files carry no secret values (all of them are clean today) | 06 §12, 09 §4 |
-| G7 | `npm run generate:feature -- <m> <f> action` creates no test file; `integrations/features/catalog` has no test | 06 §13 |
-| G8 | `useCustomersQuery` ignores the `staleTime` returned by `useRealtimeTopic` (`useWarehousesQuery` uses it) | 06 §6 |
-| G9 | `modules/jobs/shared/api/jobsOverview.ts` calls `httpRequest` by hand because Web.Bff publishes no OpenAPI document for `/jobs/overview`: the one accepted exception to "generated clients only" until it does | 06 §5 |
-| G10 | `frontend/eslint.config.js` names `src/shared/auth/crypto.ts`, which does not exist | 06 §4 |
-| G11 | The root README "Services" table and "Project status" still describe Workflow as scaffolded with no endpoint; see [WORKFLOW-STATUS.md](../WORKFLOW-STATUS.md) for the real state | 11 §6 |
-| G12 | `Sales.Contracts/Topics.cs` is an empty non-static placeholder with a TODO (Inventory's is `static class` with constants) | 05 §2 |
-| G13 | `frontend/README.md` "Differences" item 7 says `src/test/msw/browser.ts` is missing; the file exists | — |
-| G14 | Payments is a scaffold with no Helm values file | 09 §8 |
+| # | Kind | Gap | Rule |
+|---|---|---|---|
+| G1 | doc | The Helm values comments and the chart README name the Redis secret keys `Redis__Configuration` / `Redis__Password`; the code (`BB.Redis/RedisOptions.cs`) and HOW-TO-RUN use `Redis__Environment`, `Redis__Cache__ConnectionString`, `Redis__Coordination__ConnectionString` | 09 §4 |
+| G2 | code | The CI `images` matrix does not build `integration-api`, `integration-worker`, `integration-gateway` | 09 §7 |
+| G3 | code | `Sales/deploy/Dockerfile` exposes only 8080 although Sales serves gRPC on 8081 (Integration's exposes both) | 09 §1 |
+| G4 | doc | The chart README's service table omits the three `integration-*` releases | 09 §8 |
+| G5 | code | No `helm lint` / `helm template` step in CI | 09 §3 |
+| G6 | code | No test checks that `appsettings.json` files carry no secret values (all of them are clean today) | 06 §12, 09 §4 |
+| G7 | code | `npm run generate:feature -- <m> <f> action` creates no test file; `integrations/features/catalog` has no test | 06 §13 |
+| G8 | code | `useCustomersQuery` ignores the `staleTime` returned by `useRealtimeTopic` (`useWarehousesQuery` uses it) | 06 §6 |
+| G10 | code | `frontend/eslint.config.js` names `src/shared/auth/crypto.ts`, which does not exist | 06 §4 |
+| G11 | doc | The root README "Services" table and "Project status" still describe Workflow as scaffolded with no endpoint; see [WORKFLOW-STATUS.md](../WORKFLOW-STATUS.md) for the real state | 11 §6 |
+| G12 | code | `Sales.Contracts/Topics.cs` is an empty non-static placeholder with a TODO (Inventory's is `static class` with constants) | 05 §2 |
+| G14 | code | Payments is a scaffold with no Helm values file | 09 §8 |
+| G15 | code | `EventContractTests.ContractAssemblies` does not list `Integration.Contracts`, and that project has no `Samples/`: the baseline-sample compatibility rule does not cover `integration.requests.v1`, `integration.results.<caller>.v1` or `integration.inbound.<capability>.v1`. Today they are checked only by `Platform.Integration.Client.Tests` (`AsyncClientTests`, `InboundClientTests`) and the live tests | 05 §3 |
+| G16 | code | Identity.Api does not call `VerifyEveryEndpointRequiresAPermission()`: its `/users` endpoints are protected, but its `/account/*` and `/connect/*` endpoints carry no `.AllowAnonymous()` marker, so a new unprotected endpoint there would not stop the start. Notification.Api, Web.Bff and Integration.Gateway do not call it either (their endpoints are covered by the policies of Constitution 6.1) | 04 §2 |
+
+Rows closed by applying §3 in this knowledge-base PR: G9 (the hand-written `jobsOverview.ts` call is an approved
+exception, [BACKGROUND-JOBS-PLAN.md](../BACKGROUND-JOBS-PLAN.md) §14 J6, now written into
+[06 §5](06-FRONTEND.md#5-calling-the-backend)) and G13 (`frontend/README.md`, a document this PR already changes, was
+corrected).

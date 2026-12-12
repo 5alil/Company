@@ -21,7 +21,8 @@ The dev server proxies `/api`, `/bff`, `/hubs` (WebSockets) and `/identity/` (an
 | `npm run build` | Typecheck + production build to `dist/` |
 | `npm test` | Vitest (jsdom + MSW) |
 | `npm run lint` | ESLint (incl. folder boundaries) + stylelint |
-| `npm run generate:api` | Orval: OpenAPI of Sales, Inventory, Identity, Authorization and the jobs API (through Web.Bff, which must run; the `jobs` client also needs `Sales.Worker`) → `src/shared/api/generated/<service>/` |
+| `npm run generate:api -- --project <name>` | Orval for one client (`sales`, `inventory`, `identity`, `authz`, `audit`, `jobs`, `integration`): needs Web.Bff and that service (`jobs`: `Sales.Worker`) → `src/shared/api/generated/<name>/`. Use this after an API change |
+| `npm run generate:api` | Orval for every client: needs Web.Bff, Sales.Api, Inventory.Api, Identity.Api, AuthZ.Api, Audit.Api, Integration.Api and Sales.Worker running |
 | `npm run generate:module -- <name>` | New business module |
 | `npm run generate:feature -- <module> <feature> [page\|action]` | New feature slice + route |
 
@@ -71,7 +72,7 @@ refetches through the normal, permission-checked APIs. No data travels over the 
 4. Added `app/layout/HomePage.tsx` (`/` redirects to the first menu item the user can open) and `app/errors/StatusPage.tsx` (shared layout for 404/403/error pages).
 5. Generated types (`import type`) may be used anywhere in a feature, for example in component props. Runtime imports from `shared/api/generated` are still allowed only in a feature's `/api` folder.
 6. Language and theme choices are not persisted. The rule "only tokenStorage touches localStorage" leaves no place to store them. Decide: a cookie, or a second allowed storage file.
-7. `src/test/msw/browser.ts` (dev mocks) is not in the tree. It is loaded only when `VITE_API_MOCKING=true` and is excluded from production builds.
+7. `src/test/msw/browser.ts` (dev mocks) starts the MSW worker from `main.tsx` only when `VITE_API_MOCKING=true`, and is excluded from production builds.
 8. Added `src/shared/errors/` (the browser error reporter): used by `app/` and by `shared/ui` (`errorReference()`), so it cannot live in `app/`.
 9. Added `src/shared/realtime/` (the realtime client and `useRealtimeTopic`, business-agnostic) and
    `modules/<m>/shared/api/realtimeTopics.ts`. Features call `useRealtimeTopic` from their `/api` query hooks; the
