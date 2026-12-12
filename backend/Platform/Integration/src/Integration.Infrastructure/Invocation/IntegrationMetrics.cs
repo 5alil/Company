@@ -18,10 +18,13 @@ internal sealed class IntegrationMetrics : IDisposable
     private readonly Meter _meter = new(MeterName);
     private readonly Counter<long> _calls;
     private readonly Histogram<double> _duration;
+    private readonly Counter<long> _inbound;
 
     public IntegrationMetrics(SyncResilience resilience)
     {
         _calls = _meter.CreateCounter<long>("integration.calls", description: "Calls made or received by Integration, by outcome.");
+        _inbound = _meter.CreateCounter<long>("integration.inbound", description: "Partner webhooks by outcome: on the Gateway "
+            + "Accepted, Duplicate, Unauthorized, RateLimited, TooLarge, Invalid; on the worker Processed, Failed.");
         _duration = _meter.CreateHistogram<double>("integration.call.duration", unit: "s", description: "Duration of Integration calls.");
         _meter.CreateObservableGauge(
             "integration.circuit.state",
@@ -44,6 +47,10 @@ internal sealed class IntegrationMetrics : IDisposable
         _calls.Add(1, tags);
         _duration.Record(elapsed.TotalSeconds, new TagList { { "connection", connection ?? "none" }, { "operation", operation } });
     }
+
+    /// <summary><c>integration_inbound_total{partner,event,outcome}</c> (§15). Unknown keys count as partner "unknown".</summary>
+    public void Inbound(string? partnerId, string eventType, string outcome) =>
+        _inbound.Add(1, new TagList { { "partner", partnerId ?? "unknown" }, { "event", eventType }, { "outcome", outcome } });
 
     public void Dispose() => _meter.Dispose();
 

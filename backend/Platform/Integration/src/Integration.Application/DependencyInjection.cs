@@ -17,6 +17,8 @@ using Integration.Application.Features.Connectors.Queries.ListConnectors;
 using Integration.Application.Features.Invoke;
 using Integration.Application.Features.Secrets.Commands.ReEncryptSecrets;
 using Integration.Contracts.V1;
+using Integration.Application.Features.Inbound;
+using Integration.Application.Features.Partners;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Integration.Application;
@@ -47,6 +49,15 @@ public static class DependencyInjection
         services.AddScoped<GetAsyncRequestQueryHandler>();
         services.AddScoped<ReplayAsyncRequestCommandHandler>();
         services.AddScoped<CancelAsyncRequestCommandHandler>();
+        services.AddScoped<ListPartnersQueryHandler>();
+        services.AddScoped<GetPartnerQueryHandler>();
+        services.AddScoped<PutPartnerCommandHandler>();
+        services.AddScoped<SetPartnerEnabledCommandHandler>();
+        services.AddScoped<CreatePartnerKeyCommandHandler>();
+        services.AddScoped<RevokePartnerKeyCommandHandler>();
+        services.AddScoped<ListInboundMessagesQueryHandler>();
+        services.AddScoped<GetInboundMessageQueryHandler>();
+        services.AddScoped<ReplayInboundMessageCommandHandler>();
 
         // The capability contracts' request checks (step 3 of the sync pipeline).
         services.AddSingleton<ISyncRequestValidator<VerifyRequest>, VerifyRequestValidator>();

@@ -1,8 +1,8 @@
 namespace MockPartner;
 
 /// <summary>
-/// Test controls (no API key: Development and CI only). <c>/admin/send-webhook</c> and <c>/admin/query-customer</c>
-/// (docs/INTEGRATION-PLAN.md §16) come with phases I5 and I6, when the Gateway has something to call.
+/// Test controls (no API key: Development and CI only). <c>/admin/send-webhook</c> (docs/INTEGRATION-PLAN.md §16) sends a
+/// signed webhook to Integration.Gateway; <c>/admin/query-customer</c> comes with phase I6.
 /// </summary>
 internal static class AdminEndpoints
 {
@@ -19,6 +19,8 @@ internal static class AdminEndpoints
         admin.MapGet("/crm/{externalRef}", (string externalRef, MockPartnerState state) =>
             state.Customers.TryGetValue(externalRef, out var record) ? Results.Ok(record) : Results.NotFound());
         admin.MapGet("/crm-keys", (MockPartnerState state) => Results.Ok(state.CrmKeys));
+        admin.MapPost("/send-webhook", async (SendWebhookBody? body, WebhookSender sender, CancellationToken cancellationToken) =>
+            Results.Ok(await sender.SendAsync(body ?? new SendWebhookBody(), cancellationToken)));
         admin.MapPost("/reset", (MockPartnerState state) =>
         {
             state.Reset();

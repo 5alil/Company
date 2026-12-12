@@ -19,3 +19,8 @@ env:
   # Phase I4: a crashed pod's requests are taken over when their lease runs out; keep it longer than every async
   # operation's timeout (policy TimeoutMs).
   Integration__Async__Lease: "00:02:00"
+  # Phase I5: the inbound pump maps stored webhooks (INT_INBOUND_MESSAGES, SKIP LOCKED, so every pod can run it) and
+  # publishes each on integration.inbound.<capability>.v1 through the outbox.
+  Integration__Inbound__PollInterval: "00:00:01"
+  Integration__Inbound__BatchSize: "20"
+  Integration__Inbound__MapTimeout: "00:00:30"

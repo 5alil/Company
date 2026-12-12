@@ -132,15 +132,15 @@ dotnet run --project Platform/Audit/src/Audit.Api            # migrations, then 
 
 ### Platform service: Integration (third parties)
 
-`Platform/Integration`, built as [docs/INTEGRATION-PLAN.md](../docs/INTEGRATION-PLAN.md) (phases I2-I4 so far: skeleton,
-storage, connector SDK, management API, the outbound sync path with Sales' tax-number verification, and the outbound
-async path with Sales' CRM upsert). `Integration.Domain` (connections with settings and per-operation policies,
+`Platform/Integration`, built as [docs/INTEGRATION-PLAN.md](../docs/INTEGRATION-PLAN.md) (phases I2-I5 so far: skeleton,
+storage, connector SDK, management API, the outbound sync path with Sales' tax-number verification, the outbound
+async path with Sales' CRM upsert, and partner webhooks that revoke tax numbers in Sales). `Integration.Domain` (connections with settings and per-operation policies,
 encrypted secrets, capability bindings, partners, the calls log, async requests, inbound messages),
 `Integration.Application` (`Features/Connectors`, `Connections`, `Bindings`, `Secrets`), `Integration.Infrastructure`
 (Oracle `INTEGRATION` schema, AES-256-GCM secret protector, connector registry, config cache, seeding),
 `Integration.Connectors.Abstractions` (the connector SDK: a connector references only it and `Integration.Contracts`),
 `Integration.Connectors.MockPartner`, and three hosts: `Integration.Api` (management REST :5081, capability gRPC :5084),
-`Integration.Worker` (:5082) and `Integration.Gateway` (:5083, partners only; both health/readiness only in I2).
+`Integration.Worker` (:5082) and `Integration.Gateway` (:5083, partners only: webhooks from I5).
 `Tools/MockPartner` (:5099) is the fake vendor the mockpartner connector talks to.
 
 ```
@@ -199,6 +199,28 @@ dotnet run --project Platform/Integration/src/Integration.Api --launch-profile h
   `Sales:Customers:CrmSync` = `Enabled` (default) or `Off`. Mock partner CRM: `PUT /crm/customers/{ref}` keeps one effect
   per `Idempotency-Key`; modes `all503`, `reject` (422), `slow` (applies, then answers after `SlowDelay`); a tax number
   ending `503` → 503; `GET /admin/crm/{ref}` (record with the names in order) and `GET /admin/crm-keys`.
+- **Partner webhooks (phase I5).** Partners send `POST /partners/v1/events/{eventType}` to `Integration.Gateway` (run it
+  like the API: `dotnet run --project Platform/Integration/src/Integration.Gateway --launch-profile http`, :5083) with
+  `X-Partner-Key`, `X-Partner-Timestamp` (Unix seconds, ±5 min), `X-Partner-Event-Id` and
+  `X-Partner-Signature: sha256=<hex HMAC-SHA256(secret, timestamp + "." + body)>`: the partner guide is
+  [Platform/Integration/docs/PARTNER-GUIDE.md](Platform/Integration/docs/PARTNER-GUIDE.md). Body ≤ 256 KB (413), per-partner
+  rate limit per pod (429 + `Retry-After`), optional IP allow-list; every other refusal is a bare 401 (the reason is only
+  logged). Stored once per partner + event id in `INT_INBOUND_MESSAGES` → 202 `{receiptId}`; a resend → 200 with the same
+  receipt; no connector code runs in the request. The worker's inbound pump (`FOR UPDATE SKIP LOCKED`) maps each with the
+  connector's `IInboundEventHandler` and publishes an `IntegrationInboundEvent` on `integration.inbound.<capability>.v1`
+  through the outbox (Processed), or marks it Failed with an error id. Partners and keys:
+  `GET /integration/partners`, `GET|PUT /integration/partners/{id}`, `POST …/{id}/enable|disable`;
+  `POST …/{id}/keys` (`Integration.Secrets.Manage`; the secret is in this answer only, `Cache-Control: no-store`, at most
+  two active keys) and `POST …/{id}/keys/{keyId}/revoke`. Inbound messages: `GET /integration/inbound` (filters
+  `partner`, `eventType`, `state`, `eventId`, cursor), `GET /integration/inbound/{receiptId}` (masked body with
+  `Integration.Payloads.View`), `POST …/{receiptId}/replay` (Failed only, `Integration.Messages.Replay`,
+  `Idempotency-Key`, audited). Development seed: partner `mockpartner` with key `pk-mockpartner-dev` (secret
+  `mock-partner-webhook-dev-secret`). Try it: `POST http://localhost:5099/admin/send-webhook {"taxNumber":"300123456700003"}`
+  on the mock partner (it signs and sends; options `reason`, `eventId`, `eventType`, `keyId`, `secret`,
+  `timestampOffsetSeconds`, `tamperBody`).
+- Sales: `services.AddIntegrationInboundHandler<PartyVerificationRevoked, …>(…)` consumes
+  `integration.inbound.party-verification.v1`; every customer with the revoked tax number becomes `Revoked` (audited,
+  one realtime change each on `sales.customers`, the customer list refreshes by itself).
 
 ### Enforcing permissions in a service (`Platform.Authorization.Client`)
 

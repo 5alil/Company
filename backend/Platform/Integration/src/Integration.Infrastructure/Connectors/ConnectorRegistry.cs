@@ -137,6 +137,13 @@ internal sealed class ConnectorRegistry : IConnectorCatalog
             }
         }
 
+        // Every declared inbound event has its handler (phase I5: the worker maps stored webhooks with it). Inbound
+        // queries get the same check with I6.
+        foreach (var inboundEvent in d.InboundEvents.Where(e => !registered.Handlers.Any(h => h.Kind == HandlerKind.InboundEvent && h.Name == e)))
+        {
+            problems.Add($"{name}: declares the inbound event '{inboundEvent}' but registers no inbound event handler for it.");
+        }
+
         foreach (var duplicate in registered.Handlers.GroupBy(h => (h.Kind, h.Name)).Where(g => g.Count() > 1))
         {
             problems.Add($"{name}: {duplicate.Count()} {duplicate.Key.Kind} handlers are registered for '{duplicate.Key.Name}'.");

@@ -1,3 +1,4 @@
+using Google.Protobuf;
 using BB.Grpc.Client;
 using BB.Messaging;
 using Integration.Contracts;
@@ -89,6 +90,30 @@ public static class IntegrationClientExtensions
 
         services.AddScoped<THandler>();
         services.AddSingleton(new IntegrationResultHandlerRegistration(operationId, typeof(THandler), operation.ResultType));
+        return services;
+    }
+
+    /// <summary>
+    /// Subscribes to inbound partner events of <paramref name="capabilityId"/> (docs/INTEGRATION-PLAN.md §9 step 6): each
+    /// <typeparamref name="TEvent"/> on <c>integration.inbound.&lt;capability&gt;.v1</c> goes to <typeparamref name="THandler"/>
+    /// (scoped per message) inside the service's inbox (<typeparamref name="TDbContext"/>, consumer group
+    /// <c>Kafka:ConsumerGroupId</c>). Needs Kafka messaging registered (<c>AddKafkaMessaging</c>).
+    /// </summary>
+    public static IServiceCollection AddIntegrationInboundHandler<TEvent, THandler, TDbContext>(this IServiceCollection services, string capabilityId)
+        where TEvent : class, IMessage<TEvent>, new()
+        where THandler : class, IIntegrationInboundHandler<TEvent>
+        where TDbContext : DbContext
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(capabilityId);
+        if (services.Any(d => d.ServiceType == typeof(IntegrationInboundRegistration<TEvent>)))
+        {
+            throw new InvalidOperationException($"An inbound handler for {typeof(TEvent).Name} is already registered.");
+        }
+
+        services.TryAddScoped<AfterSaveSlot>();
+        services.AddSingleton(new IntegrationInboundRegistration<TEvent>(capabilityId));
+        services.AddScoped<IIntegrationInboundHandler<TEvent>, THandler>();
+        services.AddKafkaConsumer<IntegrationInboundConsumer<TDbContext, TEvent>>();
         return services;
     }
 }

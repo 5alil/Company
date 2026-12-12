@@ -679,6 +679,11 @@ namespace Integration.Infrastructure.Persistence.Migrations
                         .HasColumnType("CLOB")
                         .HasColumnName("BODY");
 
+                    b.Property<string>("CapabilityId")
+                        .HasMaxLength(100)
+                        .HasColumnType("NVARCHAR2(100)")
+                        .HasColumnName("CAPABILITY_ID");
+
                     b.Property<string>("EventId")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -690,6 +695,11 @@ namespace Integration.Infrastructure.Persistence.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("NVARCHAR2(100)")
                         .HasColumnName("EVENT_TYPE");
+
+                    b.Property<string>("LastDetail")
+                        .HasMaxLength(1000)
+                        .HasColumnType("NVARCHAR2(1000)")
+                        .HasColumnName("LAST_DETAIL");
 
                     b.Property<string>("LastErrorId")
                         .HasMaxLength(50)
@@ -721,6 +731,10 @@ namespace Integration.Infrastructure.Persistence.Migrations
                         .HasColumnType("NVARCHAR2(32)")
                         .HasColumnName("TRACE_ID");
 
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("UPDATED_AT_UTC");
+
                     b.HasKey("Id")
                         .HasName("PK_INT_INBOUND_MESSAGES");
 
@@ -732,6 +746,45 @@ namespace Integration.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("IX_INT_INBOUND_STATE_AT");
 
                     b.ToTable("INT_INBOUND_MESSAGES", "INTEGRATION");
+                });
+
+            modelBuilder.Entity("Integration.Domain.InboundMessages.InboundMessageAction", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("ACTION_ID");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("NVARCHAR2(20)")
+                        .HasColumnName("ACTION");
+
+                    b.Property<DateTime>("AtUtc")
+                        .HasColumnType("TIMESTAMP(7)")
+                        .HasColumnName("AT_UTC");
+
+                    b.Property<string>("FromState")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("NVARCHAR2(20)")
+                        .HasColumnName("FROM_STATE");
+
+                    b.Property<Guid>("ReceiptId")
+                        .HasColumnType("RAW(16)")
+                        .HasColumnName("RECEIPT_ID");
+
+                    b.HasKey("Id")
+                        .HasName("PK_INT_INBOUND_MESSAGE_ACTIONS");
+
+                    b.HasIndex("ReceiptId")
+                        .HasDatabaseName("IX_INT_INBOUND_ACTIONS_RECEIPT");
+
+                    b.ToTable("INT_INBOUND_MESSAGE_ACTIONS", "INTEGRATION");
+
+                    b
+                        .HasAnnotation("Platform:Audit:Auditable", true)
+                        .HasAnnotation("Platform:Audit:Label", "Action");
                 });
 
             modelBuilder.Entity("Integration.Domain.Partners.Partner", b =>
@@ -822,11 +875,13 @@ namespace Integration.Infrastructure.Persistence.Migrations
                     b.Property<byte[]>("CipherText")
                         .IsRequired()
                         .HasColumnType("BLOB")
-                        .HasColumnName("CIPHER_TEXT");
+                        .HasColumnName("CIPHER_TEXT")
+                        .HasAnnotation("Platform:Audit:NotAudited", true);
 
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("TIMESTAMP(7)")
-                        .HasColumnName("CREATED_AT_UTC");
+                        .HasColumnName("CREATED_AT_UTC")
+                        .HasAnnotation("Platform:Audit:NotAudited", true);
 
                     b.Property<DateTime?>("ExpiresAtUtc")
                         .HasColumnType("TIMESTAMP(7)")
@@ -835,7 +890,8 @@ namespace Integration.Infrastructure.Persistence.Migrations
                     b.Property<byte[]>("Nonce")
                         .IsRequired()
                         .HasColumnType("RAW(12)")
-                        .HasColumnName("NONCE");
+                        .HasColumnName("NONCE")
+                        .HasAnnotation("Platform:Audit:NotAudited", true);
 
                     b.Property<string>("PartnerId")
                         .IsRequired()
@@ -860,6 +916,10 @@ namespace Integration.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("IX_INT_PARTNER_KEYS_PARTNER");
 
                     b.ToTable("INT_PARTNER_KEYS", "INTEGRATION");
+
+                    b
+                        .HasAnnotation("Platform:Audit:Auditable", true)
+                        .HasAnnotation("Platform:Audit:Label", "KeyId");
                 });
 
             modelBuilder.Entity("Integration.Domain.Secrets.ConnectionSecret", b =>

@@ -74,7 +74,16 @@ public sealed class ConnectorRegistryTests
         Assert.Contains(missing, p => p.Contains("declares the async operation 'crm.upsert-customer' but registers no async handler", StringComparison.Ordinal));
     }
 
-    /// <summary>Declares crm.upsert-customer and registers nothing for it.</summary>
+    [Fact]
+    public void An_inbound_event_without_its_handler_is_a_problem_from_phase_I5()
+    {
+        var missing = Build(s => s.AddConnector<CrmConnector>()).Registry.Validate();
+
+        Assert.Contains(missing, p => p.Contains(
+            "declares the inbound event 'party-verification.revoked' but registers no inbound event handler", StringComparison.Ordinal));
+    }
+
+    /// <summary>Declares crm.upsert-customer (and mockpartner's inbound event) and registers nothing for them.</summary>
     private sealed class CrmConnector : IConnector
     {
         public ConnectorDescriptor Descriptor { get; } = new MockPartnerConnector().Descriptor with

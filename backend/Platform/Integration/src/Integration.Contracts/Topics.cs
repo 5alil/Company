@@ -33,6 +33,9 @@ public static class Topics
         return clientId;
     }
 
+    /// <summary>Inbound events of capability <c>party-verification</c> (<c>PartyVerificationRevoked</c>), read by Sales.</summary>
+    public const string PartyVerificationInbound = "integration.inbound.party-verification.v1";
+
     /// <summary>Partner webhooks of one capability, mapped to internal events.</summary>
     public static string InboundFor(string capabilityId) => $"integration.inbound.{capabilityId}.v1";
 }

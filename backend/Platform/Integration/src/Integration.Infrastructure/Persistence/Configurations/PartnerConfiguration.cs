@@ -8,7 +8,7 @@ using Platform.Audit.Client.Configuration;
 
 namespace Integration.Infrastructure.Persistence.Configurations;
 
-/// <summary>INT_PARTNERS and INT_PARTNER_KEYS (docs/INTEGRATION-PLAN.md §9, §10). Used from phase I5.</summary>
+/// <summary>INT_PARTNERS and INT_PARTNER_KEYS (docs/INTEGRATION-PLAN.md §9, §10). Both audited; a key's secret never.</summary>
 internal sealed class PartnerConfiguration : IEntityTypeConfiguration<Partner>
 {
     public void Configure(EntityTypeBuilder<Partner> builder)
@@ -48,13 +48,15 @@ internal sealed class PartnerKeyConfiguration : IEntityTypeConfiguration<Partner
     public void Configure(EntityTypeBuilder<PartnerKey> builder)
     {
         builder.ToTable("INT_PARTNER_KEYS");
+        // Audited as "key <id> created / revoked": the cipher text, nonce and master key id are never recorded.
+        builder.IsAuditable(label: k => k.KeyId);
         builder.HasKey(k => k.KeyId).HasName("PK_INT_PARTNER_KEYS");
         builder.Property(k => k.KeyId).HasColumnName("KEY_ID").HasMaxLength(64).ValueGeneratedNever();
         builder.Property(k => k.PartnerId).HasColumnName("PARTNER_ID").HasMaxLength(Ids.MaxLength).IsRequired();
-        builder.Property(k => k.CipherText).HasColumnName("CIPHER_TEXT").HasColumnType("BLOB").IsRequired();
-        builder.Property(k => k.Nonce).HasColumnName("NONCE").HasColumnType("RAW(12)").IsRequired();
-        builder.Property(k => k.SecretKeyId).HasColumnName("SECRET_KEY_ID").HasMaxLength(50).IsRequired();
-        builder.Property(k => k.CreatedAtUtc).HasColumnName("CREATED_AT_UTC").AsUtc();
+        builder.Property(k => k.CipherText).HasColumnName("CIPHER_TEXT").HasColumnType("BLOB").IsRequired().IsNotAudited();
+        builder.Property(k => k.Nonce).HasColumnName("NONCE").HasColumnType("RAW(12)").IsRequired().IsNotAudited();
+        builder.Property(k => k.SecretKeyId).HasColumnName("SECRET_KEY_ID").HasMaxLength(50).IsRequired().IsNotAudited();
+        builder.Property(k => k.CreatedAtUtc).HasColumnName("CREATED_AT_UTC").AsUtc().IsNotAudited();
         builder.Property(k => k.ExpiresAtUtc).HasColumnName("EXPIRES_AT_UTC").AsUtc();
         builder.Property(k => k.RevokedAtUtc).HasColumnName("REVOKED_AT_UTC").AsUtc();
         builder.Ignore(k => k.Secret);

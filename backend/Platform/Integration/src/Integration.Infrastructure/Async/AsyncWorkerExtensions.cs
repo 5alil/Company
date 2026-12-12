@@ -1,5 +1,7 @@
 using BB.Application.Security;
 using BB.Messaging;
+using Integration.Infrastructure.Inbound;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -8,10 +10,11 @@ namespace Integration.Infrastructure.Async;
 public static class AsyncWorkerExtensions
 {
     /// <summary>
-    /// Integration.Worker only (docs/INTEGRATION-PLAN.md D21, §8): the consumer of async requests and the retry pump.
+    /// Integration.Worker only (docs/INTEGRATION-PLAN.md D21, §8, §9): the consumer of async requests, the retry pump and
+    /// the inbound pump.
     /// Call after <c>AddIntegrationInfrastructure</c>.
     /// </summary>
-    public static IServiceCollection AddIntegrationAsyncWorker(this IServiceCollection services)
+    public static IServiceCollection AddIntegrationAsyncWorker(this IServiceCollection services, IConfiguration configuration)
     {
         // The worker has no signed-in user: whatever it writes is by the system (audit actor "system").
         services.TryAddScoped<ICurrentUser, NoCurrentUser>();
@@ -21,6 +24,12 @@ public static class AsyncWorkerExtensions
         services.AddScoped<AsyncRequestProcessor>();
         services.AddHostedService<AsyncRequestPump>();
         services.AddKafkaConsumer<AsyncRequestConsumer>();
+
+        // The inbound pump (§9 step 5): stored partner webhooks → internal events through the outbox.
+        services.AddSingleton(configuration.GetSection(IntegrationInboundOptions.SectionName).Get<IntegrationInboundOptions>() ?? new IntegrationInboundOptions());
+        services.AddScoped<InboundMapper>();
+        services.AddScoped<InboundBatch>();
+        services.AddHostedService<InboundPump>();
         return services;
     }
 }

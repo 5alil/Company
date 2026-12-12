@@ -5,6 +5,7 @@ syntax = "proto3";
 
 package integration.v1;
 
+import "google/protobuf/timestamp.proto";
 import "integration/v1/common.proto";
 
 option csharp_namespace = "Integration.Contracts.V1";
@@ -36,4 +37,16 @@ message VerifyResponse {
   CallInfo info = 1;
   // Set only when info.outcome is SUCCESS.
   VerifyPartyResult result = 2;
+}
+
+// Inbound event of the capability (docs/INTEGRATION-PLAN.md §9, §16 flow 3): a registry partner reports that a tax number
+// is no longer valid. Mapped by the partner's connector from its webhook and published by Integration.Worker on
+// integration.inbound.party-verification.v1 (protobuf JSON inside IntegrationInboundEvent).
+message PartyVerificationRevoked {
+  // The revoked tax number, normalised by the connector (upper case, no spaces).
+  string tax_number = 1;
+  // The partner's reason, free text for people (e.g. "deregistered").
+  string reason = 2;
+  // When the partner revoked it.
+  google.protobuf.Timestamp occurred_at = 3;
 }

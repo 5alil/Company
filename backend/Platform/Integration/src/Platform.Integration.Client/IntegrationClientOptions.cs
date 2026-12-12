@@ -22,6 +22,12 @@ public sealed class IntegrationClientOptions
     public string? Caller { get; set; }
 
     /// <summary>Where async requests go. Tests may use their own topic; production keeps the default.</summary>
+    /// <summary>
+    /// Topic of a capability's inbound partner events (<c>{0}</c> = capability id); read by
+    /// <c>AddIntegrationInboundHandler</c>. Tests use topics of their own.
+    /// </summary>
+    public string InboundTopicFormat { get; set; } = "integration.inbound.{0}.v1";
+
     public string RequestsTopic { get; set; } = global::Integration.Contracts.Topics.Requests;
 
     /// <summary>

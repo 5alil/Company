@@ -4,6 +4,7 @@ using BB.Infrastructure.Persistence;
 using BB.Messaging;
 using BB.Messaging.Outbox;
 using Integration.Contracts.Operations;
+using Integration.Contracts.V1;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -109,7 +110,8 @@ public static class DependencyInjection
     /// <summary>
     /// Tax numbers are checked with the registry through Integration (docs/INTEGRATION-PLAN.md §16 flow 1) unless
     /// <c>Sales:Customers:TaxNumberVerification = Off</c>; only then is no Integration client (address, service token)
-    /// needed. Verified customers also go to the partner CRM (flow 2) unless <c>Sales:Customers:CrmSync = Off</c>.
+    /// needed. Verified customers also go to the partner CRM (flow 2) unless <c>Sales:Customers:CrmSync = Off</c>; revoked
+    /// tax numbers come back from the registry partner (flow 3).
     /// </summary>
     private static void AddTaxNumberVerification(IServiceCollection services, IConfiguration configuration)
     {
@@ -125,6 +127,9 @@ public static class DependencyInjection
         services.AddSingleton(configuration.GetSection($"{CustomerOptions.SectionName}:TaxRegistry").Get<TaxNumberRegistryOptions>() ?? new TaxNumberRegistryOptions());
         services.AddPlatformIntegrationClient(configuration);
         services.AddScoped<ITaxNumberVerifier, IntegrationTaxNumberVerifier>();
+
+        // Flow 3: a registry partner revokes a tax number → integration.inbound.party-verification.v1 (inbox of SALES).
+        services.AddIntegrationInboundHandler<PartyVerificationRevoked, PartyVerificationRevokedHandler, SalesDbContext>(IntegrationCapabilities.PartyVerification);
 
         // Flow 2: verified customers go to the partner CRM (async, through the outbox); the CRM ids come back on
         // integration.results.sales.v1 (inbox of SALES, consumer group Kafka:ConsumerGroupId).

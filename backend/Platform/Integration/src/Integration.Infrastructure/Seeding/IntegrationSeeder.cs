@@ -5,6 +5,7 @@ using Integration.Application.Features.Configuration;
 using Integration.Connectors.Abstractions.Settings;
 using Integration.Domain.Bindings;
 using Integration.Domain.Connections;
+using Integration.Domain.Partners;
 using Integration.Domain.Secrets;
 using Integration.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -27,7 +28,7 @@ internal sealed partial class IntegrationSeeder(
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         var options = seed.Value;
-        if (options.Connections.Count == 0 && options.Bindings.Count == 0)
+        if (options.IsEmpty)
         {
             return;
         }
@@ -127,7 +128,9 @@ internal sealed partial class IntegrationSeeder(
             BindingSeeded(logger, entry.CapabilityId, entry.ConnectionId);
         }
 
-        if (touched.Count == 0 && !bindingsChanged)
+        var partnersTouched = await SeedPartnersAsync(db, catalog, protector, options, now, cancellationToken);
+
+        if (touched.Count == 0 && !bindingsChanged && partnersTouched.Count == 0)
         {
             return;
         }
@@ -150,7 +153,59 @@ internal sealed partial class IntegrationSeeder(
             tags.Add(IntegrationCache.BindingsTag);
         }
 
+        tags.AddRange(partnersTouched.Select(PartnerCache.PartnerTag));
+        if (partnersTouched.Count > 0)
+        {
+            tags.Add(PartnerCache.KeysTag);
+        }
+
         await cache.InvalidateAsync([.. tags]);
+    }
+
+    private async Task<List<string>> SeedPartnersAsync(
+        IntegrationDbContext db, IConnectorCatalog catalog, ISecretProtector protector, SeedOptions options, DateTime now, CancellationToken cancellationToken)
+    {
+        var touched = new List<string>();
+        foreach (var entry in options.Partners)
+        {
+            var connector = catalog.Find(entry.ConnectorId);
+            if (connector is null
+                || entry.AllowedEvents.Any(e => !connector.InboundEvents.Contains(e, StringComparer.Ordinal))
+                || entry.AllowedQueries.Any(q => !connector.InboundQueries.Contains(q, StringComparer.Ordinal)))
+            {
+                SeedSkipped(logger, entry.Id, $"partner: connector '{entry.ConnectorId}' is missing or does not accept its events and queries");
+                continue;
+            }
+
+            if (!await db.Partners.AnyAsync(p => p.Id == entry.Id, cancellationToken))
+            {
+                var created = Partner.Create(entry.Id, connector.Id, entry.Name, entry.AllowedEvents, entry.AllowedQueries, [], entry.RateLimitPerMinute, now, Actor.System);
+                if (created.IsFailure)
+                {
+                    SeedSkipped(logger, entry.Id, string.Join("; ", created.Errors.Select(e => e.Message)));
+                    continue;
+                }
+
+                created.Value.SetEnabled(entry.Enabled, now, Actor.System);
+                db.Partners.Add(created.Value);
+                touched.Add(entry.Id);
+                PartnerSeeded(logger, entry.Id, connector.Id);
+            }
+
+            foreach (var (keyId, secret) in entry.Keys)
+            {
+                if (string.IsNullOrWhiteSpace(keyId) || string.IsNullOrEmpty(secret) || await db.PartnerKeys.AnyAsync(k => k.KeyId == keyId, cancellationToken))
+                {
+                    continue;
+                }
+
+                db.PartnerKeys.Add(PartnerKey.Create(keyId, entry.Id, protector.Protect(secret), now, null));
+                touched.Add(entry.Id);
+                PartnerKeySeeded(logger, entry.Id, keyId);
+            }
+        }
+
+        return touched.Distinct(StringComparer.Ordinal).ToList();
     }
 
     [LoggerMessage(EventId = 1, Level = LogLevel.Information, Message = "Seeded connection {IntegrationConnection} (connector {IntegrationConnector})")]
@@ -161,6 +216,12 @@ internal sealed partial class IntegrationSeeder(
 
     [LoggerMessage(EventId = 3, Level = LogLevel.Information, Message = "Seeded binding {IntegrationCapability} -> {IntegrationConnection}")]
     private static partial void BindingSeeded(ILogger logger, string integrationCapability, string integrationConnection);
+
+    [LoggerMessage(EventId = 7, Level = LogLevel.Information, Message = "Seeded partner {IntegrationPartner} (connector {IntegrationConnector})")]
+    private static partial void PartnerSeeded(ILogger logger, string integrationPartner, string integrationConnector);
+
+    [LoggerMessage(EventId = 8, Level = LogLevel.Information, Message = "Seeded key {PartnerKeyId} of partner {IntegrationPartner}")]
+    private static partial void PartnerKeySeeded(ILogger logger, string integrationPartner, string partnerKeyId);
 
     [LoggerMessage(EventId = 4, Level = LogLevel.Error, Message = "Integration:Seed entry {SeedEntry} skipped: {Reason}")]
     private static partial void SeedSkipped(ILogger logger, string seedEntry, string reason);

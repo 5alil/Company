@@ -237,3 +237,31 @@ spec:
   config:
     retention.ms: 1209600000
     min.insync.replicas: 2
+---
+# Inbound partner events of capability party-verification (docs/INTEGRATION-PLAN.md D14, §9, §16 flow 3): stored webhooks
+# mapped by the partner's connector (PartyVerificationRevoked inside IntegrationInboundEvent), written by
+# Integration.Worker through Integration's outbox. Key = partner id and event id. Read by sales-api.
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: integration.inbound.party-verification.v1
+  labels:
+    strimzi.io/cluster: company-kafka
+spec:
+  partitions: 6
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: integration.inbound.party-verification.v1.dlq
+  labels:
+    strimzi.io/cluster: company-kafka
+spec:
+  partitions: 1
+  replicas: 3
+  config:
+    retention.ms: 1209600000
+    min.insync.replicas: 2

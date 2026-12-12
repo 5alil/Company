@@ -276,6 +276,9 @@ public sealed class CustomerTaxNumberTests
         public Task<bool> EmailExistsAsync(Email email, CustomerId? excludeId, CancellationToken cancellationToken) =>
             Task.FromResult(EmailTaken);
 
+        public Task<IReadOnlyList<Customer>> ListByTaxNumberAsync(string taxNumber, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<Customer>>([.. Added.Where(c => c.TaxNumber == taxNumber)]);
+
         public void Add(Customer customer) => Added.Add(customer);
 
         public void Remove(Customer customer) => Added.Remove(customer);

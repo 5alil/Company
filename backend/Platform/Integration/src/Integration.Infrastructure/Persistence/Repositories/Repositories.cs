@@ -2,6 +2,7 @@ using Integration.Domain.AsyncRequests;
 using Integration.Domain.Bindings;
 using Integration.Domain.Calls;
 using Integration.Domain.Connections;
+using Integration.Domain.InboundMessages;
 using Integration.Domain.Partners;
 using Integration.Domain.Secrets;
 using Microsoft.EntityFrameworkCore;
@@ -55,4 +56,25 @@ internal sealed class AsyncRequestRepository(IntegrationDbContext db) : IAsyncRe
         db.AsyncRequests.FirstOrDefaultAsync(r => r.Id == requestId, cancellationToken);
 
     public void AddAction(AsyncRequestAction action) => db.Set<AsyncRequestAction>().Add(action);
+}
+
+internal sealed class PartnerRepository(IntegrationDbContext db) : IPartnerRepository
+{
+    public Task<Partner?> GetAsync(string id, CancellationToken cancellationToken) =>
+        db.Partners.FirstOrDefaultAsync(p => p.Id == id, cancellationToken);
+
+    public void Add(Partner partner) => db.Partners.Add(partner);
+
+    public async Task<IReadOnlyList<PartnerKey>> ListKeysAsync(string partnerId, CancellationToken cancellationToken) =>
+        await db.PartnerKeys.Where(k => k.PartnerId == partnerId).ToListAsync(cancellationToken);
+
+    public void AddKey(PartnerKey key) => db.PartnerKeys.Add(key);
+}
+
+internal sealed class InboundMessageRepository(IntegrationDbContext db) : IInboundMessageRepository
+{
+    public Task<InboundMessage?> GetAsync(Guid receiptId, CancellationToken cancellationToken) =>
+        db.InboundMessages.FirstOrDefaultAsync(m => m.Id == receiptId, cancellationToken);
+
+    public void AddAction(InboundMessageAction action) => db.Set<InboundMessageAction>().Add(action);
 }

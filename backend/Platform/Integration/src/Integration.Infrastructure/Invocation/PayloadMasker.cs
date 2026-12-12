@@ -36,6 +36,31 @@ internal static class PayloadMasker
         return node.ToJsonString(new JsonSerializerOptions { WriteIndented = false });
     }
 
+    /// <summary>
+    /// A JSON text (a stored partner webhook) with the same masking; text that is not JSON is not shown (only its length).
+    /// </summary>
+    public static string MaskJson(string json, IReadOnlyCollection<string> sensitiveFields)
+    {
+        ArgumentNullException.ThrowIfNull(json);
+        JsonNode? node;
+        try
+        {
+            node = JsonNode.Parse(json);
+        }
+        catch (JsonException)
+        {
+            return $"(not JSON, {json.Length} characters, not shown)";
+        }
+
+        if (node is null)
+        {
+            return "null";
+        }
+
+        Walk(node, new HashSet<string>(sensitiveFields.Concat(AlwaysMasked), StringComparer.OrdinalIgnoreCase));
+        return node.ToJsonString(new JsonSerializerOptions { WriteIndented = false });
+    }
+
     /// <summary>The last four characters stay; the rest become '*'. Short values are masked completely.</summary>
     public static string MaskValue(string value) =>
         value.Length <= Visible ? new string('*', value.Length) : new string('*', value.Length - Visible) + value[^Visible..];

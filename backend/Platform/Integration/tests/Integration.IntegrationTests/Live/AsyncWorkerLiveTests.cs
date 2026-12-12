@@ -346,7 +346,7 @@ public sealed class AsyncWorkerLiveTests(LiveStack stack)
             builder.Services.AddConnector<MockPartnerConnector>();
             builder.Services.AddIntegrationApplication(enforceAllowedHosts: false);
             builder.Services.AddIntegrationInfrastructure(builder.Configuration);
-            builder.Services.AddIntegrationAsyncWorker();
+            builder.Services.AddIntegrationAsyncWorker(builder.Configuration);
             builder.Services.AddHttpClient("connector:mockpartner").ConfigurePrimaryHttpMessageHandler(() => _stack.Partner.Server.CreateHandler());
             var app = builder.Build();
             await app.StartAsync();

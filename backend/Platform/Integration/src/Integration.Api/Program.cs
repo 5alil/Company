@@ -9,6 +9,8 @@ using Integration.Api.Endpoints.Bindings;
 using Integration.Api.Endpoints.Calls;
 using Integration.Api.Endpoints.Connections;
 using Integration.Api.Endpoints.Connectors;
+using Integration.Api.Endpoints.Inbound;
+using Integration.Api.Endpoints.Partners;
 using Integration.Api.Endpoints.Secrets;
 using Integration.Api.GrpcServices;
 using Integration.Api.Permissions;
@@ -78,6 +80,8 @@ app.MapBindingEndpoints();
 app.MapSecretEndpoints();
 app.MapCallEndpoints();
 app.MapAsyncRequestEndpoints();
+app.MapPartnerEndpoints();
+app.MapInboundEndpoints();
 app.MapPlatformGrpcService<PartyVerificationGrpcService>().RequireServiceCaller(CapabilityCalls.Scope);
 app.VerifyEveryEndpointRequiresAPermission();
 

@@ -151,6 +151,11 @@ spec:
         operations: [Write, Describe]
       - resource:
           type: topic
+          name: integration.inbound.party-verification.v1.dlq
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
           name: authz.effective-permissions.v1
           patternType: literal
         operations: [Read, Describe]
@@ -162,6 +167,11 @@ spec:
       - resource:
           type: topic
           name: integration.results.sales.v1
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: topic
+          name: integration.inbound.party-verification.v1
           patternType: literal
         operations: [Read, Describe]
       - resource:
@@ -510,6 +520,11 @@ spec:
       - resource:
           type: topic
           name: integration.results.
+          patternType: prefix
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: integration.inbound.
           patternType: prefix
         operations: [Write, Describe]
       - resource:

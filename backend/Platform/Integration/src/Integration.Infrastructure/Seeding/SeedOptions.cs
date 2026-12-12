@@ -20,6 +20,11 @@ public sealed class SeedOptions
 
     public List<SeedBinding> Bindings { get; set; } = [];
 
+    /// <summary>Partners (inbound, §9) with keys; created only when missing, keys only when their id is missing.</summary>
+    public List<SeedPartner> Partners { get; set; } = [];
+
+    public bool IsEmpty => Connections.Count == 0 && Bindings.Count == 0 && Partners.Count == 0;
+
     public sealed class SeedConnection
     {
         public string Id { get; set; } = string.Empty;
@@ -37,6 +42,28 @@ public sealed class SeedOptions
         public Dictionary<string, string> Secrets { get; set; } = [];
 
         public override string ToString() => $"SeedConnection {{ Id = {Id}, ConnectorId = {ConnectorId} }}";
+    }
+
+    public sealed class SeedPartner
+    {
+        public string Id { get; set; } = string.Empty;
+
+        public string ConnectorId { get; set; } = string.Empty;
+
+        public string Name { get; set; } = string.Empty;
+
+        public bool Enabled { get; set; }
+
+        public List<string> AllowedEvents { get; set; } = [];
+
+        public List<string> AllowedQueries { get; set; } = [];
+
+        public int RateLimitPerMinute { get; set; } = 600;
+
+        /// <summary>Key id → secret (the HMAC key the partner signs with).</summary>
+        public Dictionary<string, string> Keys { get; set; } = [];
+
+        public override string ToString() => $"SeedPartner {{ Id = {Id}, ConnectorId = {ConnectorId} }}";
     }
 
     public sealed class SeedBinding

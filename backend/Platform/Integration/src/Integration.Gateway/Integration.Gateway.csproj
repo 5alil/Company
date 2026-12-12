@@ -10,6 +10,7 @@
     <!-- Connectors are compiled into the hosts (docs/INTEGRATION-PLAN.md D5); only the three hosts may reference them. -->
     <ProjectReference Include="..\Integration.Connectors.MockPartner\Integration.Connectors.MockPartner.csproj" />
     <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Observability\BB.Observability.csproj" />
+    <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Security\BB.Security.csproj" />
   </ItemGroup>
 
 </Project>

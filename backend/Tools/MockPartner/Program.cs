@@ -12,6 +12,9 @@ builder.Services.AddOptions<MockPartnerOptions>().Bind(builder.Configuration.Get
     .Validate(o => !string.IsNullOrWhiteSpace(o.ApiKey), "MockPartner:ApiKey is required.")
     .ValidateOnStart();
 builder.Services.AddSingleton<MockPartnerState>();
+// The Gateway, for /admin/send-webhook (the address comes from MockPartner:Webhook:GatewayUrl).
+builder.Services.AddHttpClient(WebhookSender.ClientName);
+builder.Services.AddSingleton<WebhookSender>();
 builder.Services.AddProblemDetails();
 builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.Converters.Add(new JsonStringEnumConverter(System.Text.Json.JsonNamingPolicy.CamelCase)));
 

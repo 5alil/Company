@@ -115,6 +115,23 @@ public sealed partial class Customer : AggregateRoot<CustomerId>, IVersioned
     }
 
     /// <summary>
+    /// The registry revoked the customer's tax number (an inbound partner event, docs/INTEGRATION-PLAN.md §16 flow 3): the
+    /// status becomes <see cref="Customers.TaxNumberStatus.Revoked"/>; number and legal name stay for the record. Not a
+    /// user change: <see cref="Version"/> stays. Changing the tax number later verifies the new one as usual.
+    /// </summary>
+    /// <returns>True when the status changed (false: no tax number, or already revoked).</returns>
+    public bool RevokeTaxNumber()
+    {
+        if (TaxNumber is null || TaxNumberStatus == Customers.TaxNumberStatus.Revoked)
+        {
+            return false;
+        }
+
+        TaxNumberStatus = Customers.TaxNumberStatus.Revoked;
+        return true;
+    }
+
+    /// <summary>
     /// Stores the CRM id from an async <c>crm.upsert-customer</c> result. Not a user change: <see cref="Version"/> stays, so a
     /// form opened before it can still be saved.
     /// </summary>
