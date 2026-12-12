@@ -83,6 +83,7 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                     expression VARCHAR2(512);
                     changes PLS_INTEGER;
                     errors PLS_INTEGER;
+                    copy_deadline TIMESTAMP WITH TIME ZONE;
                     started BOOLEAN := FALSE;
                     created_table BOOLEAN := FALSE;
                 BEGIN
@@ -118,8 +119,19 @@ namespace Workflow.Infrastructure.Persistence.Migrations
                         DBMS_REDEFINITION.START_REDEF_TABLE(owner_name, source_name, interim_name, projection,
                             DBMS_REDEFINITION.CONS_USE_PK);
                         started := TRUE;
-                        DBMS_REDEFINITION.COPY_TABLE_DEPENDENTS(owner_name, source_name, interim_name,
-                            DBMS_REDEFINITION.CONS_ORIG_PARAMS, TRUE, TRUE, TRUE, FALSE, errors);
+                        -- A writer on a referencing table can overlap creation of its interim constraint.
+                        -- Oracle skips dependents already registered by an earlier copy attempt.
+                        copy_deadline := SYSTIMESTAMP + INTERVAL '30' SECOND;
+                        LOOP
+                            BEGIN
+                                DBMS_REDEFINITION.COPY_TABLE_DEPENDENTS(owner_name, source_name, interim_name,
+                                    DBMS_REDEFINITION.CONS_ORIG_PARAMS, TRUE, TRUE, TRUE, FALSE, errors);
+                                EXIT;
+                            EXCEPTION WHEN OTHERS THEN
+                                IF SQLCODE <> -54 OR SYSTIMESTAMP >= copy_deadline THEN RAISE; END IF;
+                                DBMS_SESSION.SLEEP(0.25);
+                            END;
+                        END LOOP;
                         IF errors <> 0 THEN RAISE_APPLICATION_ERROR(-20001, 'Dependent object copy failed for {{table}}'); END IF;
                         DBMS_REDEFINITION.SYNC_INTERIM_TABLE(owner_name, source_name, interim_name);
                         DBMS_REDEFINITION.FINISH_REDEF_TABLE(owner_name, source_name, interim_name, dml_lock_timeout => 30);

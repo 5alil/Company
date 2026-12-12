@@ -18,6 +18,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  workflow-oracle-upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: backend/global.json
+      - name: Verify Workflow schema upgrade under concurrent writes
+        shell: pwsh
+        run: ./backend/Platform/Workflow/deploy/qa/oracle-online-upgrade.ps1
+
   backend:
     runs-on: ubuntu-latest
     defaults:

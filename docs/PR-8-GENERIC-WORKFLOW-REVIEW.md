@@ -31,6 +31,10 @@ Oracle also verified two publishers of the same imported draft. One publication 
 
 The combined CI exposed two timing-sensitive Web.Bff background-job overview checks. The concurrency test now requires all worker calls to arrive before any can complete. The hanging-worker test observes cancellation and verifies that all three requests were already in flight. The partial-response test distinguishes a healthy response that logged a slow warning from an unavailable worker. Gateway timeout and permission behavior in production remain the same.
 
+### Concurrent Oracle upgrade gate
+
+A repeat rehearsal caught `ORA-00054` during `COPY_TABLE_DEPENDENTS` on `DEFINITIONS` while a writer updated the linked tables. The migration retries that operation on lock contention for up to 30 seconds and propagates other errors. Oracle tracks the dependent objects it has already registered. Each integration run now has a separate `workflow-oracle-upgrade` job that starts a disposable database, runs the concurrent writer, compares the last committed values across all eleven columns, checks the untouched documents and reapplies the migrations. The provider test job separately runs the service concurrency tests. [Oracle online redefinition reference](https://docs.oracle.com/en/database/oracle/oracle-database/19/arpls/DBMS_REDEFINITION.html)
+
 ### Remaining acceptance work
 
 - Verify the deployment broker, gateway, two Workflow pods and authenticated user journeys in the intended cluster. Measure online migration locks, volume and runtime grants there. No Kubernetes context or provisioned test identity was available in this checkout.
