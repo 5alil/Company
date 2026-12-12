@@ -49,7 +49,7 @@ internal sealed class PlatformGrpcChannels(
 
         return GrpcChannel.ForAddress(settings.Address, new GrpcChannelOptions
         {
-            HttpHandler = CreateHandler(),
+            HttpHandler = new ConnectTimeoutHandler(CreateHandler(settings)),
             Credentials = ChannelCredentials.Create(ChannelCredentials.Insecure, credentials),
             UnsafeUseInsecureChannelCallCredentials = true,
             ServiceConfig = CreateServiceConfig(registration, settings),
@@ -63,17 +63,19 @@ internal sealed class PlatformGrpcChannels(
     }
 
     /// <summary>
-    /// Several HTTP/2 connections to one pod when more than 100 calls run at once (instead of queueing), and keep-alive
-    /// pings so a dead connection is found without waiting for a call to time out.
+    /// Several HTTP/2 connections to one pod when more than 100 calls run at once (instead of queueing), keep-alive
+    /// pings so a dead connection is found without waiting for a call to time out, and a short connect timeout
+    /// (<see cref="GrpcClientOptions.EffectiveConnectTimeout"/>) so a pod that went away fails a call fast with <c>UNAVAILABLE</c>,
+    /// which is retried on another pod, instead of holding it until its deadline.
     /// </summary>
-    internal static SocketsHttpHandler CreateHandler() => new()
+    internal static SocketsHttpHandler CreateHandler(GrpcClientOptions settings) => new()
     {
         EnableMultipleHttp2Connections = true,
         KeepAlivePingDelay = TimeSpan.FromSeconds(60),
         KeepAlivePingTimeout = TimeSpan.FromSeconds(30),
         KeepAlivePingPolicy = HttpKeepAlivePingPolicy.Always,
         PooledConnectionIdleTimeout = Timeout.InfiniteTimeSpan,
-        ConnectTimeout = TimeSpan.FromSeconds(5),
+        ConnectTimeout = settings.EffectiveConnectTimeout,
     };
 
     /// <summary>

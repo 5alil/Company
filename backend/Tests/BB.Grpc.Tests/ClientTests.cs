@@ -85,6 +85,13 @@ public sealed class ClientTests : IAsyncLifetime
         Assert.Equal(StatusCode.DeadlineExceeded, error.StatusCode);
     }
 
+    /// <summary>
+    /// A call that picked the pod in the instant before the picker dropped it needs a new connection to a pod that is
+    /// gone, and waits in the handler's queue behind other such calls, one connect attempt each. With the connect timeout
+    /// as long as the deadline (it was 5 s) the second of two such calls used up its deadline before its first retry
+    /// (about 1 run in 4 on Windows, where a refused loopback connect takes ~2 s); a short ConnectTimeout leaves time to
+    /// retry on another pod.
+    /// </summary>
     [Fact]
     public async Task Idempotent_calls_do_not_fail_when_a_pod_stops_under_load()
     {
@@ -191,11 +198,42 @@ public sealed class ClientTests : IAsyncLifetime
         }
     }
 
-    [Fact]
-    public void A_handler_with_several_HTTP2_connections_and_keep_alive_pings_is_used()
+    [Theory]
+    [InlineData("00:00:05", "00:00:01", true)]
+    [InlineData("00:00:05", "00:00:02.500", true)]
+    [InlineData("00:00:05", "00:00:05", false)]
+    [InlineData("00:00:01", "00:00:01", false)]
+    [InlineData("00:00:05", "00:00:00", false)]
+    public void The_connect_timeout_must_leave_time_for_a_retry_on_another_pod(string timeout, string connectTimeout, bool accepted)
     {
-        using var handler = PlatformGrpcChannels.CreateHandler();
+        using var provider = TestClient.Create(Address, _tokens, settings: new Dictionary<string, string?>
+        {
+            [$"Grpc:Clients:{TestClient.Target}:Timeout"] = timeout,
+            [$"Grpc:Clients:{TestClient.Target}:ConnectTimeout"] = connectTimeout,
+        });
 
+        if (accepted)
+        {
+            Assert.Equal(TimeSpan.Parse(connectTimeout, System.Globalization.CultureInfo.InvariantCulture), provider.ValidatedOptions().EffectiveConnectTimeout);
+        }
+        else
+        {
+            var error = Assert.Throws<OptionsValidationException>(() => provider.ValidatedOptions());
+            Assert.Contains("ConnectTimeout must be positive and at most half of Timeout", error.Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void A_handler_with_several_HTTP2_connections_keep_alive_pings_and_a_short_connect_timeout_is_used()
+    {
+        using var handler = PlatformGrpcChannels.CreateHandler(new GrpcClientOptions());
+        using var configured = PlatformGrpcChannels.CreateHandler(new GrpcClientOptions { ConnectTimeout = TimeSpan.FromMilliseconds(300) });
+        using var shortCalls = PlatformGrpcChannels.CreateHandler(new GrpcClientOptions { Timeout = TimeSpan.FromMilliseconds(600) });
+
+        // Well below the 5 s call deadline, so a call that met a pod that went away is retried on another pod in time.
+        Assert.Equal(TimeSpan.FromSeconds(1), handler.ConnectTimeout);
+        Assert.Equal(TimeSpan.FromMilliseconds(300), configured.ConnectTimeout);
+        Assert.Equal(TimeSpan.FromMilliseconds(300), shortCalls.ConnectTimeout);
         Assert.True(handler.EnableMultipleHttp2Connections);
         Assert.Equal(TimeSpan.FromSeconds(60), handler.KeepAlivePingDelay);
         Assert.Equal(TimeSpan.FromSeconds(30), handler.KeepAlivePingTimeout);

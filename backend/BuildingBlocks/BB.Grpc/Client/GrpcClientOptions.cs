@@ -21,6 +21,20 @@ public sealed class GrpcClientOptions
     /// <summary>Deadline of a call that sets none (D8). Every call has one.</summary>
     public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    /// How long opening a TCP connection to one pod may take before it counts as <c>UNAVAILABLE</c> (and an idempotent
+    /// call is retried on another pod). Well below <see cref="Timeout"/>: a pod that went away (stopped, or its node lost
+    /// so SYNs go unanswered) must not use up a call's whole deadline in one connect, or the retry never happens. Calls
+    /// that picked the pod while it was going away wait in the handler's queue for that pod's connection, one attempt
+    /// after another, so each attempt has to be short. In-cluster connects take milliseconds. Unset: 1 s, or half of
+    /// <see cref="Timeout"/> when that is shorter (<see cref="EffectiveConnectTimeout"/>); set: at most half of
+    /// <see cref="Timeout"/>.
+    /// </summary>
+    public TimeSpan? ConnectTimeout { get; set; }
+
+    /// <summary>The connect timeout the channel uses: <see cref="ConnectTimeout"/>, or min(1 s, <see cref="Timeout"/> / 2).</summary>
+    public TimeSpan EffectiveConnectTimeout => ConnectTimeout ?? TimeSpan.FromTicks(Math.Min(TimeSpan.FromSeconds(1).Ticks, Timeout.Ticks / 2));
+
     /// <summary>Attempts of an idempotent method that failed with <c>UNAVAILABLE</c> (the first included; 1 = no retry).</summary>
     public int MaxAttempts { get; set; } = 3;
 
@@ -67,6 +81,13 @@ internal sealed class GrpcClientOptionsValidator(IHostEnvironment environment) :
         if (options.Timeout <= TimeSpan.Zero)
         {
             failures.Add($"{section}:Timeout must be positive: every call needs a deadline.");
+        }
+
+        if (options.ConnectTimeout is { } connect && (connect <= TimeSpan.Zero || connect > options.Timeout / 2))
+        {
+            failures.Add(
+                $"{section}:ConnectTimeout must be positive and at most half of Timeout ({options.Timeout}), so a call that met "
+                + "a pod that went away still has time to be retried on another pod.");
         }
 
         if (options.MaxAttempts is < 1 or > 5)
