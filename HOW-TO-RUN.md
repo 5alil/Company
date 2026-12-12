@@ -29,6 +29,7 @@ on top of that.
 | `AuthZ.Api` | Permissions, roles, user roles | 5063 | Oracle `AUTHZ`, Kafka |
 | `Audit.Api` | Audit trail | 5097 | Oracle `AUDITLOG`, Kafka, Redis |
 | `Notification.Api` | Realtime hub (SignalR) `/hubs/notification` | 5065 | Kafka, Redis |
+| `Workflow.Api` | Workflow engine: cases, tasks, timers, jobs (`docs/WORKFLOW-PLAN.md`) | 5067 | Oracle `WORKFLOW`, Kafka |
 | `Sales.Api` | Customers (+ copy of warehouses); internal gRPC API on its own port | 5087, gRPC 5086 | Oracle `SALES`, Kafka, Redis |
 | `Sales.Worker` | Sales background jobs (Hangfire): message purge, job history purge | 5088 | Oracle `SALES` (+ `HF_*` tables), Kafka, Redis |
 | `Inventory.Api` | Warehouses | 5071 | Oracle `INVENTORY`, Kafka, Redis |
@@ -55,7 +56,7 @@ Every service except Identity also checks the access token against Identity (`Au
   Elasticsearch/Kibana).
 - **.NET SDK 10.0.404** or a later 10.0.x (`backend/global.json`).
 - **Node.js 22 LTS** or newer, with npm.
-- Free ports: 1521, 5016, 5061, 5063, 5065, 5071, 5072, 5081-5084, 5086, 5087, 5088, 5097, 5099, 5173, 5540, 6379, 8080, 9092 (and 5601, 9200 for logs;
+- Free ports: 1521, 5016, 5061, 5063, 5065, 5067, 5071, 5072, 5081-5084, 5086, 5087, 5088, 5097, 5099, 5173, 5540, 6379, 8080, 9092 (and 5601, 9200 for logs;
   3000, 9090 for metrics).
 
 ### 2.2 One-time setup
@@ -75,6 +76,7 @@ docker exec company-oracle createAppUser INVENTORY InventoryDev123 FREEPDB1
 docker exec company-oracle createAppUser IDENTITY IdentityDev123 FREEPDB1
 docker exec company-oracle createAppUser AUTHZ AuthzDev123 FREEPDB1
 docker exec company-oracle createAppUser AUDITLOG AuditDev123 FREEPDB1
+docker exec company-oracle createAppUser WORKFLOW WorkflowDev123 FREEPDB1
 docker exec company-oracle createAppUser INTEGRATION IntegrationDev123 FREEPDB1
 ```
 
@@ -118,6 +120,7 @@ cd ../frontend && npm install
    dotnet run --project Services/Sales/src/Sales.Api --launch-profile http                # :5087
    dotnet run --project Services/Sales/src/Sales.Worker --launch-profile http             # :5088  Sales jobs
    dotnet run --project Platform/Audit/src/Audit.Api                                      # :5097
+   dotnet run --project Platform/Workflow/src/Workflow.Api                                # :5067
    dotnet run --project Platform/Integration/src/Integration.Api --launch-profile http    # :5081  third parties
    dotnet run --project Platform/Integration/src/Integration.Worker --launch-profile http # :5082  async requests (CRM), inbound pump
    dotnet run --project Platform/Integration/src/Integration.Gateway --launch-profile http # :5083 partner webhooks + queries
@@ -177,7 +180,9 @@ cd ../frontend && npm install
 - Open http://localhost:5173 and sign in as **`admin`**. On a fresh `IDENTITY` schema the first password is
   `ChangeMe-Admin1` (from `Identity:Seed` in `appsettings.Development.json`) and you must change it at the first
   sign-in. If someone already changed it on your database, ask them or recreate the `IDENTITY` user.
-- `admin` has the Platform Administrator role plus, in Development, "Sales and Inventory (local demo)".
+- `admin` has the Platform Administrator role plus, in Development, "Sales and Inventory (local demo)". That role also
+  lists the Workflow permissions. A seed role is created once: on an `AUTHZ` schema older than the Workflow service,
+  add them to the role by hand (Roles screen, after `Workflow.Api` has run once and sent its manifest).
 - First time only (or after `docker compose -f docker-compose.kafka.yml down`): copy the warehouses to Sales with
   `POST http://localhost:5016/api/inventory/warehouses/republish` (Swagger: http://localhost:5016/swagger → Inventory).
 - Integrations (management API, phase I7): through the gateway at `http://localhost:5016/api/integration/...` (e.g.
@@ -267,7 +272,7 @@ configuration and secrets, and real TLS.
 |---|---|---|
 | Kubernetes namespace | 1 namespace, an ingress controller (e.g. NGINX Ingress) with WebSocket support | One Helm chart for every service: `backend/deploy/helm/platform-service`, with each service's values in `<service>/deploy/helm/values.yaml` |
 | Container registry | One registry the cluster can pull from | Images built from each `deploy/Dockerfile` |
-| Oracle | One database with one user/schema per service: `SALES`, `INVENTORY`, `IDENTITY`, `AUTHZ`, `AUDITLOG` | Own passwords, never the dev ones |
+| Oracle | One database with one user/schema per service: `SALES`, `INVENTORY`, `IDENTITY`, `AUTHZ`, `AUDITLOG`, `WORKFLOW`, `INTEGRATION` | Own passwords, never the dev ones |
 | Kafka | 1 broker is acceptable for staging, 3 if you want to test failover | Topics must be created up front (auto-create is off), see 3.4 |
 | Redis-compatible server (Valkey or Redis) | One instance with a **password**, `maxmemory-policy noeviction`, `appendonly yes` | One instance can serve both roles in staging |
 | TLS certificate | For the public host name (e.g. `staging.company.example`) | All browser traffic over HTTPS |
@@ -290,6 +295,7 @@ docker build -f Platform/Integration/deploy/Dockerfile          -t <registry>/in
 docker build -f Platform/Integration/deploy/Dockerfile.worker   -t <registry>/integration-worker:<version> .
 docker build -f Platform/Integration/deploy/Dockerfile.gateway  -t <registry>/integration-gateway:<version> .
 docker build -f Platform/Notification/deploy/Dockerfile   -t <registry>/notification-api:<version> .
+docker build -f Platform/Workflow/deploy/Dockerfile       -t <registry>/workflow-api:<version> .
 docker build -f BFF/deploy/Dockerfile                     -t <registry>/web-bff:<version> .
 
 # frontend static files
@@ -313,7 +319,7 @@ dotnet ef migrations bundle --project Services/Sales/src/Sales.Infrastructure \
 ./efbundle-sales --connection "<SALES connection string>"
 ```
 
-Do the same for Inventory, Identity, Authorization, Audit and Integration (`Integration.Api` migrates the `INTEGRATION` schema). Notification has no database.
+Do the same for Inventory, Identity, Authorization, Audit, Workflow and Integration (`Integration.Api` migrates the `INTEGRATION` schema). For the Workflow online upgrade, provision the Oracle grants described in the [Workflow deployment guide](backend/Platform/Workflow/README.md). Notification has no database.
 
 **Sales.Worker**, **Inventory.Worker** and **Integration.Worker** (background jobs) share their service's migrations
 with its API and add the Hangfire tables (`HF_*`). The image's `--migrate` applies both, in that order, and the worker's chart release
@@ -341,6 +347,11 @@ before the first deploy:
 | `authz.effective-permissions.v1` | 12 | `cleanup.policy=compact` |
 | `notification.realtime.v1` | 6 | `retention.ms=3600000` |
 | `notification.realtime-topics.v1` | 3 | `cleanup.policy=compact` |
+| `workflow.cases.v1` | 12 | — |
+| `workflow.tasks.v1` | 12 | — |
+| `workflow.jobs.v1` | 12 | — |
+| `workflow.definitions.v1` | 3 | — |
+| `workflow.commands.v1` | 12 | `retention.ms=604800000` |
 | `integration.requests.v1` | 12 | — |
 | every `<topic>.dlq` | 1 | — |
 
@@ -357,7 +368,7 @@ secrets store, never from the image.**
 
 | Setting | Services | Value |
 |---|---|---|
-| `ConnectionStrings:<Name>Db` | Sales (`SalesDb`), Inventory (`InventoryDb`), Identity (`IdentityDb`), AuthZ (`AuthZDb`), Audit (`AuditDb`), Integration (`IntegrationDb`) | Oracle connection string for the service's own user |
+| `ConnectionStrings:<Name>Db` | Sales (`SalesDb`), Inventory (`InventoryDb`), Identity (`IdentityDb`), AuthZ (`AuthZDb`), Audit (`AuditDb`), Workflow (`WorkflowDb`), Integration (`IntegrationDb`) | Oracle connection string for the service's own user |
 | `Kafka:BootstrapServers` | all | broker list |
 | `Authentication:Authority` | all except Identity | Identity's public issuer URL (HTTPS) |
 | `Redis:Environment` | Sales, Inventory, Audit, Identity, Web.Bff, Notification, Integration | key prefix, e.g. `stg` (never the same as another environment on the same Redis) |
@@ -422,8 +433,8 @@ PodDisruptionBudget on:
 |---|---|
 | Web.Bff, Notification | Their state is in Redis, and this is tested (phase C6) |
 | Identity | Key ring and refresh locks in Redis; the seeder runs once per release in the migration Job |
-| Inventory, Sales, AuthZ, Audit | One pod at a time publishes the outbox (`OUTBOX_LOCK`); the audit retention job and AuthZ's snapshot reconciler run on one pod (`JOB_LOCK`) |
 | Sales.Worker, Inventory.Worker | Hangfire hands each job to one server; every recurring occurrence runs once, and a job that must not overlap also takes its `JOB_LOCK` row. Checked with 2 replicas each in phase J8: a killed pod's run resumes on the other (at least once, so jobs are idempotent), a rolling restart requeues running jobs and loses none, an Oracle outage only pauses them |
+| Inventory, Sales, AuthZ, Audit, Workflow | One pod at a time publishes the outbox (`OUTBOX_LOCK`); the audit retention job and AuthZ's snapshot reconciler run on one pod (`JOB_LOCK`) |
 
 ### 3.8 Smoke test after each deploy
 
@@ -720,7 +731,7 @@ on staging, the integration service is **not** ready for production.
 **Developer machine**
 
 - [ ] Docker, .NET 10.0.404+, Node 22+
-- [ ] Oracle container + 5 users
+- [ ] Oracle container + 6 users
 - [ ] Kafka and Redis compose up
 - [ ] `dotnet build`, `npm install`
 - [ ] Identity, AuthZ, the services you need, Notification, Web.Bff, `npm run dev`

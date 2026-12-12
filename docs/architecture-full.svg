@@ -355,5 +355,5 @@
   <text x="56" y="1752" font-size="11.2" fill="#115e59">• Every service and Web.Bff serve /metrics (OpenTelemetry), only to direct requests: never through the ingress or Web.Bff · k8s: one ServiceMonitor per service</text>
   <text x="56" y="1768" font-size="11.2" fill="#115e59">• Requests per route, runtime, Oracle pool vs max, outbox backlog and age, Kafka consumer lag, permission cache age, cache hit ratio · alerts: backlog or lag growing 5 min</text>
   <text x="40" y="1798" font-size="11" fill="#64748b">Shared building blocks in every service: BB.Domain · BB.Application · BB.Web · BB.Messaging (outbox / inbox) · BB.Security (JWT) · BB.Observability · BB.Redis · BB.Caching · Platform.Authorization / Audit / Notification clients</text>
-  <text x="40" y="1817" font-size="11" fill="#64748b">Also in the repo, not built yet: Payments.Api (scaffold); Files, MasterData, Scheduler, Workflow (folders reserved)</text>
+  <text x="40" y="1817" font-size="11" fill="#64748b">Workflow.Api :5067 serves cases, tasks, timers and jobs. Also in the repo: Payments.Api (scaffold); Files, MasterData, Scheduler (folders reserved).</text>
 </svg>
