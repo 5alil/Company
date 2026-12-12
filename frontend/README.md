@@ -1,6 +1,6 @@
 # Company — Frontend
 
-Built from `FRONTEND-STRUCTURE.md`. Modules: `sales` (customers), `inventory` (warehouses), and the admin console
+Rules: [`docs/knowledge-base/06-FRONTEND.md`](../docs/knowledge-base/06-FRONTEND.md). Modules: `sales` (customers), `inventory` (warehouses), and the admin console
 `authz-admin` (overview, roles, user roles, user permissions, permission catalog), `identity-admin` (users,
 sessions), `audit` (audit log, security events) and `jobs` (background jobs: overview, definitions, runs, run details;
 docs/BACKGROUND-JOBS-PLAN.md §10). These admin modules set `navSection: 'common:nav.administration'`, so the sidebar
@@ -63,7 +63,7 @@ refetches through the normal, permission-checked APIs. No data travels over the 
 - Tests: `RealtimeClient` and `RealtimeProvider` tests drive a fake connection (`src/test/realtime/fakeConnection.ts`);
   MSW does not proxy WebSockets. Feature tests render without the provider, so their queries just never get realtime.
 
-## Differences from FRONTEND-STRUCTURE.md (to agree with the team)
+## Differences from the original structure (decisions, part of docs/knowledge-base/06-FRONTEND.md)
 
 1. `usePermissions` and `<Can>` are in `src/shared/auth/permissions.tsx`, not `app/auth/`. Features need `<Can>`, and §7 forbids modules from importing `app/`. `AuthProvider` fills the permissions context.
 2. Route guards: modules can't import `RequirePermission` from `app/`, so a route declares `handle: { permission }` and `app/router/router.tsx` wraps it.

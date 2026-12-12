@@ -849,6 +849,8 @@ npm run build                # production build to dist/
 
 ## Adding new work
 
+The binding rules and the full step-by-step recipes are in [`docs/knowledge-base/`](docs/knowledge-base/README.md) ([12-RECIPES.md](docs/knowledge-base/12-RECIPES.md)). The short version:
+
 - **New backend feature:** copy the Customers/Warehouses pattern. You need:
   - an aggregate and its errors in Domain
   - a command or query with its handler in Application
@@ -932,6 +934,7 @@ npm run build                # production build to dist/
 
 ## More documentation
 
+- [`docs/knowledge-base/`](docs/knowledge-base/README.md): **the engineering rules every developer and AI agent follows** (constitution, architecture, backend, frontend, data, security, messaging, observability, jobs, deployment, testing, workflow, recipes). Start with [`00-CONSTITUTION.md`](docs/knowledge-base/00-CONSTITUTION.md)
 - [`HOW-TO-RUN.md`](HOW-TO-RUN.md): run it on a developer machine, and what staging and production need
 - [`docs/AUTH-PLAN.md`](docs/AUTH-PLAN.md): sign-in and authorization design, phases, handover
 - [`docs/AUDIT-PLAN.md`](docs/AUDIT-PLAN.md): audit trail design and as-built notes

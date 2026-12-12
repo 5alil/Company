@@ -1,0 +1,102 @@
+# 07. Observability: logs, error ids, traces, metrics, alerts
+
+What every service must emit so a problem can be found from the user's reference number to the line of code.
+Binding article: Constitution Article 9. Design: [docs/LOGGING-PLAN.md](../LOGGING-PLAN.md),
+[docs/METRICS.md](../METRICS.md).
+
+---
+
+## 1. Wiring (every host)
+
+```csharp
+builder.AddPlatformObservability("<service-name>");   // first line after CreateBuilder
+...
+app.UsePlatformObservability();                       // first middleware
+```
+
+The service name is lower case and matches the deployable (`sales`, `sales-worker`, `web-bff`). This gives every host:
+ECS JSON logs (direct to Elasticsearch in Development, stdout in production), one request line per call, the error id
+on every unexpected failure, W3C trace propagation over HTTP, Kafka and jobs, Problem Details, and `/metrics`.
+*Enforced by:* `ObservabilityRulesTests`.
+
+Never in a service: `AddProblemDetails()`, `UseExceptionHandler()`, a Serilog or Elastic package, a custom log sink,
+a second metrics exporter.
+
+## 2. Writing logs
+
+```csharp
+logger.LogInformation("Published {EventType} {MessageId} to {Topic}", eventType, messageId, topic);   // yes
+logger.LogInformation($"Published {eventType} to {topic}");                                          // NO (CA2254 = error)
+```
+
+- `ILogger<T>` only, with **message templates** and named PascalCase placeholders; they become fields
+  (`labels.EventType`).
+- Repeated or hot-path lines: `[LoggerMessage(EventId = n, Level = ..., Message = "...")] static partial void X(...)`.
+- Never log an object whole (`{@Customer}`), a request/response body, headers, tokens, cookies, passwords, connection
+  strings, or personal data (names, e-mails, phones). The user is `user.id` only, added automatically.
+- Use scopes (`logger.BeginScope(...)`) for values that belong to every line of a unit of work.
+
+| Level | When |
+|---|---|
+| `Debug` | Detail for a developer, off in production |
+| `Information` | A business-relevant step happened (published, consumed, job finished); every request line of a 2xx/4xx |
+| `Warning` | Something degraded but handled (fail-safe cache value, retry, a refused partner call); the request line of a failed request |
+| `Error` | An unexpected failure that needs a person: exactly **one** document per error id, with the exception |
+| `Critical` | The process cannot continue |
+
+- 4xx answers are **not** errors: no error id, no `Error` log.
+- Do not log and rethrow; do not log the same exception twice. Let `BB.Observability` log unhandled exceptions.
+- When you catch a technical failure to turn it into `Error.Unavailable`, log it once at `Error`/`Warning` with an error
+  id and put that id in the error, so the user's message and the log meet.
+
+## 3. Error id and the user's reference
+
+- Every unexpected failure gets an error id `XXXX-XXXX` (Crockford base32), logged and returned in the `500` Problem
+  Details with the `traceId`. Consumers, the outbox publisher and jobs create one for their failures too.
+- The frontend shows it as the "reference number"; support finds it in Kibana with **Error by id**, then the whole
+  request with **Request story** (same `trace.id`).
+- Error answers never carry exception details, in any environment.
+- Runbook: `backend/README.md` "Runbook: find an error by its reference".
+
+## 4. Traces
+
+- The browser starts the trace (`traceparent` on every call). `Web.Bff`, services, the outbox (stored with the row),
+  Kafka headers and consumers continue it; background jobs start their own.
+- `trace.id` equals the audit trail's correlation id.
+- Never create your own correlation-id header.
+
+## 5. Metrics
+
+- Exposed at `/metrics` (Prometheus format, port 8080, only to direct requests, not through the gateway).
+- Built in: requests per route, runtime, HTTP client, Oracle pool, outbox backlog and age, consumer lag, cache, gRPC
+  calls per pod, jobs, Integration.
+- A new metric: create it on a `Meter` whose name starts with `Company.` (it is exported automatically), name the
+  instrument `company_<area>_<what>_<unit>` style as in [docs/METRICS.md](../METRICS.md), and keep label values
+  bounded (never ids, users or free text).
+- A new dashboard panel: edit `backend/deploy/observability/dashboards/make_dashboard.py` and regenerate
+  `company-services.json`. Never hand-edit the JSON.
+- A new alert: add it to `backend/observability/metrics/alerts.yaml` **and** `backend/deploy/observability/prometheus-rule.yaml`
+  (same groups), with a unit test in `alerts.test.yaml` (promtool in CI) and a `severity` label.
+- *Enforced by:* `MetricsDeployRulesTests` (alerts and dashboard reference existing metrics; the PrometheusRule matches
+  `alerts.yaml`), CI job `alert-rules`.
+
+## 6. Health
+
+| Endpoint | Meaning | Probe |
+|---|---|---|
+| `/health` | The process is up (anonymous, excluded from the API document and request logs) | liveness, startup |
+| `/health/ready` | Ready to serve: Oracle reachable, permission snapshot loaded (and job storage for workers) | readiness |
+
+Add a readiness check for any new hard dependency through the platform registration (`AddPlatformDatabaseReadiness`),
+not a custom endpoint.
+
+## 7. Audit vs technical logs
+
+| | Audit trail (`Audit` service) | Technical logs (Elasticsearch) |
+|---|---|---|
+| For | Business users, compliance: who changed what | Developers and support: why it failed |
+| Holds | Old/new values, names | `user.id`, templates, exceptions |
+| How | `IsAuditable(...)` in EF, Identity security events | `ILogger<T>` |
+| Kept | 2 years (retention job) | 14 days dev, 30 days production (ILM) |
+
+Never use logs as an audit trail, and never put technical noise in the audit trail.
