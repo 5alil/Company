@@ -322,6 +322,21 @@ describe('customers', () => {
     expect(requests.at(-1)?.taxNumber).toBe('300123456700003');
   });
 
+  it('shows a revoked tax number and the CRM id once the CRM has the customer', async () => {
+    mockCustomersApi([
+      { ...ahmed, taxNumber: '300999888700003', taxNumberStatus: 'Revoked', crmCustomerId: 'CRM-000123' },
+      { ...ahmed, id: 'id-2', name: 'Mona Saleh', email: 'mona@example.com' },
+    ]);
+    renderWithProviders(<CustomersPage />, { permissions: manage });
+
+    const revoked = (await screen.findByText('Ahmed Ali')).closest('tr')!;
+    expect(within(revoked).getByText('300999888700003')).toBeInTheDocument();
+    expect(within(revoked).getByText('Revoked')).toBeInTheDocument();
+    expect(within(revoked).getByText('CRM-000123')).toBeInTheDocument();
+    const pending = screen.getByText('Mona Saleh').closest('tr')!;
+    expect(within(pending).getByTitle('Not in the CRM yet (sent in the background).')).toBeInTheDocument();
+  });
+
   it('sends no tax number when the field is empty, and checks its format before saving', async () => {
     const { requests } = mockCustomersApi();
     const user = userEvent.setup();

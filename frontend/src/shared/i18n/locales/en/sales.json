@@ -22,7 +22,8 @@
       "email": "Email",
       "phone": "Phone",
       "defaultWarehouse": "Default warehouse",
-      "taxNumber": "Tax number"
+      "taxNumber": "Tax number",
+      "crmId": "CRM id"
     },
     "createTitle": "New customer",
     "editTitle": "Edit customer",
@@ -54,6 +55,7 @@
       "Verified": "Verified",
       "Unverified": "Not verified",
       "Revoked": "Revoked"
-    }
+    },
+    "crmIdPending": "Not in the CRM yet (sent in the background)."
   }
 }

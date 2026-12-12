@@ -44,8 +44,8 @@ export default defineConfig({
     const jobs = service('jobs', `${bffUrl}/api/jobs/sales/openapi/v1.json`);
     return { ...jobs, output: { ...jobs.output, baseUrl: '' } };
   })(),
-  // Paths are `/integration/...` (Web.Bff strips only `/api`, docs/INTEGRATION-PLAN.md §12). Generated in phase I8.
-  // integration: service('integration', `${bffUrl}/api/integration/openapi/v1.json`, ''),
+  // Paths are `/integration/...` (Web.Bff strips only `/api`, docs/INTEGRATION-PLAN.md §12).
+  integration: service('integration', `${bffUrl}/api/integration/openapi/v1.json`, ''),
 });
 
 // Keeps `service` referenced while every entry above is commented out.

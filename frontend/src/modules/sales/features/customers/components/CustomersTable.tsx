@@ -42,6 +42,20 @@ export function CustomersTable({ customers, isLoading, empty, onEdit, onDelete }
         ),
     },
     {
+      key: 'crmId',
+      header: t('customers.fields.crmId'),
+      cell: (c) =>
+        c.crmCustomerId ? (
+          <bdi dir="ltr" className={styles.code}>
+            {c.crmCustomerId}
+          </bdi>
+        ) : (
+          <span className={styles.none} title={t('customers.crmIdPending')}>
+            —
+          </span>
+        ),
+    },
+    {
       key: 'defaultWarehouse',
       header: t('customers.fields.defaultWarehouse'),
       cell: (c) =>

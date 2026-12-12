@@ -22,7 +22,8 @@
       "email": "البريد الإلكتروني",
       "phone": "الهاتف",
       "defaultWarehouse": "المستودع الافتراضي",
-      "taxNumber": "الرقم الضريبي"
+      "taxNumber": "الرقم الضريبي",
+      "crmId": "رقم CRM"
     },
     "createTitle": "عميل جديد",
     "editTitle": "تعديل العميل",
@@ -54,6 +55,7 @@
       "Verified": "موثّق",
       "Unverified": "غير موثّق",
       "Revoked": "ملغى"
-    }
+    },
+    "crmIdPending": "لم يُسجَّل في CRM بعد (يُرسل في الخلفية)."
   }
 }
