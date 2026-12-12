@@ -32,6 +32,35 @@ public sealed class WorkflowOracleFactAttribute : FactAttribute
 public sealed class OracleRecoveryTests
 {
     [WorkflowOracleFact]
+    public async Task Queue_counts_follow_the_case_scope_and_the_workers_membership()
+    {
+        var person = Guid.NewGuid();
+        var key = "buying.q" + Guid.NewGuid().ToString("N")[..12];
+        await using var app = Build(new ManualTime(DateTimeOffset.UtcNow));
+        await MigrateAsync(app);
+        Task<T> In<T>(Func<IServiceProvider, Task<T>> command) => RequestAsync(app, command);
+        var directory = await In(sp => sp.GetRequiredService<DirectoryService>().UpsertAsync(
+            new PersonRecord("buying", person, null, [("CLERKS", "north")], []), default));
+        Assert.True(directory.IsSuccess);
+        var document = DistributionFlowTests.Intake.Replace("buying.intake", key, StringComparison.Ordinal)
+            .Replace("\"shortestQueue\"", "\"pull\"", StringComparison.Ordinal)
+            .Replace("\"groups\": [\"CLERKS\"]", "\"groups\": [\"CLERKS\"], \"scoped\": true", StringComparison.Ordinal);
+        var imported = await In(sp => sp.GetRequiredService<DefinitionService>().ImportAsync(document, null, person, default));
+        Assert.True(imported.IsSuccess);
+        Assert.True((await In(sp => sp.GetRequiredService<DefinitionService>().PublishAsync(imported.Value.Definition.Id, person, default))).IsSuccess);
+        foreach (var (scope, businessKey) in new[] { ("north", "A"), ("south", "B"), ("south", "C") })
+        {
+            var start = await In(sp => sp.GetRequiredService<CaseService>().StartAsync(new(key, businessKey, scope, null, null, person, null), default));
+            Assert.True(start.IsSuccess);
+        }
+        var visible = await In(sp => sp.GetRequiredService<TaskService>().QueuesAsync(person, null, default));
+        var queue = Assert.Single(visible, q => q.DefinitionKey == key);
+        Assert.Equal(("north", 1, 0), (queue.Scope, queue.Ready, queue.Held));
+        var south = await In(sp => sp.GetRequiredService<TaskService>().QueuesPageAsync(person, "south", null, 1, default));
+        Assert.DoesNotContain(south.Value.Items, q => q.DefinitionKey == key);
+    }
+
+    [WorkflowOracleFact]
     public async Task Two_claims_for_the_last_place_commit_one_assignment_and_absence_returns_it_once()
     {
         var person = Guid.NewGuid();
@@ -61,9 +90,22 @@ public sealed class OracleRecoveryTests
         }
         var first = await Start("A");
         var second = await Start("B");
+        var cases = await Request(sp => sp.GetRequiredService<CaseService>().PageAsync(person, true, null, 1, default));
+        Assert.NotNull(cases.Value.NextCursor);
+        var next = await Request(sp => sp.GetRequiredService<CaseService>().PageAsync(person, true, cases.Value.NextCursor, 1, default));
+        Assert.Null(next.Value.NextCursor);
+        Assert.NotEqual(Assert.Single(cases.Value.Items).Id, Assert.Single(next.Value.Items).Id);
+        var available = await Request(sp => sp.GetRequiredService<TaskService>().PageAsync(TaskView.Available, person, null, 1, default));
+        Assert.NotNull(available.Value.NextCursor);
+        var nextTask = await Request(sp => sp.GetRequiredService<TaskService>().PageAsync(TaskView.Available, person, available.Value.NextCursor, 1, default));
+        Assert.NotEqual(Assert.Single(available.Value.Items).Id, Assert.Single(nextTask.Value.Items).Id);
+        Assert.True((await Request(sp => sp.GetRequiredService<TaskService>().PageAsync(TaskView.Mine, person, available.Value.NextCursor, 1, default))).IsFailure);
         var results = await Task.WhenAll(new[] { first, second }.Select(id =>
             Request(sp => sp.GetRequiredService<TaskService>().ClaimAsync(id, person, default))));
         var winner = Assert.Single(results, result => result.IsSuccess).Value;
+        var status = await Request(sp => sp.GetRequiredService<OperationsService>().StatusAsync(default));
+        Assert.Equal(clock.GetUtcNow().UtcDateTime, status.SampledAtUtc);
+        Assert.True(status.OutboxLagSeconds >= 0 && status.TimerLagSeconds >= 0);
         Assert.Equal(WorkflowErrors.Task.CapacityReached, Assert.Single(Assert.Single(results, result => result.IsFailure).Errors));
         var states = await Request(sp => sp.GetRequiredService<WorkflowDbContext>().Tasks.AsNoTracking()
             .Where(task => task.DefinitionKey == key).Select(task => task.Status).ToListAsync());

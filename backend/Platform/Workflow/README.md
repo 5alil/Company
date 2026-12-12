@@ -65,13 +65,16 @@ reports with `/v1/jobs/{id}/complete` or `/fail`. A worker that runs under Hangf
 - **Retain** (`"assignment": "retain"`, with `retainFrom`): the task goes to the last person who acted in that step,
   in the case or in another of its tree; without `retainFrom`, to the last person who acted in the case.
 - **Direct** and **starter**: the one person the rule yields, or the case's starter.
-- `GET /v1/queues` lists the queues of the published definitions with what waits and what is held;
-  `GET /v1/tasks/administer?definitionKey=&queue=` lists the open tasks. Both need `Workflow.Tasks.Administer`.
+- `GET /v1/queues?scope=` returns queues visible to the worker. Administrators see all queues. Counts use the actual case scope, including cases started on a wildcard definition.
+- `GET /v1/tasks/administer?definitionKey=&queue=` requires `Workflow.Tasks.Administer`.
 
-Limits of this version, on purpose stated: the loads are read from the tasks when a command begins, so two commands
-on two cases at the same moment can give one person a task above `capacityPerPerson` (the limit is exact on one
-pod's command, soft across pods); a person who is away is not skipped, and `returnAfterAbsence` is read and not
-acted on (publishing says so with a warning).
+Oracle serializes admission at the queue/person boundary. Directory availability affects allocation. When a queue declares `returnAfterAbsence`, the absence round rechecks the holder, current policy and grace period before releasing the task.
+
+### Paged reads and operations
+
+Use `/page` on the cases, tasks, tasks/administer, definitions, queues, settings, calendars, migrations or incidents collection to request a cursor envelope. The existing collection URLs retain their array responses for existing clients. Supply `pageSize` (1–200, default 50) and pass `nextCursor` back as `cursor` with the same filters. Case history serves its cursor envelope directly. An empty next cursor ends the walk.
+
+`GET /v1/operations/status` requires `Workflow.Operations.Read` and reports timer lag, outbox lag, job backlog and open incidents. Lag is measured in seconds at the returned sample time.
 
 ## Moving running cases to a new version
 

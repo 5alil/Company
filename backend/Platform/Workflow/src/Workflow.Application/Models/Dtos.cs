@@ -97,6 +97,10 @@ public sealed record TaskDto(
     public int StepVisit { get; init; }
     public IReadOnlyList<ActionDecisionDto> Decisions { get; init; } = [];
 
+    public string? BusinessKey { get; init; }
+    public string? CaseTitleEn { get; init; }
+    public string? CaseTitleAr { get; init; }
+
     public static TaskDto Of(WorkTask task, IReadOnlyList<ActionDto>? actions = null)
     {
         ArgumentNullException.ThrowIfNull(task);
@@ -207,6 +211,8 @@ public sealed record QueueDto(
     int? CapacityPerPerson,
     int Ready,
     int Held);
+
+public sealed record OperationsStatusDto(DateTime SampledAtUtc, double TimerLagSeconds, double OutboxLagSeconds, long JobBacklog, long OpenIncidents);
 
 public sealed record RoundDto(string Name, int EverySeconds, string Summary);
 

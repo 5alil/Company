@@ -1,3 +1,4 @@
+using Workflow.Application.Models;
 using Workflow.Domain.Administration;
 using Workflow.Domain.Cases;
 using Workflow.Domain.Definitions;
@@ -30,6 +31,8 @@ public sealed record PersonRecord(
 /// </summary>
 public interface IWorkflowStore
 {
+    Task<OperationsStatusDto> OperationsStatusAsync(DateTime now, CancellationToken cancellationToken);
+
     void Add(Definition definition);
 
     void Remove(Definition definition);
@@ -47,7 +50,7 @@ public interface IWorkflowStore
     /// <summary>The owner under which a key already exists, or null.</summary>
     Task<string?> OwnerOfKeyAsync(string key, CancellationToken cancellationToken);
 
-    Task<IReadOnlyList<Definition>> ListDefinitionsAsync(CancellationToken cancellationToken);
+    Task<IReadOnlyList<Definition>> ListDefinitionsAsync(CancellationToken cancellationToken, CatalogCursor? after = null, int? take = null);
 
     Task<IReadOnlyList<string>> PublishedKeysAsync(CancellationToken cancellationToken);
 
@@ -65,7 +68,7 @@ public interface IWorkflowStore
     Task<Guid?> CaseIdOfIncidentAsync(Guid incidentId, CancellationToken cancellationToken);
 
     /// <summary>The incidents, the newest first: of one case or of all, the open ones or every one.</summary>
-    Task<IReadOnlyList<Incident>> ListIncidentsAsync(Guid? caseId, bool openOnly, int take, CancellationToken cancellationToken);
+    Task<IReadOnlyList<Incident>> ListIncidentsAsync(Guid? caseId, bool openOnly, int take, CancellationToken cancellationToken, WorkCursor? after = null);
 
     /// <summary>
     /// A worker takes jobs of one type for a while: the ones that are offered, and the ones whose lease ran out.
@@ -109,7 +112,7 @@ public interface IWorkflowStore
 
     Task<int> DeleteExpiredMessagesAsync(DateTime now, CancellationToken cancellationToken);
 
-    Task<IReadOnlyList<WorkflowCase>> ListCasesAsync(Guid? startedBy, int take, CancellationToken cancellationToken, int offset = 0);
+    Task<IReadOnlyList<WorkflowCase>> ListCasesAsync(Guid? startedBy, int take, CancellationToken cancellationToken, WorkCursor? after = null);
 
     /// <summary>
     /// The root cases a person may read without a rule that needs the case itself: the ones they started, the ones
@@ -121,7 +124,7 @@ public interface IWorkflowStore
 
     Task<IReadOnlyList<WorkTask>> TasksOfCaseAsync(Guid caseId, CancellationToken cancellationToken);
 
-    Task<IReadOnlyList<WorkTask>> ListTasksAsync(TaskView view, Actor actor, int take, CancellationToken cancellationToken);
+    Task<IReadOnlyList<WorkTask>> ListTasksAsync(TaskView view, Actor actor, int take, CancellationToken cancellationToken, WorkCursor? after = null);
 
     void Add(MigrationPlan plan);
 
@@ -131,7 +134,7 @@ public interface IWorkflowStore
     Task<MigrationPlan?> FindMigrationAsync(Guid id, CancellationToken cancellationToken);
 
     /// <summary>The migration plans, the newest first.</summary>
-    Task<IReadOnlyList<MigrationPlan>> ListMigrationsAsync(int take, CancellationToken cancellationToken);
+    Task<IReadOnlyList<MigrationPlan>> ListMigrationsAsync(int take, CancellationToken cancellationToken, WorkCursor? after = null);
 
     Task<IReadOnlyList<MigrationRefusal>> ListMigrationRefusalsAsync(Guid planId, int take, CancellationToken cancellationToken);
 
@@ -153,7 +156,7 @@ public interface IWorkflowStore
     Task<IReadOnlyList<(Guid TaskId, Guid CaseId)>> TasksAwaitingAllocationAsync(int take, CancellationToken cancellationToken);
 
     /// <summary>The open tasks, the most urgent first: every one, or those of one definition, or of one of its queues.</summary>
-    Task<IReadOnlyList<WorkTask>> ListOpenTasksAsync(string? definitionKey, string? queueCode, int take, CancellationToken cancellationToken);
+    Task<IReadOnlyList<WorkTask>> ListOpenTasksAsync(string? definitionKey, string? queueCode, int take, CancellationToken cancellationToken, WorkCursor? after = null);
 
     /// <summary>How many tasks wait in each queue and how many are held, by definition key and queue code.</summary>
     Task<IReadOnlyList<(string DefinitionKey, string Scope, string QueueCode, int Ready, int Held)>> QueueCountsAsync(CancellationToken cancellationToken);
@@ -177,7 +180,7 @@ public interface IWorkflowStore
     Task ReplacePersonAsync(PersonRecord person, DateTime now, CancellationToken cancellationToken);
 
     /// <summary>Every setting; the table is small and the services choose from it.</summary>
-    Task<IReadOnlyList<Setting>> ListSettingsAsync(CancellationToken cancellationToken);
+    Task<IReadOnlyList<Setting>> ListSettingsAsync(CancellationToken cancellationToken, string? owner = null, CatalogCursor? after = null, int? take = null);
 
     /// <summary>One setting, tracked.</summary>
     Task<Setting?> FindSettingAsync(string owner, string key, string scope, CancellationToken cancellationToken);
@@ -186,7 +189,7 @@ public interface IWorkflowStore
 
     void Remove(Setting setting);
 
-    Task<IReadOnlyList<CalendarRecord>> ListCalendarsAsync(CancellationToken cancellationToken);
+    Task<IReadOnlyList<CalendarRecord>> ListCalendarsAsync(CancellationToken cancellationToken, CatalogCursor? after = null, int? take = null);
 
     /// <summary>One calendar, tracked.</summary>
     Task<CalendarRecord?> FindCalendarAsync(string owner, string code, CancellationToken cancellationToken);

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BB.Application.Messaging;
 using BB.Domain;
+using BB.Application.Paging;
 using Workflow.Application.Cases;
 using Workflow.Application.Configuration;
 using Workflow.Application.Models;
@@ -49,6 +50,14 @@ public sealed class DefinitionService(IWorkflowStore store, CaseRunner runner, I
 
     public async Task<IReadOnlyList<DefinitionDto>> ListAsync(CancellationToken cancellationToken) =>
         [.. (await store.ListDefinitionsAsync(cancellationToken)).Select(DefinitionDto.Of)];
+
+    public async Task<Result<CursorPage<DefinitionDto>>> PageAsync(string? cursor, int size, CancellationToken cancellationToken)
+    {
+        const string view = "definitions";
+        if (!CatalogCursor.TryRead(cursor, view, size, out var after)) return WorkCursor.Invalid;
+        var rows = await store.ListDefinitionsAsync(cancellationToken, after, size + 1);
+        return CatalogCursor.Page(rows.Select(DefinitionDto.Of).ToList(), size, d => new(view, d.Key, d.Scope, Version: d.Version));
+    }
 
     public async Task<Result<DefinitionDetailDto>> GetAsync(Guid id, CancellationToken cancellationToken)
     {

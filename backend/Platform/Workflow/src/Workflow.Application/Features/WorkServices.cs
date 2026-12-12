@@ -1,4 +1,5 @@
 using BB.Domain;
+using BB.Application.Paging;
 using Workflow.Application.Cases;
 using Workflow.Application.Configuration;
 using Workflow.Application.Models;
@@ -8,6 +9,8 @@ using Workflow.Domain.Data;
 using Workflow.Domain.Definitions;
 using Workflow.Domain.Definitions.Model;
 using Workflow.Domain.Engine;
+using Workflow.Domain.Cases;
+using Workflow.Domain.Rules;
 
 namespace Workflow.Application.Features;
 
@@ -39,26 +42,99 @@ public sealed class TaskService(IWorkflowStore store, CaseRunner runner, Definit
     public async Task<IReadOnlyList<TaskDto>> OpenAsync(string? definitionKey, string? queueCode, int take, CancellationToken cancellationToken) =>
         [.. (await store.ListOpenTasksAsync(definitionKey, queueCode, Math.Clamp(take, 1, 200), cancellationToken)).Select(task => TaskDto.Of(task))];
 
-    /// <summary>The queues of the published definitions, with what waits in each and what is held.</summary>
-    public async Task<IReadOnlyList<QueueDto>> QueuesAsync(CancellationToken cancellationToken)
+    public async Task<Result<CursorPage<TaskDto>>> OpenPageAsync(string? definitionKey, string? queue, string? cursor, int size, CancellationToken cancellationToken)
     {
+        const string view = "tasks.administer";
+        if (!WorkCursor.TryRead(cursor, view, size, out var after)) return WorkCursor.Invalid;
+        var rows = await store.ListOpenTasksAsync(definitionKey, queue, size + 1, cancellationToken, after);
+        return WorkCursor.Page(rows.Select(t => TaskDto.Of(t)).ToList(), size, view, t => new WorkCursor(t.CreatedAtUtc, t.Id, t.Priority));
+    }
+
+    /// <summary>The queues of the published definitions, with what waits in each and what is held.</summary>
+    public async Task<IReadOnlyList<QueueDto>> QueuesAsync(Guid subject, string? scope, CancellationToken cancellationToken)
+    {
+        var actor = await runner.ActorAsync(subject, cancellationToken);
+        var administrator = actor.Permissions.Contains("Workflow.Tasks.Administer");
         var counts = (await store.QueueCountsAsync(cancellationToken)).ToDictionary(row => (row.DefinitionKey, row.Scope, row.QueueCode), row => (row.Ready, row.Held));
-        return [.. (await store.ListDefinitionsAsync(cancellationToken))
-            .Where(definition => definition.Status == DefinitionStatus.Published)
-            .OrderBy(definition => definition.Key, StringComparer.Ordinal).ThenBy(definition => definition.Scope, StringComparer.Ordinal)
-            .SelectMany(definition => definitions.Compile(definition).Document.Queues.OrEmpty().Select(queue =>
+        var live = (await store.ListDefinitionsAsync(cancellationToken)).Where(d => d.Status == DefinitionStatus.Published)
+            .ToDictionary(d => (d.Key, d.Scope));
+        var scopes = scope is null
+            ? live.Keys.Concat(counts.Keys.Select(k => (Key: k.DefinitionKey, k.Scope)))
+            : live.Keys.Where(k => k.Scope == "*" || k.Scope == scope).Select(k => (k.Key, Scope: scope));
+        var result = new List<QueueDto>();
+        foreach (var key in scopes.Distinct().OrderBy(k => k.Key, StringComparer.Ordinal).ThenBy(k => k.Scope, StringComparer.Ordinal))
+        {
+            if (!live.TryGetValue(key, out var definition) && !live.TryGetValue((key.Key, "*"), out definition)) continue;
+            foreach (var queue in definitions.Compile(definition).Document.Queues.OrEmpty())
             {
-                var (ready, held) = counts.GetValueOrDefault((definition.Key, definition.Scope, queue.Code));
-                return new QueueDto(
-                    definition.Key, definition.Scope, queue.Code, queue.Name.En, queue.Name.Ar,
-                    queue.EffectiveDistribution.ToString(), queue.CapacityPerPerson, ready, held);
-            }))];
+                var audience = queue.Audience;
+                if (!administrator && !audience.GroupKeys(definition.Owner, key.Scope).Any(actor.Groups.Contains)
+                    && !(audience.Permission is { } permission && actor.Permissions.Contains(permission))
+                    && !audience.Users.OrEmpty().OfType<LiteralUser>().Any(user => user.Subject == subject.ToString("D"))) continue;
+                var (ready, held) = counts.GetValueOrDefault((key.Key, key.Scope, queue.Code));
+                result.Add(new QueueDto(key.Key, key.Scope, queue.Code, queue.Name.En, queue.Name.Ar,
+                    queue.EffectiveDistribution.ToString(), queue.CapacityPerPerson, ready, held));
+            }
+        }
+        return result;
+    }
+
+    public async Task<Result<CursorPage<QueueDto>>> QueuesPageAsync(Guid subject, string? scope, string? cursor, int size, CancellationToken cancellationToken)
+    {
+        const string view = "queues";
+        if (!CatalogCursor.TryRead(cursor, view, size, out var after)) return WorkCursor.Invalid;
+        var visible = await QueuesAsync(subject, scope, cancellationToken);
+        var rows = visible.OrderBy(q => q.DefinitionKey, StringComparer.Ordinal).ThenBy(q => q.Scope, StringComparer.Ordinal)
+            .ThenBy(q => q.Code, StringComparer.Ordinal).Where(q => after == null || string.CompareOrdinal(q.DefinitionKey, after.First) > 0
+                || (q.DefinitionKey == after.First && (string.CompareOrdinal(q.Scope, after.Second) > 0
+                    || (q.Scope == after.Second && string.CompareOrdinal(q.Code, after.Third) > 0)))).Take(size + 1).ToList();
+        return CatalogCursor.Page(rows, size, q => new(view, q.DefinitionKey, q.Scope, q.Code));
     }
 
     public async Task<IReadOnlyList<TaskDto>> ListAsync(TaskView view, Guid subject, int take, CancellationToken cancellationToken)
     {
         var actor = await runner.ActorAsync(subject, cancellationToken);
-        return [.. (await store.ListTasksAsync(view, actor, Math.Clamp(take, 1, 200), cancellationToken)).Select(task => TaskDto.Of(task))];
+        var rows = await store.ListTasksAsync(view, actor, Math.Clamp(take, 1, 200), cancellationToken);
+        return await DescribeTasksAsync(rows, actor, cancellationToken);
+    }
+
+    public async Task<Result<CursorPage<TaskDto>>> PageAsync(TaskView view, Guid subject, string? cursor, int size, CancellationToken cancellationToken)
+    {
+        var list = view == TaskView.Mine ? "tasks.mine" : "tasks.available";
+        if (!WorkCursor.TryRead(cursor, list, size, out var after)) return WorkCursor.Invalid;
+        var actor = await runner.ActorAsync(subject, cancellationToken);
+        var rows = await store.ListTasksAsync(view, actor, size + 1, cancellationToken, after);
+        var page = WorkCursor.Page(rows, size, list, t => new WorkCursor(t.CreatedAt, t.Id, t.Priority));
+        return new CursorPage<TaskDto>(await DescribeTasksAsync(page.Items, actor, cancellationToken), page.NextCursor, null);
+    }
+
+    private async Task<IReadOnlyList<TaskDto>> DescribeTasksAsync(IReadOnlyList<WorkTask> rows, Actor actor, CancellationToken cancellationToken)
+    {
+        var visible = new Dictionary<Guid, TaskDto>();
+        foreach (var group in rows.GroupBy(row => row.CaseId))
+        {
+            if (await runner.LoadAsync(group.Key, null, actor, cancellationToken) is not { } loaded) continue;
+            foreach (var row in group)
+            {
+                var task = loaded.Work.Tasks.FirstOrDefault(t => t.Id == row.Id);
+                if (task is not null && CaseService.MayWork(task, actor))
+                    visible[task.Id] = DescribeTask(loaded.Context, loaded.Work, task, actor);
+            }
+        }
+        return [.. rows.Where(t => visible.ContainsKey(t.Id)).Select(t => visible[t.Id])];
+    }
+
+    internal static TaskDto DescribeTask(EngineContext context, CaseWork work, WorkTask task, Actor? actor)
+    {
+        var actions = actor is not null && CaseService.MayWork(task, actor)
+            ? CaseEngine.Offered(context, work, actor, onTask: true).Select(ActionDto.Of).ToArray() : [];
+        return TaskDto.Of(task, actions) with
+        {
+            BusinessKey = work.Case.BusinessKey,
+            CaseTitleEn = context.Definition.Document.Name.En,
+            CaseTitleAr = context.Definition.Document.Name.Ar,
+            Decisions = CaseService.Decisions(context, work, actor, task),
+        };
     }
 
     /// <summary>A task with the actions the caller may take on it now.</summary>
@@ -83,9 +159,7 @@ public sealed class TaskService(IWorkflowStore store, CaseRunner runner, Definit
             return WorkflowErrors.Task.NotFound;
         }
 
-        return TaskDto.Of(task, CaseService.MayWork(task, actor)
-            ? [.. CaseEngine.Offered(found.Context, found.Work, actor, onTask: true).Select(ActionDto.Of)]
-            : []) with { Decisions = CaseService.Decisions(found.Context, found.Work, actor, task) };
+        return DescribeTask(found.Context, found.Work, task, actor);
     }
 
     public Task<Result<TaskDto>> ClaimAsync(Guid taskId, Guid subject, CancellationToken cancellationToken, ExpectedWorkflowVersion? expected = null) =>
@@ -139,8 +213,7 @@ public sealed class TaskService(IWorkflowStore store, CaseRunner runner, Definit
 
         var (done, engine) = result.Value;
         var task = done.Tasks.First(candidate => candidate.Id == taskId);
-        return TaskDto.Of(task, CaseService.MayWork(task, actor) ? [.. CaseEngine.Offered(engine, done, actor, onTask: true).Select(ActionDto.Of)] : [])
-            with { Decisions = CaseService.Decisions(engine, done, actor, task) };
+        return DescribeTask(engine, done, task, actor);
     }
 }
 

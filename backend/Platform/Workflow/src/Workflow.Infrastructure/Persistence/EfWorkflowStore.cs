@@ -1,7 +1,9 @@
 using System.Collections.Frozen;
 using BB.Application.Messaging;
+using BB.Messaging.Outbox;
 using Microsoft.EntityFrameworkCore;
 using Workflow.Application.Ports;
+using Workflow.Application.Models;
 using Workflow.Application.Cases;
 using Workflow.Domain.Rules;
 using Workflow.Domain.Data;
@@ -17,6 +19,20 @@ namespace Workflow.Infrastructure.Persistence;
 /// <summary>The store over the service's own schema. The scoped context is the unit of work.</summary>
 internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messagePurge, DefinitionCache definitions) : IWorkflowStore
 {
+    public async Task<OperationsStatusDto> OperationsStatusAsync(DateTime now, CancellationToken cancellationToken)
+    {
+        var due = await db.Timers.Where(t => t.Status == TimerStatus.Pending && t.DueAt <= now)
+            .MinAsync(t => (DateTime?)t.DueAt, cancellationToken);
+        var unpublished = await db.Set<OutboxMessage>().Where(m => m.ProcessedAtUtc == null)
+            .MinAsync(m => (DateTime?)m.OccurredAtUtc, cancellationToken);
+        var jobs = await db.Jobs.LongCountAsync(j => j.Status == WorkJobStatus.Ready || j.Status == WorkJobStatus.Waiting
+            || j.Status == WorkJobStatus.Leased, cancellationToken);
+        var incidents = await db.Incidents.LongCountAsync(i => i.Status == IncidentStatus.Open, cancellationToken);
+        return new(now, Age(due), Age(unpublished), jobs, incidents);
+
+        double Age(DateTime? since) => since.HasValue ? Math.Max(0, (now - since.Value).TotalSeconds) : 0;
+    }
+
     public void Add(Definition definition) => db.Definitions.Add(definition);
 
     public void Remove(Definition definition) => db.Definitions.Remove(definition);
@@ -41,10 +57,12 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
     public Task<string?> OwnerOfKeyAsync(string key, CancellationToken cancellationToken) =>
         db.Definitions.Where(definition => definition.Key == key).Select(definition => definition.Owner).FirstOrDefaultAsync(cancellationToken);
 
-    public async Task<IReadOnlyList<Definition>> ListDefinitionsAsync(CancellationToken cancellationToken) =>
+    public async Task<IReadOnlyList<Definition>> ListDefinitionsAsync(CancellationToken cancellationToken, CatalogCursor? after = null, int? take = null) =>
         await db.Definitions.AsNoTracking()
-            .OrderBy(definition => definition.Key).ThenBy(definition => definition.Scope).ThenByDescending(definition => definition.Version)
-            .ToListAsync(cancellationToken);
+            .Where(d => after == null || string.Compare(d.Key, after.First) > 0 || (d.Key == after.First &&
+                (string.Compare(d.Scope, after.Second) > 0 || (d.Scope == after.Second && d.Version < after.Version))))
+            .OrderBy(d => d.Key).ThenBy(d => d.Scope).ThenByDescending(d => d.Version)
+            .Take(take ?? int.MaxValue).ToListAsync(cancellationToken);
 
     public async Task<IReadOnlyList<string>> PublishedKeysAsync(CancellationToken cancellationToken) =>
         await db.Definitions.Where(definition => definition.Status == DefinitionStatus.Published)
@@ -166,11 +184,11 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
     public Task<Guid?> CaseIdOfIncidentAsync(Guid incidentId, CancellationToken cancellationToken) =>
         db.Incidents.Where(incident => incident.Id == incidentId).Select(incident => (Guid?)incident.CaseId).FirstOrDefaultAsync(cancellationToken);
 
-    public async Task<IReadOnlyList<Incident>> ListIncidentsAsync(Guid? caseId, bool openOnly, int take, CancellationToken cancellationToken) =>
+    public async Task<IReadOnlyList<Incident>> ListIncidentsAsync(Guid? caseId, bool openOnly, int take, CancellationToken cancellationToken, WorkCursor? after = null) =>
         await db.Incidents.AsNoTracking()
             .Where(incident => (caseId == null || incident.CaseId == caseId) && (!openOnly || incident.Status == IncidentStatus.Open))
-            .OrderByDescending(incident => incident.LastSeenAt)
-            .Take(take)
+            .Where(i => after == null || i.LastSeenAt < after.At || (i.LastSeenAt == after.At && i.Id.CompareTo(after.Id) > 0))
+            .OrderByDescending(incident => incident.LastSeenAt).ThenBy(i => i.Id).Take(take)
             .ToListAsync(cancellationToken);
 
     public async Task<IReadOnlyList<WorkJob>> ActivateJobsAsync(string jobType, string worker, DateTime now, DateTime until, int max, CancellationToken cancellationToken)
@@ -329,11 +347,11 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
             .OrderBy(due => due.ExpiresAt).ThenBy(due => due.Id).Take(200).Select(due => due.Id).Contains(message.Id))
             .ExecuteDeleteAsync(cancellationToken);
 
-    public async Task<IReadOnlyList<WorkflowCase>> ListCasesAsync(Guid? startedBy, int take, CancellationToken cancellationToken, int offset = 0) =>
+    public async Task<IReadOnlyList<WorkflowCase>> ListCasesAsync(Guid? startedBy, int take, CancellationToken cancellationToken, WorkCursor? after = null) =>
         await db.Cases.AsNoTracking()
             .Where(@case => @case.ParentCaseId == null && (startedBy == null || @case.StartedBy == startedBy))
-            .OrderByDescending(@case => @case.StartedAt).ThenBy(@case => @case.Id)
-            .Skip(offset).Take(take)
+            .Where(c => after == null || c.StartedAt < after.At || (c.StartedAt == after.At && c.Id.CompareTo(after.Id) > 0))
+            .OrderByDescending(@case => @case.StartedAt).ThenBy(@case => @case.Id).Take(take)
             .ToListAsync(cancellationToken);
 
     public Task<bool> CompletedWorkInTreeAsync(Guid root, Guid subject, CancellationToken cancellationToken) =>
@@ -346,7 +364,7 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
     public async Task<IReadOnlyList<WorkTask>> TasksOfCaseAsync(Guid caseId, CancellationToken cancellationToken) =>
         await db.Tasks.AsNoTracking().Where(task => task.CaseId == caseId).OrderBy(task => task.CreatedAt).ToListAsync(cancellationToken);
 
-    public async Task<IReadOnlyList<WorkTask>> ListTasksAsync(TaskView view, Actor actor, int take, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<WorkTask>> ListTasksAsync(TaskView view, Actor actor, int take, CancellationToken cancellationToken, WorkCursor? after = null)
     {
         var id = actor.Id.ToString("D");
         var groups = actor.Groups.ToList();
@@ -357,6 +375,11 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
                 (candidate.Kind == CandidateKind.User && candidate.Value == id)
                 || (candidate.Kind == CandidateKind.Group && groups.Contains(candidate.Value))
                 || (candidate.Kind == CandidateKind.Permission && permissions.Contains(candidate.Value))));
+        if (after is not null)
+        {
+            tasks = tasks.Where(t => t.Priority < after.Priority || (t.Priority == after.Priority && (t.CreatedAt > after.At
+                || (t.CreatedAt == after.At && t.Id.CompareTo(after.Id) > 0))));
+        }
         var ordered = tasks.AsNoTracking().OrderByDescending(task => task.Priority).ThenBy(task => task.CreatedAt).ThenBy(task => task.Id);
         if (view == TaskView.Mine)
         {
@@ -397,8 +420,10 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
     public Task<MigrationPlan?> FindMigrationAsync(Guid id, CancellationToken cancellationToken) =>
         db.MigrationPlans.FirstOrDefaultAsync(plan => plan.Id == id, cancellationToken);
 
-    public async Task<IReadOnlyList<MigrationPlan>> ListMigrationsAsync(int take, CancellationToken cancellationToken) =>
-        await db.MigrationPlans.AsNoTracking().OrderByDescending(plan => plan.CreatedAt).Take(take).ToListAsync(cancellationToken);
+    public async Task<IReadOnlyList<MigrationPlan>> ListMigrationsAsync(int take, CancellationToken cancellationToken, WorkCursor? after = null) =>
+        await db.MigrationPlans.AsNoTracking()
+            .Where(p => after == null || p.CreatedAt < after.At || (p.CreatedAt == after.At && p.Id.CompareTo(after.Id) > 0))
+            .OrderByDescending(plan => plan.CreatedAt).ThenBy(p => p.Id).Take(take).ToListAsync(cancellationToken);
 
     public async Task<IReadOnlyList<MigrationRefusal>> ListMigrationRefusalsAsync(Guid planId, int take, CancellationToken cancellationToken) =>
         await db.MigrationRefusals.AsNoTracking().Where(refusal => refusal.PlanId == planId).OrderBy(refusal => refusal.At).Take(take).ToListAsync(cancellationToken);
@@ -487,20 +512,21 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
         return result;
     }
 
-    public async Task<IReadOnlyList<WorkTask>> ListOpenTasksAsync(string? definitionKey, string? queueCode, int take, CancellationToken cancellationToken) =>
+    public async Task<IReadOnlyList<WorkTask>> ListOpenTasksAsync(string? definitionKey, string? queueCode, int take, CancellationToken cancellationToken, WorkCursor? after = null) =>
         await db.Tasks.AsNoTracking()
             .Where(task => (task.Status == WorkTaskStatus.Ready || task.Status == WorkTaskStatus.Reserved || task.Status == WorkTaskStatus.Suspended)
                 && (definitionKey == null || task.DefinitionKey == definitionKey)
                 && (queueCode == null || task.QueueCode == queueCode))
-            .OrderByDescending(task => task.Priority).ThenBy(task => task.CreatedAt)
+            .Where(t => after == null || t.Priority < after.Priority || (t.Priority == after.Priority && (t.CreatedAt > after.At
+                || (t.CreatedAt == after.At && t.Id.CompareTo(after.Id) > 0))))
+            .OrderByDescending(task => task.Priority).ThenBy(task => task.CreatedAt).ThenBy(t => t.Id)
             .Take(take)
             .ToListAsync(cancellationToken);
 
     public async Task<IReadOnlyList<(string DefinitionKey, string Scope, string QueueCode, int Ready, int Held)>> QueueCountsAsync(CancellationToken cancellationToken) =>
         [.. (await db.Tasks.AsNoTracking()
             .Where(task => task.QueueCode != null && (task.Status == WorkTaskStatus.Ready || task.Status == WorkTaskStatus.Reserved))
-            .Join(db.Cases, task => task.CaseId, c => c.Id, (task, c) => new { task, c.DefinitionId })
-            .Join(db.Definitions, row => row.DefinitionId, d => d.Id, (row, d) => new { row.task, d.Scope })
+            .Join(db.Cases, task => task.CaseId, c => c.Id, (task, c) => new { task, c.Scope })
             .GroupBy(row => new { row.task.DefinitionKey, row.Scope, row.task.QueueCode }, row => row.task)
             .Select(group => new
             {
@@ -627,8 +653,11 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
         }
     }
 
-    public async Task<IReadOnlyList<Setting>> ListSettingsAsync(CancellationToken cancellationToken) =>
-        await db.Settings.AsNoTracking().OrderBy(setting => setting.Owner).ThenBy(setting => setting.Key).ThenBy(setting => setting.Scope).ToListAsync(cancellationToken);
+    public async Task<IReadOnlyList<Setting>> ListSettingsAsync(CancellationToken cancellationToken, string? owner = null, CatalogCursor? after = null, int? take = null) =>
+        await db.Settings.AsNoTracking().Where(s => owner == null || s.Owner == owner)
+            .Where(s => after == null || string.Compare(s.Owner, after.First) > 0 || (s.Owner == after.First &&
+                (string.Compare(s.Key, after.Second) > 0 || (s.Key == after.Second && string.Compare(s.Scope, after.Third) > 0))))
+            .OrderBy(s => s.Owner).ThenBy(s => s.Key).ThenBy(s => s.Scope).Take(take ?? int.MaxValue).ToListAsync(cancellationToken);
 
     public Task<Setting?> FindSettingAsync(string owner, string key, string scope, CancellationToken cancellationToken) =>
         db.Settings.FirstOrDefaultAsync(setting => setting.Owner == owner && setting.Key == key && setting.Scope == scope, cancellationToken);
@@ -637,8 +666,10 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
 
     public void Remove(Setting setting) => db.Settings.Remove(setting);
 
-    public async Task<IReadOnlyList<CalendarRecord>> ListCalendarsAsync(CancellationToken cancellationToken) =>
-        await db.Calendars.AsNoTracking().OrderBy(calendar => calendar.Owner).ThenBy(calendar => calendar.Code).ToListAsync(cancellationToken);
+    public async Task<IReadOnlyList<CalendarRecord>> ListCalendarsAsync(CancellationToken cancellationToken, CatalogCursor? after = null, int? take = null) =>
+        await db.Calendars.AsNoTracking()
+            .Where(c => after == null || string.Compare(c.Owner, after.First) > 0 || (c.Owner == after.First && string.Compare(c.Code, after.Second) > 0))
+            .OrderBy(c => c.Owner).ThenBy(c => c.Code).Take(take ?? int.MaxValue).ToListAsync(cancellationToken);
 
     public Task<CalendarRecord?> FindCalendarAsync(string owner, string code, CancellationToken cancellationToken) =>
         db.Calendars.FirstOrDefaultAsync(calendar => calendar.Owner == owner && calendar.Code == code, cancellationToken);

@@ -83,6 +83,9 @@ public static class WorkflowEndpoints
                 Ok(await service.DiffAsync(id, otherId, ct)))
             .WithName("DiffDefinitions").WithSummary("Compare the fields of two definition documents")
             .RequirePermission(WorkflowPermissions.DefinitionsRead);
+        definitions.MapGet("/page", async (string? cursor, int? pageSize, DefinitionService service, CancellationToken ct) =>
+                Ok(await service.PageAsync(cursor, pageSize ?? 50, ct)))
+            .WithName("PageWorkflowDefinitions").RequirePermission(WorkflowPermissions.DefinitionsRead);
         definitions.MapGet("/", async (DefinitionService service, CancellationToken ct) => TypedResults.Ok(await service.ListAsync(ct)))
             .WithName("ListDefinitions").WithSummary("List the definition versions")
             .RequirePermission(WorkflowPermissions.DefinitionsRead);
@@ -128,6 +131,9 @@ public static class WorkflowEndpoints
             .WithName("ListCases").WithSummary("List the cases the caller may read, newest first")
             .WithDescription("A caller reads the cases they started, the ones they have or had a task in, the ones a definition's access lets them read, and with Workflow.Cases.ReadAll every case.")
             .RequirePermission(WorkflowPermissions.CasesRead);
+        cases.MapGet("/page", async (bool? mine, string? cursor, int? pageSize, CaseService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.PageAsync(user.UserId, mine == true, cursor, pageSize ?? 50, ct)))
+            .WithName("PageWorkflowCases").RequirePermission(WorkflowPermissions.CasesRead);
         cases.MapGet("/{id:guid}", async (Guid id, CaseService service, ICurrentUser user, CancellationToken ct) =>
                 Ok(await service.GetAsync(id, user.UserId, ct)))
             .WithName("GetCase").WithSummary("A case with its step, variables, open tasks and the actions the caller may take")
@@ -177,6 +183,10 @@ public static class WorkflowEndpoints
                     string.Equals(view, "available", StringComparison.OrdinalIgnoreCase) ? TaskView.Available : TaskView.Mine, user.RequiredUserId, take ?? 50, ct)))
             .WithName("ListTasks").WithSummary("The caller's tasks, most urgent first")
             .RequirePermission(WorkflowPermissions.TasksWork);
+        tasks.MapGet("/page", async (string? view, string? cursor, int? pageSize, TaskService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.PageAsync(string.Equals(view, "available", StringComparison.OrdinalIgnoreCase) ? TaskView.Available : TaskView.Mine,
+                    user.RequiredUserId, cursor, pageSize ?? 50, ct)))
+            .WithName("PageWorkflowTasks").RequirePermission(WorkflowPermissions.TasksWork);
         tasks.MapGet("/{id:guid}", async (Guid id, TaskService service, ICurrentUser user, CancellationToken ct) =>
                 Ok(await service.GetAsync(id, user.RequiredUserId, ct)))
             .WithName("GetTask").WithSummary("A task with the actions the caller may take on it")
@@ -207,6 +217,9 @@ public static class WorkflowEndpoints
             .WithName("ReassignTask").WithSummary("Give a task to a person, or back to its candidates; a reason is required")
             .RequirePermission(WorkflowPermissions.TasksAdminister);
 
+        tasks.MapGet("/administer/page", async (string? definitionKey, string? queue, string? cursor, int? pageSize, TaskService service, CancellationToken ct) =>
+                Ok(await service.OpenPageAsync(definitionKey, queue, cursor, pageSize ?? 50, ct)))
+            .WithName("PageOpenWorkflowTasks").RequirePermission(WorkflowPermissions.TasksAdminister);
         tasks.MapGet("/administer", async (
                 [Description("Only the tasks of this definition.")] string? definitionKey,
                 [Description("Only the tasks of this queue of the definition.")] string? queue,
@@ -216,12 +229,18 @@ public static class WorkflowEndpoints
             .WithName("ListOpenTasks").WithSummary("Every open task, the most urgent first: for who administers tasks")
             .RequirePermission(WorkflowPermissions.TasksAdminister);
 
-        v1.MapGet("/queues", async (TaskService service, CancellationToken ct) => TypedResults.Ok(await service.QueuesAsync(ct)))
+        v1.MapGet("/queues/page", async (string? scope, string? cursor, int? pageSize, TaskService service, ICurrentUser user, CancellationToken ct) =>
+                Ok(await service.QueuesPageAsync(user.RequiredUserId, scope, cursor, pageSize ?? 50, ct)))
+            .WithName("PageWorkflowQueues").RequirePermission(WorkflowPermissions.TasksWork, WorkflowPermissions.TasksAdminister);
+        v1.MapGet("/queues", async (string? scope, TaskService service, ICurrentUser user, CancellationToken ct) =>
+                TypedResults.Ok(await service.QueuesAsync(user.RequiredUserId, scope, ct)))
             .WithTags("Tasks")
-            .WithName("ListQueues").WithSummary("The queues of the published definitions, with what waits in each and what is held")
-            .RequirePermission(WorkflowPermissions.TasksAdminister);
+            .WithName("ListQueues").WithSummary("The caller's queues with ready and held counts per scope")
+            .RequirePermission(WorkflowPermissions.TasksWork, WorkflowPermissions.TasksAdminister);
 
         var operations = v1.MapGroup("/operations").WithTags("Operations");
+        operations.MapGet("/status", async (OperationsService service, CancellationToken ct) => TypedResults.Ok(await service.StatusAsync(ct)))
+            .WithName("WorkflowOperationsStatus").RequirePermission(WorkflowPermissions.OperationsRead);
         operations.MapGet("/rounds", (OperationsService service) => TypedResults.Ok(service.Rounds()))
             .WithName("ListRounds").WithSummary("The background rounds of the service and how often each is meant to run")
             .RequirePermission(WorkflowPermissions.OperationsRead);
@@ -236,6 +255,9 @@ public static class WorkflowEndpoints
         migrations.MapGet("/", async (int? take, MigrationService service, CancellationToken ct) => TypedResults.Ok(await service.ListAsync(take ?? 50, ct)))
             .WithName("ListMigrations").WithSummary("The plans that move running cases to another version, the newest first")
             .RequirePermission(WorkflowPermissions.OperationsRead);
+        migrations.MapGet("/page", async (string? cursor, int? pageSize, MigrationService service, CancellationToken ct) =>
+                Ok(await service.PageAsync(cursor, pageSize ?? 50, ct)))
+            .WithName("PageWorkflowMigrations").RequirePermission(WorkflowPermissions.OperationsRead);
         migrations.MapGet("/{id:guid}", async (Guid id, MigrationService service, CancellationToken ct) => Ok(await service.GetAsync(id, ct)))
             .WithName("GetMigration").WithSummary("A plan: how far it came, and the cases it refused with the reason")
             .RequirePermission(WorkflowPermissions.OperationsRead);
@@ -257,6 +279,9 @@ public static class WorkflowEndpoints
             .RequirePermission(WorkflowPermissions.OperationsManage);
 
         var incidents = v1.MapGroup("/incidents").WithTags("Operations");
+        incidents.MapGet("/page", async (Guid? caseId, bool? all, string? cursor, int? pageSize, OperationsService service, CancellationToken ct) =>
+                Ok(await service.IncidentsPageAsync(caseId, all == true, cursor, pageSize ?? 50, ct)))
+            .WithName("PageWorkflowIncidents").RequirePermission(WorkflowPermissions.OperationsRead);
         incidents.MapGet("/", async (Guid? caseId, bool? all, int? take, OperationsService service, CancellationToken ct) =>
                 TypedResults.Ok(await service.IncidentsAsync(caseId, all ?? false, take, ct)))
             .WithName("ListIncidents").WithSummary("The open incidents, the newest first; with all=true the closed ones too")
@@ -331,6 +356,9 @@ public static class WorkflowEndpoints
             .RequirePermission(WorkflowPermissions.DirectoryManage);
 
         var settings = v1.MapGroup("/settings").WithTags("Administration");
+        settings.MapGet("/page", async (string? owner, string? cursor, int? pageSize, AdministrationService service, CancellationToken ct) =>
+                Ok(await service.SettingsPageAsync(owner, cursor, pageSize ?? 50, ct)))
+            .WithName("PageWorkflowSettings").RequirePermission(WorkflowPermissions.SettingsManage);
         settings.MapGet("/", async (string? owner, AdministrationService service, CancellationToken ct) =>
                 TypedResults.Ok(await service.SettingsAsync(owner, ct)))
             .WithName("ListSettings").WithSummary("The settings the definitions read by key")
@@ -346,6 +374,9 @@ public static class WorkflowEndpoints
             .RequirePermission(WorkflowPermissions.SettingsManage);
 
         var calendars = v1.MapGroup("/calendars").WithTags("Administration");
+        calendars.MapGet("/page", async (string? cursor, int? pageSize, AdministrationService service, CancellationToken ct) =>
+                Ok(await service.CalendarsPageAsync(cursor, pageSize ?? 50, ct)))
+            .WithName("PageWorkflowCalendars").RequirePermission(WorkflowPermissions.SettingsManage);
         calendars.MapGet("/", async (AdministrationService service, CancellationToken ct) => TypedResults.Ok(await service.CalendarsAsync(ct)))
             .WithName("ListCalendars").WithSummary("The calendars deadlines in business time are counted on")
             .RequirePermission(WorkflowPermissions.SettingsManage);

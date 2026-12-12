@@ -1,4 +1,5 @@
 using BB.Domain;
+using BB.Application.Paging;
 using Workflow.Application.Cases;
 using Workflow.Application.Models;
 using Workflow.Application.Ports;
@@ -14,6 +15,8 @@ namespace Workflow.Application.Features;
 public sealed class OperationsService(IBackgroundRounds rounds, IWorkflowStore store, CaseRunner runner)
 {
     public const int MaxIncidents = 200;
+
+    public Task<OperationsStatusDto> StatusAsync(CancellationToken cancellationToken) => store.OperationsStatusAsync(runner.Now, cancellationToken);
 
     public IReadOnlyList<RoundDto> Rounds() =>
         [.. rounds.Rounds.Select(round => new RoundDto(round.Name, round.EverySeconds, round.Summary))];
@@ -32,6 +35,14 @@ public sealed class OperationsService(IBackgroundRounds rounds, IWorkflowStore s
     /// <summary>The incidents, the newest first: the open ones, or every one.</summary>
     public async Task<IReadOnlyList<IncidentDto>> IncidentsAsync(Guid? caseId, bool all, int? take, CancellationToken cancellationToken) =>
         [.. (await store.ListIncidentsAsync(caseId, !all, Math.Clamp(take ?? 50, 1, MaxIncidents), cancellationToken)).Select(IncidentDto.Of)];
+
+    public async Task<Result<CursorPage<IncidentDto>>> IncidentsPageAsync(Guid? caseId, bool all, string? cursor, int size, CancellationToken cancellationToken)
+    {
+        var view = all ? "incidents.all" : "incidents.open";
+        if (!WorkCursor.TryRead(cursor, view, size, out var after)) return WorkCursor.Invalid;
+        var rows = await store.ListIncidentsAsync(caseId, !all, size + 1, cancellationToken, after);
+        return WorkCursor.Page(rows.Select(IncidentDto.Of).ToList(), size, view, i => new WorkCursor(i.LastSeenAtUtc, i.Id));
+    }
 
     /// <summary>An operator says the cause of an incident is gone: the engine tries again what the incident stopped.</summary>
     public async Task<Result> ResolveIncidentAsync(Guid incidentId, Guid? by, CancellationToken cancellationToken)

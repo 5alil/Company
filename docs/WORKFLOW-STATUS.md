@@ -39,7 +39,7 @@ Review round 1 (2026-12-11, an outside reviewer on the code of `68c494b`) found 
 | 24 | Voting (several people on one step) | ❌ | Review round 1: F-004: a committee named by a group becomes one ordinary task; a person can vote twice after an escalation. |
 | 25 | Escalation (notify, reassign, move) | ⚠️ | Offsets count working hours where the step uses business time, see 28 Review round 1: F-004; also F-010. |
 | 26 | Delegate and reassign | ✅ | Review round 1: see F-011: the recipient is not checked. |
-| 27 | Automatic distribution, retain, queue endpoints | ⚠️ | Oracle enforces capacity across writers. OracleRecoveryTests covers competing claims and absence return versus holder completion. Complete the caller-scoped queue read contract. |
+| 27 | Automatic distribution, retain, queue endpoints | ⚠️ | Oracle enforces capacity across writers. OracleRecoveryTests covers competing claims and absence return versus holder completion. Worker queue views apply directory membership to the case scope. Administrative views include every queue. |
 | 28 | Business calendars (working hours) | ⚠️ | `PUT /v1/calendars/{owner}/{code}`; task deadlines, escalation offsets, timer transitions and suspend/resume count working hours Review round 1: F-010: a business day counts as 24 working hours; hours are right. |
 | 29 | Durations from settings, settings endpoints | ✅ | `PUT /v1/settings/{owner}/{key}?scope=`; also `settings.<key>` in conditions Review round 1: a duration in days has the defect of point 28. |
 | 30 | Notify effect on actions | ⚠️ | A group among the recipients is sent as its people, one by one Review round 1: F-021. |

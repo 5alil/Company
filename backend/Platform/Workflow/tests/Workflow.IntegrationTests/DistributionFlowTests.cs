@@ -141,7 +141,8 @@ public sealed class DistributionFlowTests : IAsyncLifetime
         Assert.Equal(0, await Rounds().DistributeAsync(default));
         Assert.Equal(WorkflowErrors.Task.CapacityReached, Assert.Single((await In(services => services.GetRequiredService<TaskService>().ClaimAsync(waiting.Id, Badr, default))).Errors));
 
-        var queue = Assert.Single(await In(services => services.GetRequiredService<TaskService>().QueuesAsync(default)), row => row.Code == "INTAKE");
+        var queue = Assert.Single(await In(services => services.GetRequiredService<TaskService>().QueuesAsync(Ali, null, default)), row => row.Code == "INTAKE");
+        Assert.Empty(await In(services => services.GetRequiredService<TaskService>().QueuesAsync(Guid.NewGuid(), null, default)));
         Assert.Equal(("buying.intake", "ShortestQueue", 2, 1, 6), (queue.DefinitionKey, queue.Distribution, queue.CapacityPerPerson, queue.Ready, queue.Held));
         Assert.Equal(7, (await In(services => services.GetRequiredService<TaskService>().OpenAsync("buying.intake", "INTAKE", 50, default))).Count);
         Assert.Empty(await In(services => services.GetRequiredService<TaskService>().OpenAsync("buying.intake", "NOWHERE", 50, default)));

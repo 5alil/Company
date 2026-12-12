@@ -145,10 +145,22 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner, ICaller
     /// </summary>
     public async Task<IReadOnlyList<CaseSummaryDto>> ListAsync(Guid? reader, bool mine, int take, CancellationToken cancellationToken)
     {
-        take = Math.Clamp(take, 1, 200);
+        return await ReadCasesAsync(reader, mine, Math.Clamp(take, 1, 200), null, cancellationToken);
+    }
+
+    public async Task<Result<CursorPage<CaseSummaryDto>>> PageAsync(Guid? reader, bool mine, string? cursor, int size, CancellationToken cancellationToken)
+    {
+        var view = mine ? "cases.mine" : "cases";
+        if (!WorkCursor.TryRead(cursor, view, size, out var after)) return WorkCursor.Invalid;
+        var rows = await ReadCasesAsync(reader, mine, size + 1, after, cancellationToken);
+        return WorkCursor.Page(rows, size, view, row => new WorkCursor(row.StartedAtUtc, row.Id));
+    }
+
+    private async Task<IReadOnlyList<CaseSummaryDto>> ReadCasesAsync(Guid? reader, bool mine, int take, WorkCursor? after, CancellationToken cancellationToken)
+    {
         if (!mine && permissions.Current.Contains(ReadAllPermission))
         {
-            return [.. (await store.ListCasesAsync(null, take, cancellationToken)).Select(CaseSummaryDto.Of)];
+            return [.. (await store.ListCasesAsync(null, take, cancellationToken, after)).Select(CaseSummaryDto.Of)];
         }
 
         if (reader is not { } subject)
@@ -158,15 +170,16 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner, ICaller
 
         if (mine)
         {
-            return [.. (await store.ListCasesAsync(subject, take, cancellationToken)).Select(CaseSummaryDto.Of)];
+            return [.. (await store.ListCasesAsync(subject, take, cancellationToken, after)).Select(CaseSummaryDto.Of)];
         }
 
         var actor = await runner.ActorAsync(subject, cancellationToken);
         var result = new List<CaseSummaryDto>(take);
         const int batch = 64;
-        for (var offset = 0; result.Count < take; offset += batch)
+        while (result.Count < take)
         {
-            var roots = await store.ListCasesAsync(null, batch, cancellationToken, offset);
+            var roots = await store.ListCasesAsync(null, batch, cancellationToken, after);
+            if (roots.Count > 0) after = new WorkCursor(roots[^1].StartedAt, roots[^1].Id);
             foreach (var root in roots)
             {
                 if (await runner.LoadAsync(root.Id, null, actor, cancellationToken) is { } loaded
@@ -293,7 +306,6 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner, ICaller
             .Select(entry => KeyValuePair.Create(entry.Key, definition.FindVariable(entry.Key) is { EffectiveSensitive: true } ? DataValue.Of("***") : entry.Value))
             .ToOrderedMap();
         using var json = JsonDocument.Parse(new DataMap(variables).ToJson());
-        var taskActions = ActionsOf(onTask: true);
         return new CaseDto(
             @case.Id,
             @case.DefinitionKey,
@@ -308,7 +320,7 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner, ICaller
             @case.StartedBy,
             @case.StartedAt,
             @case.ClosedAt,
-            [.. work.Tasks.Where(task => task.IsOpen).Select(task => TaskDto.Of(task, MayWork(task, actor) ? taskActions : []) with { Decisions = Decisions(context, work, actor, task) })],
+            [.. work.Tasks.Where(task => task.IsOpen).Select(task => TaskService.DescribeTask(context, work, task, actor))],
             ActionsOf(onTask: false),
             [.. work.Timers.Where(timer => timer.IsPending).OrderBy(timer => timer.DueAt).Select(timer => new TimerDto(timer.Id, timer.Kind.ToString(), timer.Ref, timer.DueAt))],
             @case.RootCaseId,
