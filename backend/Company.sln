@@ -402,6 +402,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Integration.IntegrationTest
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Platform.Integration.Client.Tests", "Platform\Integration\tests\Platform.Integration.Client.Tests\Platform.Integration.Client.Tests.csproj", "{3D32BE4C-B809-47B6-8D32-3C70D92FDA0A}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Integration.Worker.Tests", "Platform\Integration\tests\Integration.Worker.Tests\Integration.Worker.Tests.csproj", "{B0B6AF4E-1631-4123-8588-439647B2D77E}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -1684,6 +1686,18 @@ Global
 		{3D32BE4C-B809-47B6-8D32-3C70D92FDA0A}.Release|x64.Build.0 = Release|Any CPU
 		{3D32BE4C-B809-47B6-8D32-3C70D92FDA0A}.Release|x86.ActiveCfg = Release|Any CPU
 		{3D32BE4C-B809-47B6-8D32-3C70D92FDA0A}.Release|x86.Build.0 = Release|Any CPU
+		{B0B6AF4E-1631-4123-8588-439647B2D77E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B0B6AF4E-1631-4123-8588-439647B2D77E}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B0B6AF4E-1631-4123-8588-439647B2D77E}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{B0B6AF4E-1631-4123-8588-439647B2D77E}.Debug|x64.Build.0 = Debug|Any CPU
+		{B0B6AF4E-1631-4123-8588-439647B2D77E}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{B0B6AF4E-1631-4123-8588-439647B2D77E}.Debug|x86.Build.0 = Debug|Any CPU
+		{B0B6AF4E-1631-4123-8588-439647B2D77E}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B0B6AF4E-1631-4123-8588-439647B2D77E}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B0B6AF4E-1631-4123-8588-439647B2D77E}.Release|x64.ActiveCfg = Release|Any CPU
+		{B0B6AF4E-1631-4123-8588-439647B2D77E}.Release|x64.Build.0 = Release|Any CPU
+		{B0B6AF4E-1631-4123-8588-439647B2D77E}.Release|x86.ActiveCfg = Release|Any CPU
+		{B0B6AF4E-1631-4123-8588-439647B2D77E}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -1841,5 +1855,6 @@ Global
 		{B5A2914A-6B41-4F15-8ADE-87C2C03B8CD4} = {E469556A-3FDC-178C-D230-C3273938E5AC}
 		{EF7C747C-2BA0-4C7D-B764-0C5CA624DA67} = {E469556A-3FDC-178C-D230-C3273938E5AC}
 		{3D32BE4C-B809-47B6-8D32-3C70D92FDA0A} = {E469556A-3FDC-178C-D230-C3273938E5AC}
+		{B0B6AF4E-1631-4123-8588-439647B2D77E} = {E469556A-3FDC-178C-D230-C3273938E5AC}
 	EndGlobalSection
 EndGlobal

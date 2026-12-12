@@ -13,6 +13,11 @@ export const integrationsPermissions = {
   manageSecrets: 'Integration.Secrets.Manage',
   /** Replay and cancel async requests, replay inbound messages. */
   replay: 'Integration.Messages.Replay',
+  /** Background jobs of Integration (Integration.Worker, docs/INTEGRATION-PLAN.md I9); the Jobs module uses them. */
+  jobs: {
+    view: 'Integration.Jobs.View',
+    manage: 'Integration.Jobs.Manage',
+  },
 } as const;
 
 /** Every read screen opens with View or Manage (the API accepts either). */

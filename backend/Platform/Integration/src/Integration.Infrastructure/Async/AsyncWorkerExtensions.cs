@@ -30,6 +30,9 @@ public static class AsyncWorkerExtensions
         services.AddScoped<InboundMapper>();
         services.AddScoped<InboundBatch>();
         services.AddHostedService<InboundPump>();
+
+        // integration_async_pending / integration_inbound_failed_current (§15, I9).
+        services.AddHostedService<IntegrationBacklogMonitor>();
         return services;
     }
 }

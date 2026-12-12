@@ -108,6 +108,11 @@ public static class DependencyInjection
         services.AddKafkaOutbox<IntegrationDbContext>();
         services.AddPlatformAudit(configuration, serviceName: "Integration");
 
+        // Retention (docs/INTEGRATION-PLAN.md §10, I9): the calls log, finished async requests and handled inbound
+        // messages, and the published outbox / handled inbox rows; deleted by Integration.Worker's purge jobs.
+        services.AddScoped<IIntegrationRetention, Persistence.Retention.EfIntegrationRetention>();
+        services.AddMessagePurge<IntegrationDbContext>();
+
         services.AddHostedService<IntegrationStartupCheck>();
         return services;
     }

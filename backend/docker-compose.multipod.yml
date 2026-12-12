@@ -192,8 +192,10 @@ services:
   # Integration service (docs/INTEGRATION-PLAN.md phase I2): the management API twice (a change on one replica reaches the
   # other through the Redis invalidation), the Worker twice (phase I4: both consume integration.requests.v1 in one group
   # and lease due requests with SKIP LOCKED, so no request is processed twice; phase I5: both map stored webhooks, also
-# with SKIP LOCKED) and the Gateway once (phase I5: partner webhooks; in a cluster it has its own ingress host). The INTEGRATION schema is migrated by the
-  # development run of Integration.Api (or `dotnet Integration.Api.dll --migrate`); nothing here migrates or seeds.
+  # with SKIP LOCKED; phase I9: both are job servers of the purge jobs, each recurring occurrence runs once) and the
+  # Gateway once (phase I5: partner webhooks; in a cluster it has its own ingress host). The INTEGRATION schema and its
+  # HF_ job tables are migrated by the development run of Integration.Worker (or `dotnet Integration.Worker.dll
+  # --migrate`; Integration.Api's run migrates the schema without HF_); nothing here migrates or seeds.
   # The master key is the development throwaway of appsettings.Development.json, so the rows the development run
   # encrypted stay readable; a real environment gets its keys from a Secret. Outside Development the connection's base
   # URL must be an allowed host of its connector: set the mockpartner connection to http://mockpartner:8080 to test it here.

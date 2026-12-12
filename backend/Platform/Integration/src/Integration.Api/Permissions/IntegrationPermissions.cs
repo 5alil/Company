@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Integration.Application.Features.Access;
 using Integration.Application.Features.Connections;
+using Integration.Application.Permissions;
 using Platform.Authorization.Client.Enforcement;
 using Platform.Authorization.Client.Manifest;
 
@@ -48,7 +49,14 @@ public static class IntegrationPermissions
             "تعيين أسرار الاتصالات أو استبدالها وإعادة تشفيرها، وإنشاء مفاتيح الشركاء وإلغاؤها. لا يمكن قراءة الأسرار بعد حفظها.")
         .Add(Replay, "Replay integration messages", "إعادة تشغيل رسائل التكامل",
             "Replay or cancel async requests and replay inbound messages.",
-            "إعادة تشغيل الطلبات غير المتزامنة أو إلغاؤها، وإعادة معالجة الرسائل الواردة.");
+            "إعادة تشغيل الطلبات غير المتزامنة أو إلغاؤها، وإعادة معالجة الرسائل الواردة.")
+        // Integration.Worker's background jobs (phase I9; the worker enforces them, only this API declares them).
+        .Add(IntegrationJobPermissions.JobsView, "View integration jobs", "عرض مهام التكامل",
+            "See Integration's background jobs (the purges of the calls log and history), their runs and details.",
+            "عرض المهام الخلفية للتكامل (حذف سجل الاستدعاءات والسجل القديم) وتشغيلاتها وتفاصيلها.")
+        .Add(IntegrationJobPermissions.JobsManage, "Manage integration jobs", "إدارة مهام التكامل",
+            "Run Integration's background jobs now or later, pause and resume them, retry and cancel runs.",
+            "تشغيل المهام الخلفية للتكامل الآن أو لاحقًا، وإيقافها مؤقتًا واستئنافها، وإعادة محاولة التشغيلات وإلغاؤها.");
 
     /// <summary>What <paramref name="user"/> may do anywhere in the management API, for the DTOs' <c>actions</c>.</summary>
     public static IntegrationAccess IntegrationAccessOf(IPermissionChecker checker, ClaimsPrincipal user)

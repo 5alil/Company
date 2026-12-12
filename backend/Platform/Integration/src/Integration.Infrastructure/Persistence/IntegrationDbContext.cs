@@ -1,4 +1,6 @@
 using BB.Infrastructure.Idempotency;
+using BB.Infrastructure.Jobs;
+using BB.Jobs.History;
 using BB.Messaging.Inbox;
 using BB.Messaging.Outbox;
 using Integration.Domain.AsyncRequests;
@@ -8,6 +10,7 @@ using Integration.Domain.Connections;
 using Integration.Domain.InboundMessages;
 using Integration.Domain.Partners;
 using Integration.Domain.Secrets;
+using Integration.Infrastructure.Jobs;
 using Microsoft.EntityFrameworkCore;
 
 namespace Integration.Infrastructure.Persistence;
@@ -44,5 +47,11 @@ public sealed class IntegrationDbContext(DbContextOptions<IntegrationDbContext> 
         modelBuilder.ApplyConfiguration(new OutboxMessageConfiguration());
         modelBuilder.ApplyConfiguration(new OutboxLockConfiguration());
         modelBuilder.ApplyConfiguration(new IdempotencyRecordConfiguration());
+
+        // Background jobs of Integration.Worker (docs/BACKGROUND-JOBS-PLAN.md D9-D11, docs/INTEGRATION-PLAN.md I9): run
+        // history (JOB_RUNS, JOB_RUN_EVENTS), paused schedules (JOB_SCHEDULES), operator submissions (JOB_SUBMISSIONS) and
+        // one JOB_LOCK row per non-concurrent job. Part of the normal Integration migrations.
+        modelBuilder.ApplyJobHistory();
+        modelBuilder.ApplyConfiguration(new JobLockConfiguration(IntegrationJobs.LockNames));
     }
 }

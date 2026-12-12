@@ -1,28 +1,25 @@
-using BB.Infrastructure.Health;
-using BB.Observability;
-using Integration.Application;
-using Integration.Connectors.Abstractions.Registration;
-using Integration.Connectors.MockPartner;
-using Integration.Infrastructure;
-using Integration.Infrastructure.Async;
-using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Integration.Worker;
 
-// Integration.Worker (docs/INTEGRATION-PLAN.md D21): the consumer of integration.requests.v1 and the retry pump (phase I4),
-// the inbound pump (I5: stored partner webhooks → integration.inbound.<capability>.v1); it also publishes the Integration outbox (async results). Health, readiness, the connector
-// registry and the start-up checks as in I2.
+// Integration.Worker (docs/INTEGRATION-PLAN.md D21): the consumer of integration.requests.v1 and the retry pump (I4), the
+// inbound pump (I5), the Integration outbox publisher, and the purge jobs on BB.Jobs with their management API (I9).
 var builder = WebApplication.CreateBuilder(args);
-builder.AddPlatformObservability("integration-worker");
-
-builder.Services.AddConnector<MockPartnerConnector>();
-builder.Services.AddIntegrationApplication(enforceAllowedHosts: !builder.Environment.IsDevelopment());
-builder.Services.AddIntegrationInfrastructure(builder.Configuration);
-builder.Services.AddIntegrationAsyncWorker(builder.Configuration);
+builder.AddIntegrationWorker();
 
 var app = builder.Build();
-app.UsePlatformObservability();
 
-// Liveness and readiness only (Oracle reachable); no other endpoint yet. Migrations belong to Integration.Api.
-app.MapGet("/health", () => TypedResults.Ok(new { status = "ok", service = "integration-worker" }));
-app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = check => check.Tags.Contains(PlatformHealth.ReadinessTag) });
+// `dotnet Integration.Worker.dll --migrate`: the INTEGRATION EF migrations, then the HF_ objects, and exit. The Helm chart
+// runs it as the worker release's pre-install/pre-upgrade Job, after integration-api's release.
+if (args.Contains("--migrate", StringComparer.Ordinal))
+{
+    await app.Services.MigrateAsync();
+    return;
+}
 
+if (app.Environment.IsDevelopment())
+{
+    // Dev convenience, like Integration.Api: bring the schema and the job storage up to date on start.
+    await app.Services.MigrateAsync();
+}
+
+app.UseIntegrationWorker();
 app.Run();

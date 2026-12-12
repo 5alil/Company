@@ -532,6 +532,13 @@ spec:
           name: integration.requests.v1
           patternType: literal
         operations: [Read, Describe]
+      # Phase I9: the job management API enforces Integration.Jobs.* from the permission snapshot (own consumer group,
+      # integration-worker-<pod>, as every worker).
+      - resource:
+          type: topic
+          name: authz.effective-permissions.v1
+          patternType: literal
+        operations: [Read, Describe]
       - resource:
           type: group
           name: integration-service

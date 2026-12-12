@@ -10,6 +10,11 @@
     <!-- Connectors are compiled into the hosts (docs/INTEGRATION-PLAN.md D5); only the three hosts may reference them. -->
     <ProjectReference Include="..\Integration.Connectors.MockPartner\Integration.Connectors.MockPartner.csproj" />
     <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Observability\BB.Observability.csproj" />
+    <!-- Purge jobs and their management API (docs/INTEGRATION-PLAN.md I9, docs/BACKGROUND-JOBS-PLAN.md §5). -->
+    <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Jobs\BB.Jobs.csproj" />
+    <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Web\BB.Web.csproj" />
+    <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Security\BB.Security.csproj" />
+    <ProjectReference Include="..\..\..\Authorization\src\Platform.Authorization.Client\Platform.Authorization.Client.csproj" />
   </ItemGroup>
 
 </Project>

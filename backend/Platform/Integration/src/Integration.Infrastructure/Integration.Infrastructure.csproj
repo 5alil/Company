@@ -28,6 +28,9 @@
     <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Caching\BB.Caching.csproj" />
     <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Infrastructure\BB.Infrastructure.csproj" />
     <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Messaging\BB.Messaging.csproj" />
+    <!-- Job definitions and the JOB_* tables of IntegrationDbContext (docs/INTEGRATION-PLAN.md I9, as Sales and Inventory);
+         Hangfire itself is used by Integration.Worker only. -->
+    <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Jobs\BB.Jobs.csproj" />
     <!-- Error ids of failed connection tests (docs/LOGGING-PLAN.md §6). -->
     <ProjectReference Include="..\..\..\..\BuildingBlocks\BB.Observability\BB.Observability.csproj" />
     <ProjectReference Include="..\..\..\Audit\src\Platform.Audit.Client\Platform.Audit.Client.csproj" />

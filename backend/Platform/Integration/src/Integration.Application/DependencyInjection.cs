@@ -17,6 +17,7 @@ using Integration.Application.Features.Connections.Queries.GetEffectiveConnectio
 using Integration.Application.Features.Connections.Queries.ListConnections;
 using Integration.Application.Features.Connectors.Queries.ListConnectors;
 using Integration.Application.Features.Invoke;
+using Integration.Application.Features.Maintenance;
 using Integration.Application.Features.Secrets.Commands.ReEncryptSecrets;
 using Integration.Contracts.V1;
 using Integration.Application.Features.Inbound;
@@ -34,6 +35,10 @@ public static class DependencyInjection
         services.AddSingleton(new IntegrationApplicationOptions { EnforceAllowedHosts = enforceAllowedHosts });
 
         services.AddScoped<ListConnectorsQueryHandler>();
+        // Retention use cases, run by Integration.Worker's purge jobs (phase I9).
+        services.AddScoped<PurgeCallsCommandHandler>();
+        services.AddScoped<PurgeHistoryCommandHandler>();
+        services.AddScoped<PurgeMessagesCommandHandler>();
         services.AddScoped<ListConnectionsQueryHandler>();
         services.AddScoped<GetConnectionQueryHandler>();
         services.AddScoped<GetEffectiveConnectionQueryHandler>();
