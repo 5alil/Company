@@ -231,6 +231,7 @@ public static class CaseEngine
                 return WorkflowErrors.Task.NotCandidate;
             }
 
+            if (comment?.Length > 2000) return WorkflowErrors.Action.InputsInvalid with { Field = "comment" };
             if (!run.Admits(task, to)) return WorkflowErrors.Task.CapacityReached;
             task.DelegatedBy = actor.Id;
             run.Hand(task, to, HistoryKind.TaskDelegated, "Delegated", comment);
@@ -255,7 +256,7 @@ public static class CaseEngine
                 return WorkflowErrors.Task.Closed;
             }
 
-            if (string.IsNullOrWhiteSpace(reason))
+            if (string.IsNullOrWhiteSpace(reason) || reason.Length > 2000)
             {
                 return WorkflowErrors.Action.InputsInvalid with { Field = "reason" };
             }
@@ -444,6 +445,7 @@ public static class CaseEngine
                 return WorkflowErrors.Case.NotRoot;
             }
 
+            if (reason.Length > 2000) return WorkflowErrors.Action.InputsInvalid with { Field = "reason" };
             run.CancelBy(reason);
             return Result.Success();
         });
@@ -465,7 +467,7 @@ public static class CaseEngine
                 return WorkflowErrors.Case.NotRoot;
             }
 
-            if (string.IsNullOrWhiteSpace(reason))
+            if (string.IsNullOrWhiteSpace(reason) || reason.Length > 2000)
             {
                 return WorkflowErrors.Action.InputsInvalid with { Field = "reason" };
             }
@@ -501,6 +503,7 @@ public static class CaseEngine
                 return WorkflowErrors.Case.NotSuspended;
             }
 
+            if (reason?.Length > 2000) return WorkflowErrors.Action.InputsInvalid with { Field = "reason" };
             var members = work.Tree().Where(member => member.Case.Status == CaseStatus.Suspended).ToList();
             foreach (var member in members)
             {
@@ -529,7 +532,7 @@ public static class CaseEngine
                 return WorkflowErrors.Case.Closed;
             }
 
-            if (string.IsNullOrWhiteSpace(reason))
+            if (string.IsNullOrWhiteSpace(reason) || reason.Length > 2000)
             {
                 return WorkflowErrors.Action.InputsInvalid with { Field = "reason" };
             }
@@ -845,6 +848,9 @@ public static class CaseEngine
             {
                 return WorkflowErrors.Job.LeaseLost;
             }
+
+            if (errorCode.Length > 100) return WorkflowErrors.Action.InputsInvalid with { Field = "errorCode" };
+            if (message?.Length > 2000) return WorkflowErrors.Action.InputsInvalid with { Field = "message" };
 
             // Nothing is being attempted, or an outcome waits already: one more failure changes nothing.
             if (job.Status is WorkJobStatus.Incident or WorkJobStatus.Waiting || job.Parked is not null)
@@ -2168,7 +2174,7 @@ public static class CaseEngine
             }
 
             var scope = Scope();
-            return string.Concat(template.Parts.Select(part => part switch
+            var title = string.Concat(template.Parts.Select(part => part switch
             {
                 TitleText plain => plain.Text,
                 TitlePlaceholder placeholder when IsSensitive(placeholder.Path) => string.Empty,
@@ -2180,6 +2186,8 @@ public static class CaseEngine
                 },
                 _ => string.Empty,
             }));
+            if (title.Length > 2000) throw new EngineDataException("The rendered task title exceeds 2000 characters.", "ValueInvalid");
+            return title;
         }
 
         // ---- data -----------------------------------------------------------------------------------------------

@@ -141,6 +141,21 @@ public sealed class CaseEngineTests
     }
 
     [Fact]
+    public void cancellation_checks_the_history_text_limit_before_changing_work()
+    {
+        var context = Context();
+        var work = Start(context, 500);
+        var version = work.Case.Version;
+        var events = work.Facts.Count;
+        var refused = CaseEngine.Cancel(context, work, new string('x', 2001), Requester);
+        Assert.Equal("reason", Assert.Single(refused.Errors).Field);
+        Assert.Equal(CaseStatus.Running, work.Case.Status);
+        Assert.Equal(version, work.Case.Version);
+        Assert.Equal(events, work.Facts.Count);
+        Assert.True(CaseEngine.Cancel(context, work, new string('x', 2000), Requester).IsSuccess);
+    }
+
+    [Fact]
     public void nested_calls_reach_the_configured_depth_limit()
     {
         const string document = """

@@ -33,6 +33,7 @@ public sealed class MessageService(IWorkflowStore store, CaseRunner runner, Work
     public async Task<Result<DeliveryDto>> DeliverAsync(MessageInput input, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(input);
+        if (input.Scope?.Length is 0 or > 100) return WorkflowErrors.Message.PayloadInvalid with { Field = "scope" };
         var requestKey = "msg:" + input.MessageId.ToString("D");
         if (await store.WasAppliedAsync(requestKey, cancellationToken))
         {

@@ -343,6 +343,8 @@ public sealed class DirectoryService(IWorkflowStore store, CaseRunner runner)
             return Result.Failure(WorkflowErrors.Client.Unknown);
         }
 
+        if (person.DisplayName?.Length > 200) return Result.Failure(WorkflowErrors.Action.InputsInvalid with { Field = "displayName" });
+        if (person.Groups.Any(group => group.Scope is not { Length: >= 1 and <= 100 })) return Result.Failure(WorkflowErrors.Action.InputsInvalid with { Field = "scope" });
         if (person.Groups.Any(group => !DefinitionFormats.IsCode(group.Code)) || person.Managers.Any(manager => !DefinitionFormats.IsCode(manager.Relation) && !DefinitionFormats.IsWord(manager.Relation)))
         {
             return Result.Failure(WorkflowErrors.Person.NotFound with { Type = ErrorType.Validation, Message = "A group code or a relation is not valid." });

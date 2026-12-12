@@ -44,6 +44,7 @@ public sealed class CaseService(IWorkflowStore store, CaseRunner runner, ICaller
         using var measurement = WorkflowMeasurements.MeasureTrigger();
         ArgumentNullException.ThrowIfNull(input);
         var scope = input.Scope ?? Definition.DefaultScope;
+        if (scope.Length is < 1 or > 100) return WorkflowErrors.Action.InputsInvalid with { Field = "scope" };
         var definition = input.Version is { } version
             ? await FindStartVersionAsync(input.DefinitionKey, scope, version, cancellationToken)
             : await store.FindLiveDefinitionAsync(input.DefinitionKey, scope, cancellationToken)

@@ -175,6 +175,7 @@ function publish(document, name) {
   const errors = r.json().findings.filter((f) => f.severity === 'Error');
   if (errors.length) stop(`${name}: ${JSON.stringify(errors).slice(0, 600)}`);
   const definition = r.json().definition;
+  if (definition.status === 'Published') return definition.version;
   r = wf('POST', `/v1/definitions/${definition.id}/publish`, { version: definition.rowVersion }, uuid());
   if (r.status !== 200) stop(`${name}: publish ${brief(r)}`);
   return definition.version;
@@ -230,8 +231,12 @@ export default function () {
   r = wf('POST', '/v1/definitions', { document: DOCUMENT }, importKey);
   ok(r.status === 200 && r.json().definition.id === definition.id && r.headers['Idempotent-Replayed'] === 'true',
     'the same Idempotency-Key answers the first response again', brief(r));
-  r = wf('POST', `/v1/definitions/${definition.id}/publish`, { version: definition.rowVersion }, uuid());
-  ok(r.status === 200 && r.json().status === 'Published', `definition published (version ${definition.version})`, brief(r));
+  if (definition.status === 'Published') {
+    ok(true, `existing published definition reused (version ${definition.version})`);
+  } else {
+    r = wf('POST', `/v1/definitions/${definition.id}/publish`, { version: definition.rowVersion }, uuid());
+    ok(r.status === 200 && r.json().status === 'Published', `definition published (version ${definition.version})`, brief(r));
+  }
 
   const run = Date.now().toString(36);
 
