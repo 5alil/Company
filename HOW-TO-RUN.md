@@ -434,6 +434,41 @@ PodDisruptionBudget on:
 5. Kibana shows request lines from `web-bff` and the service with the same trace id.
 6. Grafana's **Company services** dashboard shows every service; no alert is firing.
 
+### 3.9 Integration screens in a browser (once, before the first production release)
+
+The Integration service (phases I3–I8) was tested through its APIs and with the live suite against real Oracle, Kafka
+and Redis (46/46). Its screens were **never** walked through in a browser, because no one could sign in during the
+build. Do it once, before the first production release, then after big changes to `frontend/src/modules/integrations`.
+
+**Who.** Platform Administrator has none of the `Integration.*` permissions. Create a role with:
+
+- `Integration.Connections.View` and `Integration.Connections.Manage`;
+- `Integration.Secrets.Manage`;
+- `Integration.Payloads.View`;
+- `Integration.Messages.Replay`;
+- `Integration.Jobs.View` and `Integration.Jobs.Manage`.
+
+Give it to a test user.
+
+**Where.**
+
+- On a developer machine (§2) with **MockPartner** (:5099), Integration.Api, Integration.Worker,
+  Integration.Gateway, Sales and Sales.Worker running: every step below.
+- On staging, MockPartner does not exist (Development and CI only). There, do steps 1–3 and 7 against the partner's
+  sandbox connection.
+
+| # | Do | Expect |
+|---|---|---|
+| 1 | Administration → **Integrations**: the overview | Every connection with its state and recent outcomes; nothing in an error state you cannot explain |
+| 2 | Open a connection, change a setting (e.g. the timeout), save; set a secret | The setting is saved; the secret is accepted and **never shown again** (write-only). A user without `Integration.Secrets.Manage` cannot set it |
+| 3 | **Disable** the connection, then create a Sales customer with a tax number; **enable** it and try again | While disabled, the tax number cannot be verified (outcome `Disabled`), and the change is seen by every Integration pod within about a second. Enabled, the customer is saved as verified |
+| 4 | The connection's **Calls** | The `Verify` call with outcome `Success`, its duration and call id; the payload only with `Integration.Payloads.View`, with secrets masked |
+| 5 | **Async requests** after saving the verified customer | The CRM upsert goes `Pending` → `Succeeded`; the customer shows its CRM id |
+| 6 | Mock partner: `POST http://localhost:5099/admin/send-webhook {"taxNumber":"<number>"}`; then **Inbound messages** | The message is `Processed`; the customer shows `Revoked`. Stop Integration.Worker, send another, start it: the message waits as `Received`, then is processed. A message that ended `Failed` can be **Replayed** (`Integration.Messages.Replay`) and is then processed |
+| 7 | Administration → **Background jobs** → Integration | `integration.calls.purge`, `integration.history.purge`, `integration.messaging.purge` and the job-history purge are listed; run one by hand: it succeeds and shows progress |
+
+Write down anything that does not match, and fix it before the release.
+
 ---
 
 ## 4. Production
@@ -487,6 +522,9 @@ metrics with alerts and a dashboard, idempotent creates. Still to do before go-l
 | Load and failover tests | Capacity and the behaviour when a node, broker or Redis fails are unknown |
 | The production infrastructure of §4.1 | Single copies of Oracle, Kafka, Redis or the ingress stop the whole system |
 | Pushing images from CI to a registry, a deploy pipeline | Deploys are manual today |
+| **Integration screens in a browser: [§3.9](#39-integration-screens-in-a-browser-once-before-the-first-production-release)** | The Integrations module and the Sales flows that use it were tested through the APIs and live tests only; no one walked through the screens |
+| **An outbox stops at one message Kafka refuses** (all services, `BB.Messaging`) | The publisher sends the oldest unsent row first and stops at the first one that fails, to keep the order per key. A message Kafka refuses every time (a deleted or never-created topic, a missing ACL, a message over the size limit) therefore blocks every later event of that service, with nothing lost but nothing sent. The `OutboxStuck` alert fires after 5 min. **Fix in code before go-live:** after N attempts, move the message to a dead-letter table or topic and go on. **Until then, by hand:** find the row with `SELECT ID, TOPIC, ATTEMPTS, LAST_ERROR FROM <SCHEMA>.OUTBOX_MESSAGES WHERE PROCESSED_AT_UTC IS NULL ORDER BY ID FETCH FIRST 5 ROWS ONLY`. Fix the cause (create the topic, grant the ACL) and the outbox continues by itself. Only if the message must be dropped, save a copy of the row, set its `PROCESSED_AT_UTC`, and agree that with the owning team, because that event is then lost |
+| **Code and security review of the Integration service** ([PR #11](https://github.com/5alil/Company/pull/11)) | It was checked by tests and CI only. Integration.Gateway is the only host open to partners: look closely at the API key + HMAC check, the replay window, the event-id idempotency, the secret encryption (AES-256-GCM, keys from a Kubernetes Secret) and what the call log masks |
 | **gRPC load spreading on Kubernetes: [§4.5](#45-grpc-load-spreading-on-a-real-kubernetes-cluster-required-before-the-first-production-release)** | Internal sync calls (Sales ↔ Integration) were proven to spread over every pod on Docker Compose only; the Helm chart's headless Services, DNS and drain were never checked on a cluster |
 
 Decisions still open: Valkey or Redis in production, the Data Protection key ring store, guaranteed (inbox)
@@ -708,3 +746,6 @@ on staging, the integration service is **not** ready for production.
 - [ ] Certificate rotation procedure, backups
 - [ ] Every item of 4.4 done
 - [ ] gRPC load spreading checked on staging (4.5, steps 1–4) and steps 1 and 4 on production after the first deploy
+- [ ] Integration screens walked through in a browser (3.9)
+- [ ] Outbox dead-letter done in `BB.Messaging`, or the manual procedure of 4.4 known by operations
+- [ ] Code and security review of the Integration service done
