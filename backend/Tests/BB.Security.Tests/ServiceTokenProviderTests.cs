@@ -3,6 +3,7 @@ using System.Text;
 using BB.Security.ServiceTokens;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace BB.Security.Tests;
@@ -16,6 +17,7 @@ public sealed class ServiceTokenProviderTests
 {
     private readonly ManualTime _time = new(new DateTimeOffset(2026, 12, 11, 8, 0, 0, TimeSpan.Zero));
     private readonly FakeIdentity _identity = new();
+    private readonly FailureLog _failures = new();
 
     [Fact]
     public async Task A_token_is_requested_once_and_then_served_from_the_cache()
@@ -124,6 +126,9 @@ public sealed class ServiceTokenProviderTests
         _time.Advance(TimeSpan.FromMinutes(4.2));
         Assert.Equal("token-1", await provider.GetTokenAsync("sales", "sales.internal"));
         await _identity.WaitForRequestsAsync(2);
+        // The renewal runs in the background: wait until its failure is recorded (the retry time is set before the
+        // warning is logged). Moving the clock before that would set the retry time 5 s after the moved clock.
+        await _failures.WaitAsync(1);
         // Within RetryAfterFailure: no new request.
         Assert.Equal("token-1", await provider.GetTokenAsync("sales", "sales.internal"));
         Assert.Equal(2, _identity.Requests);
@@ -172,7 +177,7 @@ public sealed class ServiceTokenProviderTests
     {
         var services = new ServiceCollection();
         services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(settings).Build());
-        services.AddLogging();
+        services.AddLogging(logging => logging.AddProvider(_failures));
         services.AddSingleton<TimeProvider>(_time);
         services.AddServiceTokenProvider();
         services.AddHttpClient("BB.Security.ServiceTokens").ConfigurePrimaryHttpMessageHandler(() => _identity);
@@ -229,6 +234,41 @@ public sealed class ServiceTokenProviderTests
                 ? $$"""{"access_token":"token-{{n}}","token_type":"Bearer","expires_in":300}"""
                 : """{"error":"invalid_scope","error_description":"The scope is not allowed."}""";
             return new HttpResponseMessage(Status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+        }
+    }
+
+    /// <summary>Counts the provider's "Service token request failed" warnings.</summary>
+    private sealed class FailureLog : ILoggerProvider, ILogger
+    {
+        private int _count;
+
+        public async Task WaitAsync(int count)
+        {
+            for (var i = 0; i < 500 && Volatile.Read(ref _count) < count; i++)
+            {
+                await Task.Delay(10);
+            }
+
+            Assert.True(Volatile.Read(ref _count) >= count, $"{_count} token request failures logged, expected {count}");
+        }
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (formatter(state, exception).StartsWith("Service token request failed", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref _count);
+            }
+        }
+
+        public void Dispose()
+        {
         }
     }
 

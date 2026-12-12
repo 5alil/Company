@@ -30,7 +30,13 @@ jobs:
           global-json-file: backend/global.json
       - run: dotnet restore Company.sln
       - run: dotnet build Company.sln --no-restore -c Release
-      - run: dotnet test Company.sln --no-build -c Release --logger "trx" --results-directory TestResults
+      # Tests in the category Timing (real servers, deadlines and load in wall-clock time, e.g. BB.Grpc's client against
+      # three stopping and starting pods) run in the next step, alone: next to every other test assembly on this runner
+      # they fail for lack of CPU, not because of the code.
+      - run: dotnet test Company.sln --no-build -c Release --filter "Category!=Timing" --logger "trx" --results-directory TestResults
+      - name: Timing tests (alone)
+        if: ${{ !cancelled() }}
+        run: dotnet test Tests/BB.Grpc.Tests/BB.Grpc.Tests.csproj --no-build -c Release --filter "Category=Timing" --logger "trx;LogFileName=timing.trx" --results-directory TestResults
       - uses: actions/upload-artifact@v4
         if: always()
         with:
