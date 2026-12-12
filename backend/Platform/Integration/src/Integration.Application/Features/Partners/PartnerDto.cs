@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using Integration.Domain.Partners;
 
 namespace Integration.Application.Features.Partners;
@@ -26,6 +27,10 @@ public sealed record PartnerDto(
             partner.RateLimitPerMinute, partner.Version, partner.CreatedAtUtc, partner.ChangedAtUtc, partner.ChangedBy,
             [.. keys.OrderByDescending(k => k.CreatedAtUtc).Select(k => PartnerKeyDto.From(k, nowUtc))]);
     }
+
+    /// <summary>What the caller may do: <c>enable</c> / <c>disable</c>, <c>edit</c>, <c>createKey</c> (while fewer than two keys are active).</summary>
+    [Required]
+    public IReadOnlyList<string> Actions { get; init; } = [];
 }
 
 /// <summary>A key without its secret.</summary>
@@ -33,6 +38,10 @@ public sealed record PartnerKeyDto(string KeyId, DateTime CreatedAtUtc, DateTime
 {
     public static PartnerKeyDto From(PartnerKey key, DateTime nowUtc) =>
         new(key.KeyId, key.CreatedAtUtc, key.ExpiresAtUtc, key.RevokedAtUtc, key.IsActive(nowUtc));
+
+    /// <summary>What the caller may do: <c>revoke</c> (a key not revoked yet, with Integration.Secrets.Manage).</summary>
+    [Required]
+    public IReadOnlyList<string> Actions { get; init; } = [];
 }
 
 /// <summary>

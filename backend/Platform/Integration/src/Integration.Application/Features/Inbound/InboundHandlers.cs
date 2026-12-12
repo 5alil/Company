@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using BB.Application.Paging;
 using BB.Domain;
 using Integration.Application.Abstractions;
@@ -21,7 +22,12 @@ public sealed record InboundMessageDto(
     string? TraceId,
     DateTime ReceivedAtUtc,
     DateTime UpdatedAtUtc,
-    DateTime? ProcessedAtUtc);
+    DateTime? ProcessedAtUtc)
+{
+    /// <summary>What the caller may do with it: <c>replay</c>, <c>viewPayloads</c> (from their permissions and the state).</summary>
+    [Required]
+    public IReadOnlyList<string> Actions { get; init; } = [];
+}
 
 /// <summary>One message with its body (masked: tax numbers, national ids and the connector's sensitive fields) when the caller may see payloads.</summary>
 public sealed record InboundMessageDetailsDto(InboundMessageDto Message, bool PayloadsVisible, string? Body);

@@ -1,7 +1,9 @@
 using System.ComponentModel;
+using System.Security.Claims;
 using Integration.Api.Http;
 using Integration.Api.Permissions;
 using Integration.Api.Requests;
+using Integration.Application.Features.Access;
 using Integration.Application.Features.Partners;
 using Integration.Domain.Partners;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -87,11 +89,17 @@ public static class PartnerEndpoints
         return app;
     }
 
-    private static async Task<Ok<IReadOnlyList<PartnerDto>>> ListPartners(ListPartnersQueryHandler handler, CancellationToken cancellationToken) =>
-        TypedResults.Ok(await handler.Handle(cancellationToken));
+    private static async Task<Ok<IReadOnlyList<PartnerDto>>> ListPartners(
+        ClaimsPrincipal user, IPermissionChecker permissions, ListPartnersQueryHandler handler, CancellationToken cancellationToken)
+    {
+        var access = IntegrationPermissions.IntegrationAccessOf(permissions, user);
+        IReadOnlyList<PartnerDto> partners = [.. (await handler.Handle(cancellationToken)).Select(p => IntegrationActions.For(p, access))];
+        return TypedResults.Ok(partners);
+    }
 
     private static async Task<Results<Ok<PartnerDto>, ProblemHttpResult>> GetPartner(
-        [Description("Partner id.")] string id, HttpContext http, GetPartnerQueryHandler handler, CancellationToken cancellationToken)
+        [Description("Partner id.")] string id, HttpContext http, IPermissionChecker permissions, GetPartnerQueryHandler handler,
+        CancellationToken cancellationToken)
     {
         var result = await handler.Handle(id, cancellationToken);
         if (result.IsFailure)
@@ -100,12 +108,12 @@ public static class PartnerEndpoints
         }
 
         http.Response.SetETag(result.Value.Version);
-        return TypedResults.Ok(result.Value);
+        return TypedResults.Ok(IntegrationActions.For(result.Value, IntegrationPermissions.IntegrationAccessOf(permissions, http.User)));
     }
 
     private static async Task<Results<Ok<PartnerDto>, Created<PartnerDto>, ProblemHttpResult>> PutPartner(
         [Description("Partner id: lower case letters, digits, hyphens and dots.")] string id, PutPartnerRequest request, HttpContext http,
-        PutPartnerCommandHandler handler, GetPartnerQueryHandler read, CancellationToken cancellationToken)
+        IPermissionChecker permissions, PutPartnerCommandHandler handler, GetPartnerQueryHandler read, CancellationToken cancellationToken)
     {
         var (version, problem) = Preconditions.ReadIfMatch(http.Request);
         if (problem is not null)
@@ -130,9 +138,10 @@ public static class PartnerEndpoints
         }
 
         http.Response.SetETag(current.Value.Version);
+        var partner = IntegrationActions.For(current.Value, IntegrationPermissions.IntegrationAccessOf(permissions, http.User));
         return result.Value
-            ? TypedResults.Created($"/integration/partners/{id}", current.Value)
-            : TypedResults.Ok(current.Value);
+            ? TypedResults.Created($"/integration/partners/{id}", partner)
+            : TypedResults.Ok(partner);
     }
 
     private static async Task<Results<NoContent, ProblemHttpResult>> SetEnabled(

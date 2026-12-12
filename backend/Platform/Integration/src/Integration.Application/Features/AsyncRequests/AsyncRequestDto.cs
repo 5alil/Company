@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using Integration.Application.Features.Calls;
 using Integration.Domain.AsyncRequests.Enums;
 
@@ -25,7 +26,12 @@ public sealed record AsyncRequestDto(
     string? RejectionCode,
     DateTime CreatedAtUtc,
     DateTime UpdatedAtUtc,
-    DateTime? CompletedAtUtc);
+    DateTime? CompletedAtUtc)
+{
+    /// <summary>What the caller may do with it: <c>replay</c>, <c>cancel</c>, <c>viewPayloads</c> (from their permissions and the state).</summary>
+    [Required]
+    public IReadOnlyList<string> Actions { get; init; } = [];
+}
 
 /// <summary>One async request with its attempts (the calls-log rows) and, for <c>Integration.Payloads.View</c>, its bodies.</summary>
 /// <param name="Payload">The request message (protobuf JSON, masked), when the caller may see bodies.</param>

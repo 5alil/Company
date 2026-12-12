@@ -3,6 +3,7 @@ using System.Security.Claims;
 using BB.Application.Paging;
 using Integration.Api.Http;
 using Integration.Api.Permissions;
+using Integration.Application.Features.Access;
 using Integration.Application.Features.AsyncRequests;
 using Integration.Application.Features.AsyncRequests.Commands;
 using Integration.Application.Features.AsyncRequests.Queries;
@@ -68,21 +69,31 @@ public static class AsyncRequestEndpoints
         [Description("The caller's correlation id (e.g. a customer id).")] string? correlationId,
         [Description("The previous page's nextCursor; omit for the first page.")] string? cursor,
         [Description("Rows per page, 1-200. Default 50.")] int? pageSize,
+        ClaimsPrincipal user,
+        IPermissionChecker permissions,
         ListAsyncRequestsQueryHandler handler,
         CancellationToken cancellationToken)
     {
         var result = await handler.Handle(
             new ListAsyncRequestsQuery(new AsyncRequestFilter(state, operation, caller, correlationId), cursor, pageSize ?? 50), cancellationToken);
-        return result.IsSuccess ? TypedResults.Ok(result.Value) : result.ToHttpProblem();
+        if (result.IsFailure)
+        {
+            return result.ToHttpProblem();
+        }
+
+        var access = IntegrationPermissions.IntegrationAccessOf(permissions, user);
+        return TypedResults.Ok(result.Value with { Items = [.. result.Value.Items.Select(r => IntegrationActions.For(r, access))] });
     }
 
     private static async Task<Results<Ok<AsyncRequestDetailsDto>, ProblemHttpResult>> GetAsyncRequest(
         [Description("Request id.")] Guid requestId, ClaimsPrincipal user, IPermissionChecker permissions, GetAsyncRequestQueryHandler handler,
         CancellationToken cancellationToken)
     {
-        var payloads = permissions.GetPermissions(user).Contains(IntegrationPermissions.ViewPayloads);
-        var result = await handler.Handle(requestId, payloads, cancellationToken);
-        return result.IsSuccess ? TypedResults.Ok(result.Value) : result.ToHttpProblem();
+        var access = IntegrationPermissions.IntegrationAccessOf(permissions, user);
+        var result = await handler.Handle(requestId, access.CanViewPayloads, cancellationToken);
+        return result.IsSuccess
+            ? TypedResults.Ok(result.Value with { Request = IntegrationActions.For(result.Value.Request, access) })
+            : result.ToHttpProblem();
     }
 
     private static async Task<Results<Ok<AsyncRequestStateDto>, ProblemHttpResult>> ReplayAsyncRequest(

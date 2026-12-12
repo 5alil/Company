@@ -507,6 +507,7 @@ public sealed class AsyncWorkerLiveTests(LiveStack stack)
             await _listener;
             await ModeAsync("normal");
             await PolicyAsync(PolicyValuesDefault);
+            await LiveOutbox.SettleAsync(_stack.A.Services, [RequestsTopic, RequestsTopic + ".dlq"]);
             using var admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = Bootstrap }).Build();
             try
             {

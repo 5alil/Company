@@ -1,7 +1,9 @@
 using System.ComponentModel;
+using System.Security.Claims;
 using Integration.Api.Http;
 using Integration.Api.Permissions;
 using Integration.Api.Requests;
+using Integration.Application.Features.Access;
 using Integration.Application.Features.Bindings;
 using Integration.Application.Features.Bindings.Commands.SetBinding;
 using Integration.Application.Features.Bindings.Queries.ListBindings;
@@ -17,7 +19,12 @@ public static class BindingEndpoints
     {
         var group = app.MapGroup("/integration/bindings").WithTags("Bindings");
 
-        group.MapGet("/", async (ListBindingsQueryHandler handler, CancellationToken ct) => TypedResults.Ok(await handler.Handle(ct)))
+        group.MapGet("/", async (ClaimsPrincipal user, IPermissionChecker permissions, ListBindingsQueryHandler handler, CancellationToken ct) =>
+            {
+                var access = IntegrationPermissions.IntegrationAccessOf(permissions, user);
+                IReadOnlyList<BindingDto> bindings = [.. (await handler.Handle(ct)).Select(b => IntegrationActions.For(b, access))];
+                return TypedResults.Ok(bindings);
+            })
             .WithName("ListBindings")
             .WithSummary("List the capabilities and their bindings")
             .WithDescription("Every capability of the contract, with its operations and the connection bound to it (connectionId null: not bound).")
@@ -39,7 +46,7 @@ public static class BindingEndpoints
 
     private static async Task<Results<Ok<BindingDto>, ProblemHttpResult>> SetBinding(
         [Description("Capability id, e.g. party-verification.")] string capabilityId, SetBindingRequest request, HttpContext http,
-        SetBindingCommandHandler handler, ListBindingsQueryHandler read, CancellationToken cancellationToken)
+        IPermissionChecker permissions, SetBindingCommandHandler handler, ListBindingsQueryHandler read, CancellationToken cancellationToken)
     {
         var (version, problem) = Preconditions.ReadIfMatch(http.Request);
         if (problem is not null)
@@ -64,6 +71,6 @@ public static class BindingEndpoints
             http.Response.SetETag(current);
         }
 
-        return TypedResults.Ok(binding.Value);
+        return TypedResults.Ok(IntegrationActions.For(binding.Value, IntegrationPermissions.IntegrationAccessOf(permissions, http.User)));
     }
 }

@@ -170,6 +170,8 @@ public static class GatewayExtensions
             .Validate(o => o.MaxQueryLength is >= 256 and <= 8192, $"{GatewayOptions.SectionName}:MaxQueryLength must be 256-8192.")
             .ValidateOnStart();
         services.AddScoped<Queries.InboundQueryRunner>();
+        // The first partner query should not wait ~4 s for the service token (I6): get it right after start.
+        services.AddHostedService<Queries.ServiceTokenWarmUp>();
         services.AddPlatformGrpcClient<Sales.Contracts.Internal.V1.SalesInternal.SalesInternalClient>(
             Queries.SalesCustomerDirectory.Target, Queries.SalesCustomerDirectory.Audience, Queries.SalesCustomerDirectory.Scope);
         services.AddScoped<global::Integration.Connectors.Abstractions.Internal.ICustomerDirectory, Queries.SalesCustomerDirectory>();

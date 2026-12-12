@@ -180,6 +180,10 @@ cd ../frontend && npm install
 - `admin` has the Platform Administrator role plus, in Development, "Sales and Inventory (local demo)".
 - First time only (or after `docker compose -f docker-compose.kafka.yml down`): copy the warehouses to Sales with
   `POST http://localhost:5016/api/inventory/warehouses/republish` (Swagger: http://localhost:5016/swagger → Inventory).
+- Integrations (management API, phase I7): through the gateway at `http://localhost:5016/api/integration/...` (e.g.
+  `GET /api/integration/overview`), Swagger: http://localhost:5016/swagger → Integration. Needs Integration.Api (:5081);
+  the user needs a role with the `Integration.*` permissions (Platform Administrator has none of them; create one in
+  Administration → Roles and assign it).
 
 ### 2.5 Check that it works
 

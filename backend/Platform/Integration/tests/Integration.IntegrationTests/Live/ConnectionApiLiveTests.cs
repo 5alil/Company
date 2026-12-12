@@ -63,6 +63,7 @@ public sealed class LiveStack : IAsyncLifetime
         if (A is not null)
         {
             await RestoreSettingsAsync();
+            await LiveOutbox.SettleAsync(A.Services, [string.Format(System.Globalization.CultureInfo.InvariantCulture, IntegrationApiFactory.ResultsTopicFormat, "sales")]);
             await A.DisposeAsync();
             await B.DisposeAsync();
             await AsyncWorkerLiveTests.DeleteResultsTopicAsync();

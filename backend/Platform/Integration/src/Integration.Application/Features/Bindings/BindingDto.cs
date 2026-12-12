@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using Integration.Application.Features.Connectors;
 
 namespace Integration.Application.Features.Bindings;
@@ -14,4 +15,9 @@ public sealed record BindingDto(
     bool Enabled,
     long? Version,
     DateTime? ChangedAtUtc,
-    string? ChangedBy);
+    string? ChangedBy)
+{
+    /// <summary>What the caller may do: <c>edit</c> (bind to another connection, enable or disable) with Integration.Connections.Manage.</summary>
+    [Required]
+    public IReadOnlyList<string> Actions { get; init; } = [];
+}

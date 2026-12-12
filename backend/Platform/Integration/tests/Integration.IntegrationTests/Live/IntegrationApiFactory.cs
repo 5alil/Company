@@ -115,6 +115,14 @@ public sealed class IntegrationApiFactory(Func<HttpMessageHandler> partner) : We
             var identity = new ClaimsIdentity(
                 [new Claim(TokenClaimTypes.Subject, UserId.ToString()), new Claim(TokenClaimTypes.Name, "Integration test")],
                 Scheme.Name, TokenClaimTypes.Name, "role");
+            // A test may narrow the user's permissions (e.g. a View-only user): X-Test-Permissions: a,b,c.
+            if (Request.Headers.TryGetValue(PermissionsHeader, out var granted))
+            {
+                identity.AddClaims(granted.ToString().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Select(p => new Claim(PermissionClaim, p)));
+                identity.AddClaim(new Claim(PermissionClaim, "-"));
+            }
+
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name)));
         }
     }
@@ -143,14 +151,26 @@ public sealed class IntegrationApiFactory(Func<HttpMessageHandler> partner) : We
         }
     }
 
+    /// <summary>The header that narrows the test user's permissions (comma separated); without it the user has all of them.</summary>
+    public const string PermissionsHeader = "X-Test-Permissions";
+
+    private const string PermissionClaim = "test-permission";
+
+    /// <summary>Every Integration permission, unless the request named the user's permissions in <see cref="PermissionsHeader"/>.</summary>
     private sealed class EveryPermission : IPermissionChecker
     {
+        private static readonly string[] All =
+            ["Integration.Connections.View", "Integration.Connections.Manage", "Integration.Secrets.Manage", "Integration.Payloads.View", "Integration.Messages.Replay"];
+
         public bool IsReady => true;
 
-        public bool HasAny(ClaimsPrincipal user, IEnumerable<string> permissions) => user.Identity?.IsAuthenticated == true;
+        public bool HasAny(ClaimsPrincipal user, IEnumerable<string> permissions) =>
+            user.Identity?.IsAuthenticated == true && permissions.Any(GetPermissions(user).Contains);
 
-        public IReadOnlySet<string> GetPermissions(ClaimsPrincipal user) => new HashSet<string>(
-            ["Integration.Connections.View", "Integration.Connections.Manage", "Integration.Secrets.Manage", "Integration.Payloads.View", "Integration.Messages.Replay"],
-            StringComparer.Ordinal);
+        public IReadOnlySet<string> GetPermissions(ClaimsPrincipal user)
+        {
+            var named = user.FindAll(PermissionClaim).Select(c => c.Value).ToList();
+            return new HashSet<string>(named.Count == 0 ? All : named, StringComparer.Ordinal);
+        }
     }
 }

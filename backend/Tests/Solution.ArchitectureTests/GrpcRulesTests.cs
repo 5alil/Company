@@ -86,6 +86,42 @@ public partial class GrpcRulesTests
         }
     }
 
+    /// <summary>
+    /// Phase I7 (§12): no BFF route can carry a gRPC call. A gRPC path's first segment is <c>package.Service</c>, so every
+    /// route must start with a literal segment without a dot (no root catch-all), and the integration routes go to the
+    /// HTTP port of <c>integration-api</c> (8080, local 5081), never its gRPC port.
+    /// </summary>
+    [Fact]
+    public void Web_Bff_routes_match_no_gRPC_path_and_integration_goes_to_its_HTTP_port()
+    {
+        var folder = Path.Combine(BackendRoot, "BFF", "Web.Bff");
+        using var main = JsonDocument.Parse(File.ReadAllText(Path.Combine(folder, "appsettings.json")), new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip });
+        var proxy = main.RootElement.GetProperty("ReverseProxy");
+        var paths = proxy.GetProperty("Routes").EnumerateObject()
+            .Select(route => (route.Name, Path: route.Value.GetProperty("Match").GetProperty("Path").GetString()!))
+            .ToList();
+
+        Assert.NotEmpty(paths);
+        Assert.All(paths, route =>
+        {
+            var first = route.Path.TrimStart('/').Split('/')[0];
+            Assert.False(first.Length == 0 || first.StartsWith('{') || first.Contains('.', StringComparison.Ordinal),
+                $"Route '{route.Name}' ({route.Path}) could match a gRPC path (/package.Service/Method).");
+        });
+        Assert.Contains(paths, r => r.Name == "integration" && r.Path == "/api/integration/{**catch-all}");
+        Assert.Contains(paths, r => r.Name == "integration-openapi");
+        Assert.Contains(paths, r => r.Name == "integration-swagger");
+
+        var grpcPorts = GrpcPorts();
+        var container = new Uri(proxy.GetProperty("Clusters").GetProperty("integration").GetProperty("Destinations").GetProperty("primary").GetProperty("Address").GetString()!);
+        Assert.Equal(("integration-api", 8080), (container.Host, container.Port));
+        using var development = JsonDocument.Parse(File.ReadAllText(Path.Combine(folder, "appsettings.Development.json")), new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip });
+        var local = new Uri(development.RootElement.GetProperty("ReverseProxy").GetProperty("Clusters").GetProperty("integration").GetProperty("Destinations").GetProperty("primary").GetProperty("Address").GetString()!);
+        Assert.Equal(5081, local.Port);
+        Assert.DoesNotContain(container.Port, grpcPorts);
+        Assert.DoesNotContain(local.Port, grpcPorts);
+    }
+
     [Fact]
     public void Web_Bff_deployments_set_no_address_of_a_gRPC_port()
     {

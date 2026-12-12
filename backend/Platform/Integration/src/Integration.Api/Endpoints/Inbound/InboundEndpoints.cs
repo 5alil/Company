@@ -3,6 +3,7 @@ using System.Security.Claims;
 using BB.Application.Paging;
 using Integration.Api.Http;
 using Integration.Api.Permissions;
+using Integration.Application.Features.Access;
 using Integration.Application.Features.Inbound;
 using Integration.Domain.InboundMessages.Enums;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -53,21 +54,31 @@ public static class InboundEndpoints
         [Description("The partner's event id (X-Partner-Event-Id).")] string? eventId,
         [Description("The previous page's nextCursor; omit for the first page.")] string? cursor,
         [Description("Rows per page, 1-200. Default 50.")] int? pageSize,
+        ClaimsPrincipal user,
+        IPermissionChecker permissions,
         ListInboundMessagesQueryHandler handler,
         CancellationToken cancellationToken)
     {
         var result = await handler.Handle(
             new ListInboundMessagesQuery(new InboundMessageFilter(partner, eventType, state, eventId), cursor, pageSize ?? 50), cancellationToken);
-        return result.IsSuccess ? TypedResults.Ok(result.Value) : result.ToHttpProblem();
+        if (result.IsFailure)
+        {
+            return result.ToHttpProblem();
+        }
+
+        var access = IntegrationPermissions.IntegrationAccessOf(permissions, user);
+        return TypedResults.Ok(result.Value with { Items = [.. result.Value.Items.Select(m => IntegrationActions.For(m, access))] });
     }
 
     private static async Task<Results<Ok<InboundMessageDetailsDto>, ProblemHttpResult>> GetInbound(
         [Description("Receipt id.")] Guid receiptId, ClaimsPrincipal user, IPermissionChecker permissions, GetInboundMessageQueryHandler handler,
         CancellationToken cancellationToken)
     {
-        var payloads = permissions.GetPermissions(user).Contains(IntegrationPermissions.ViewPayloads);
-        var result = await handler.Handle(receiptId, payloads, cancellationToken);
-        return result.IsSuccess ? TypedResults.Ok(result.Value) : result.ToHttpProblem();
+        var access = IntegrationPermissions.IntegrationAccessOf(permissions, user);
+        var result = await handler.Handle(receiptId, access.CanViewPayloads, cancellationToken);
+        return result.IsSuccess
+            ? TypedResults.Ok(result.Value with { Message = IntegrationActions.For(result.Value.Message, access) })
+            : result.ToHttpProblem();
     }
 
     private static async Task<Results<Ok<InboundMessageStateDto>, ProblemHttpResult>> ReplayInbound(

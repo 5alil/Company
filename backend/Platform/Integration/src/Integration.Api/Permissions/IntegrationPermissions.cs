@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Integration.Application.Features.Access;
 using Integration.Application.Features.Connections;
 using Platform.Authorization.Client.Enforcement;
 using Platform.Authorization.Client.Manifest;
@@ -48,6 +49,14 @@ public static class IntegrationPermissions
         .Add(Replay, "Replay integration messages", "إعادة تشغيل رسائل التكامل",
             "Replay or cancel async requests and replay inbound messages.",
             "إعادة تشغيل الطلبات غير المتزامنة أو إلغاؤها، وإعادة معالجة الرسائل الواردة.");
+
+    /// <summary>What <paramref name="user"/> may do anywhere in the management API, for the DTOs' <c>actions</c>.</summary>
+    public static IntegrationAccess IntegrationAccessOf(IPermissionChecker checker, ClaimsPrincipal user)
+    {
+        ArgumentNullException.ThrowIfNull(checker);
+        var granted = checker.GetPermissions(user);
+        return new IntegrationAccess(granted.Contains(Manage), granted.Contains(ManageSecrets), granted.Contains(Replay), granted.Contains(ViewPayloads));
+    }
 
     /// <summary>What <paramref name="user"/> may do on a connection, for the DTO's <c>actions</c>.</summary>
     public static ConnectionAccess AccessOf(IPermissionChecker checker, ClaimsPrincipal user)

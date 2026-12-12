@@ -1,4 +1,6 @@
 using Integration.Application.Features.AsyncRequests.Commands;
+using Integration.Application.Features.Callers;
+using Integration.Application.Features.Overview;
 using Integration.Application.Features.AsyncRequests.Queries;
 using Integration.Application.Abstractions;
 using Integration.Application.Features.Bindings.Commands.SetBinding;
@@ -46,6 +48,8 @@ public static class DependencyInjection
         services.AddScoped<ListCallsQueryHandler>();
         services.AddScoped<GetCallQueryHandler>();
         services.AddScoped<ListAsyncRequestsQueryHandler>();
+        services.AddScoped<GetOverviewQueryHandler>();
+        services.AddScoped<ListCallersQueryHandler>();
         services.AddScoped<GetAsyncRequestQueryHandler>();
         services.AddScoped<ReplayAsyncRequestCommandHandler>();
         services.AddScoped<CancelAsyncRequestCommandHandler>();

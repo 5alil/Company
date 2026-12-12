@@ -132,7 +132,7 @@ dotnet run --project Platform/Audit/src/Audit.Api            # migrations, then 
 
 ### Platform service: Integration (third parties)
 
-`Platform/Integration`, built as [docs/INTEGRATION-PLAN.md](../docs/INTEGRATION-PLAN.md) (phases I2-I5 so far: skeleton,
+`Platform/Integration`, built as [docs/INTEGRATION-PLAN.md](../docs/INTEGRATION-PLAN.md) (phases I2-I7 so far: skeleton,
 storage, connector SDK, management API, the outbound sync path with Sales' tax-number verification, the outbound
 async path with Sales' CRM upsert, and partner webhooks that revoke tax numbers in Sales). `Integration.Domain` (connections with settings and per-operation policies,
 encrypted secrets, capability bindings, partners, the calls log, async requests, inbound messages),
@@ -233,6 +233,23 @@ dotnet run --project Platform/Integration/src/Integration.Api --launch-profile h
 - Sales: `services.AddIntegrationInboundHandler<PartyVerificationRevoked, …>(…)` consumes
   `integration.inbound.party-verification.v1`; every customer with the revoked tax number becomes `Revoked` (audited,
   one realtime change each on `sales.customers`, the customer list refreshes by itself).
+- **Management API through Web.Bff (phase I7).** The React app calls `/api/integration/...`; Web.Bff (routes
+  `integration`, `integration-openapi`, `integration-swagger`, cluster `integration` = `http://integration-api:8080/`,
+  local `http://localhost:5081/`) strips only `/api`, so the service's routes stay `/integration/...`. Never the gRPC port
+  (an architecture test checks the route table). OpenAPI: one public document,
+  `http://localhost:5016/api/integration/openapi/v1.json` (server URL `…/api`; strict numbers, string enums, every answer
+  typed, an `operationId` per route), and "Integration" in the gateway's Swagger UI (http://localhost:5016/swagger).
+  `GET /integration/overview` (View): per connection enabled, `health` (`Healthy` / `Degraded` / `Failing` / `Unknown` /
+  `Disabled`, from the newest call or test and the circuit state found in the calls log), last test, calls and failures
+  (Unavailable / Timeout) in 24 h, async `WaitingRetry` / `Paused` / `Failed`, failed inbound messages of its connector's
+  partners, `badges` (`disabled`, `circuitOpen`, `notBound`), plus `totals` of the queues. `GET /integration/callers`
+  (View, read-only): `Integration:Callers` with each caller's capabilities, `unknownCapabilities` (typos) and its results
+  topic. Every DTO the UI acts on carries `actions` from the caller's permissions and the row's state: connections
+  (`enable`/`disable`, `editSettings`, `editPolicies`, `test`, `setSecrets`), overview cards (`enable`/`disable`, `test`),
+  bindings (`edit`), partners (`enable`/`disable`, `edit`, `createKey` while fewer than two keys are active), keys
+  (`revoke`), async requests (`replay` when Failed, `cancel` before the end, `viewPayloads`), inbound messages (`replay`
+  when Failed, `viewPayloads`). The Gateway gets its Sales service token right after start (`ServiceTokenWarmUp`), so
+  the first partner query does not wait for Identity.
 
 ### Enforcing permissions in a service (`Platform.Authorization.Client`)
 

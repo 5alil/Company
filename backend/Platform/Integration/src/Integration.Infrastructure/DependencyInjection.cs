@@ -5,6 +5,7 @@ using BB.Messaging;
 using BB.Messaging.Outbox;
 using Integration.Application.Abstractions;
 using Integration.Application.Features.AsyncRequests;
+using Integration.Application.Features.Overview;
 using Integration.Application.Features.AsyncRequests.Queries;
 using Integration.Application.Features.Bindings.Queries;
 using Integration.Application.Features.Calls.Queries;
@@ -88,6 +89,7 @@ public static class DependencyInjection
         services.AddScoped<ICallReadStore, CallReadStore>();
         services.AddScoped<IAsyncRequestRepository, AsyncRequestRepository>();
         services.AddScoped<IAsyncRequestReadStore, AsyncRequestReadStore>();
+        services.AddScoped<IOverviewReadStore, OverviewReadStore>();
         services.AddSingleton(configuration.GetSection(IntegrationAsyncOptions.SectionName).Get<IntegrationAsyncOptions>() ?? new IntegrationAsyncOptions());
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<IClock, SystemClock>();

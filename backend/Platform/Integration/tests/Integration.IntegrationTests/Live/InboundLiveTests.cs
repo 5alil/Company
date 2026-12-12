@@ -462,6 +462,7 @@ public sealed class InboundLiveTests(LiveStack stack)
                 await _partner.DisposeAsync();
             }
 
+            await LiveOutbox.SettleAsync(_stack.A.Services, [InboundTopic, InboundTopic + ".dlq", RequestsTopic, RequestsTopic + ".dlq"]);
             using var admin = new AdminClientBuilder(new AdminClientConfig { BootstrapServers = Bootstrap }).Build();
             try
             {
