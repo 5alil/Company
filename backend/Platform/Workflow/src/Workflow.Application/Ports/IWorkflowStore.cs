@@ -55,6 +55,8 @@ public interface IWorkflowStore
     Task<IReadOnlyList<string>> PublishedKeysAsync(CancellationToken cancellationToken);
 
     /// <summary>A case with its open tasks and jobs, ready for the engine.</summary>
+    Task<IReadOnlyList<string>> ClosedActorLedgersAsync(Guid rootId, CancellationToken cancellationToken);
+
     Task<CaseWork?> LoadCaseAsync(Guid caseId, CancellationToken cancellationToken);
 
     Task<Guid?> FindOpenCaseIdAsync(string openSlot, CancellationToken cancellationToken);

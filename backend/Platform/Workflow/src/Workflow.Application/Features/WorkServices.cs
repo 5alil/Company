@@ -154,7 +154,8 @@ public sealed class TaskService(IWorkflowStore store, CaseRunner runner, Definit
             || !(actor.Permissions.Contains(CaseService.ReadAllPermission)
                 || task.Assignee == actor.Id
                 || task.CompletedBy == actor.Id
-                || CaseEngine.MayRead(found.Context, found.Work, actor)))
+                || CaseEngine.MayRead(found.Context, found.Work, actor)
+                || await store.CompletedWorkInTreeAsync(found.Work.Case.RootCaseId, actor.Id, cancellationToken)))
         {
             return WorkflowErrors.Task.NotFound;
         }

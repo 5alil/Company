@@ -263,6 +263,11 @@ public sealed class CaseWork(
     internal IReadOnlyList<Guid> ReceivingCases { get; set; } = [];
     public (Guid? Current, IReadOnlyList<Guid> All) MessageRecipients => (Root.ReceivingCaseId, Root.ReceivingCases);
 
+    // Older writers recorded actors on the child case. Read just those ledgers after the child closes.
+    public IReadOnlyList<DataValue> ArchivedActorLedgers { get; private set; } = [];
+    public void IncludeArchivedActors(IReadOnlyList<string> ledgers) =>
+        ArchivedActorLedgers = [.. ledgers.Select(DataValue.Parse)];
+
     public CaseWork Root
     {
         get

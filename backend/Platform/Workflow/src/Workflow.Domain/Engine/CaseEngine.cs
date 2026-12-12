@@ -2027,7 +2027,10 @@ public static class CaseEngine
                 }
             }
 
-            return null;
+            // Multiple legacy ledgers contain no cross-case action sequence. Re-offer if they disagree.
+            var previous = _work.Root.ArchivedActorLedgers.Select(ledger => ledger.Find(key)?.AsList()?.LastOrDefault())
+                .OfType<DataText>().Select(value => value.Value).Distinct(StringComparer.Ordinal).Take(2).ToList();
+            return previous.Count == 1 && Guid.TryParse(previous[0], out var retained) ? retained : null;
         }
 
         /// <summary>One task of the step with its candidates, its due time and the timers of its escalation chain.</summary>
@@ -3000,7 +3003,8 @@ public static class CaseEngine
             || (rule.Permission is { } permission && actor.Permissions.Contains(permission));
 
         private bool ActedOn(string step, DataValue subject) =>
-            _work.Root.Tree().Any(member => DataValue.Parse(member.Case.StepActors).Find(step)?.AsList()?.Contains(subject) == true);
+            _work.Root.Tree().Any(member => DataValue.Parse(member.Case.StepActors).Find(step)?.AsList()?.Contains(subject) == true)
+            || _work.Root.ArchivedActorLedgers.Any(ledger => ledger.Find(step)?.AsList()?.Contains(subject) == true);
 
         public bool Permitted(Transition transition, Actor actor)
         {

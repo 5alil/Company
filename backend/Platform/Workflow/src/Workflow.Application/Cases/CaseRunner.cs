@@ -279,8 +279,14 @@ public sealed class CaseRunner(
         // The holders of the open tasks too: an escalation entry may ask for the manager of the holder.
         Guid?[] people = [work.Case.StartedBy, actor?.Id, .. work.Root.Tree().SelectMany(member => member.Tasks).Select(task => task.Assignee)];
         Guid[] others = [.. work.Root.Tree().Select(member => member.Case.DefinitionId).Distinct()];
-        return (work, await ContextAsync(definition, work.Case.Scope, client, [.. people.OfType<Guid>().Distinct()], others, cancellationToken,
-            work.Root.Tree().Select(member => DataValue.Parse(member.Case.Data))));
+        var context = await ContextAsync(definition, work.Case.Scope, client, [.. people.OfType<Guid>().Distinct()], others, cancellationToken,
+            work.Root.Tree().Select(member => DataValue.Parse(member.Case.Data)));
+        if (context.Definition.UsesActorLedger || context.Pinned.Values.Any(d => d.Compiled.UsesActorLedger)
+            || context.Callable.Values.Any(d => d.Compiled.UsesActorLedger))
+        {
+            work.Root.IncludeArchivedActors(await store.ClosedActorLedgersAsync(work.Case.RootCaseId, cancellationToken));
+        }
+        return (work, context);
     }
 
     public Task<Result<(CaseWork Work, EngineContext Context)>> RunAsync(

@@ -51,6 +51,8 @@ public sealed class CompiledDefinition
         Start = document.Steps.FirstOrDefault(step => step.Kind == StepKind.Start)
             ?? throw new ArgumentException("The document has no start step.", nameof(document));
         UsesStarter = ReadsStarter(document);
+        UsesActorLedger = document.Transitions.Any(t => t.Rights?.NotActorOf is { Count: > 0 })
+            || document.Steps.Any(s => s.Task?.Assignment == TaskAssignment.Retain);
         CallTargets = [.. document.Steps
             .Where(step => step.Call is not null)
             .Select(step => (step.Call!.Definition, step.Call.EffectiveVersion.Number))
@@ -139,6 +141,8 @@ public sealed class CompiledDefinition
 
     /// <summary>True when a rule of the document needs the person who started the case.</summary>
     public bool UsesStarter { get; }
+
+    public bool UsesActorLedger { get; }
 
     public Step? FindStep(string code) => _steps.GetValueOrDefault(code);
 

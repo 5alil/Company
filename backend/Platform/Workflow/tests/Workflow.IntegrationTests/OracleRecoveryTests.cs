@@ -32,6 +32,41 @@ public sealed class WorkflowOracleFactAttribute : FactAttribute
 public sealed class OracleRecoveryTests
 {
     [WorkflowOracleFact]
+    public async Task An_actor_recorded_on_a_closed_legacy_branch_cannot_approve_again()
+    {
+        var starter = Guid.NewGuid();
+        var manager = Guid.NewGuid();
+        var accountant = Guid.NewGuid();
+        var key = "buying.p" + Guid.NewGuid().ToString("N")[..12];
+        await using var app = Build(new ManualTime(DateTimeOffset.UtcNow));
+        await MigrateAsync(app);
+        Task<T> In<T>(Func<IServiceProvider, Task<T>> operation) => RequestAsync(app, operation);
+        foreach (var subject in new[] { manager, accountant })
+        {
+            var record = new PersonRecord("buying", subject, null, [("MANAGERS", "*"), ("FINANCE", "*")], []);
+            Assert.True((await In(sp => sp.GetRequiredService<DirectoryService>().UpsertAsync(record, default))).IsSuccess);
+        }
+        var imported = await In(sp => sp.GetRequiredService<DefinitionService>().ImportAsync(
+            SampleDocuments.Purchase.Replace("buying.purchase", key, StringComparison.Ordinal), null, starter, default));
+        Assert.True(imported.IsSuccess);
+        Assert.True((await In(sp => sp.GetRequiredService<DefinitionService>().PublishAsync(imported.Value.Definition.Id, starter, default))).IsSuccess);
+        var root = (await In(sp => sp.GetRequiredService<CaseService>().StartAsync(
+            new(key, "ROOT", null, null, """{"amount":1}""", starter, null), default))).Value.Case;
+        var branch = (await In(sp => sp.GetRequiredService<CaseService>().StartAsync(
+            new(key, "BRANCH", null, null, """{"amount":5000}""", starter, null), default))).Value.Case;
+        Assert.True((await In(sp => sp.GetRequiredService<TaskService>().CompleteAsync(
+            Assert.Single(branch.Tasks).Id, manager, new("APPROVE", null, null, null), default))).IsSuccess);
+        Assert.True((await In(sp => sp.GetRequiredService<CaseService>().CancelAsync(branch.Id, "finished branch", starter, null, default))).IsSuccess);
+        // Old writers stored STEP_ACTORS on the closed child. Recreate that persisted layout without touching its ledger.
+        await In(sp => sp.GetRequiredService<WorkflowDbContext>().Cases.Where(c => c.Id == branch.Id)
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.ParentCaseId, root.Id).SetProperty(c => c.RootCaseId, root.Id).SetProperty(c => c.Depth, 1)));
+        var taskId = Assert.Single(root.Tasks).Id;
+        var refused = await In(sp => sp.GetRequiredService<TaskService>().ClaimAsync(taskId, manager, default));
+        Assert.Equal(WorkflowErrors.Task.NotCandidate, Assert.Single(refused.Errors));
+        Assert.True((await In(sp => sp.GetRequiredService<TaskService>().ClaimAsync(taskId, accountant, default))).IsSuccess);
+    }
+
+    [WorkflowOracleFact]
     public async Task Queue_counts_follow_the_case_scope_and_the_workers_membership()
     {
         var person = Guid.NewGuid();
@@ -299,20 +334,27 @@ public sealed class OracleRecoveryTests
     }
 
     [WorkflowOracleFact]
-    public async Task Concurrent_imports_of_the_same_document_share_the_draft()
+    public async Task Concurrent_imports_share_the_draft_and_only_one_publisher_commits()
     {
         var key = "buying.i" + Guid.NewGuid().ToString("N")[..12];
         var owner = Guid.NewGuid();
         var gate = new SaveBarrier(db => db.ChangeTracker.Entries<Workflow.Domain.Definitions.Definition>().Any(entry => entry.State == EntityState.Added));
-        await using var app = Build(new ManualTime(DateTimeOffset.UtcNow), gate);
+        var publish = new SaveBarrier(db => db.ChangeTracker.Entries<Workflow.Domain.Definitions.Definition>().Any(entry => entry.State == EntityState.Modified));
+        await using var app = Build(new ManualTime(DateTimeOffset.UtcNow), gate, publish);
         await MigrateAsync(app);
         var document = SampleDocuments.Settlement.Replace("buying.settlement", key, StringComparison.Ordinal);
         var commands = Enumerable.Range(0, 2).Select(_ =>
             RequestAsync(app, sp => sp.GetRequiredService<DefinitionService>().ImportAsync(document, null, owner, default)));
         var imports = await Task.WhenAll(commands);
         Assert.All(imports, result => Assert.True(result.IsSuccess, string.Join(", ", result.Errors)));
-        Assert.Single(imports.Select(r => r.Value.Definition.Id).Distinct());
+        var id = Assert.Single(imports.Select(r => r.Value.Definition.Id).Distinct());
         Assert.Equal(1, await RequestAsync(app, sp => sp.GetRequiredService<WorkflowDbContext>().Definitions.CountAsync(d => d.Key == key)));
+        var publications = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => RequestAsync(app,
+            sp => sp.GetRequiredService<DefinitionService>().PublishAsync(id, owner, default))));
+        Assert.Single(publications, r => r.IsSuccess);
+        Assert.Equal(WorkflowErrors.Definition.PublishConflict, Assert.Single(Assert.Single(publications, r => r.IsFailure).Errors));
+        Assert.Equal(1, await RequestAsync(app, sp => sp.GetRequiredService<WorkflowDbContext>().Set<OutboxMessage>()
+            .CountAsync(row => row.MessageKey == key && row.EventType == "DefinitionPublished")));
     }
 
     private static WebApplication Build(ManualTime clock, params IInterceptor[] interceptors)

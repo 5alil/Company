@@ -31,7 +31,7 @@ Review round 1 (2026-12-11, an outside reviewer on the code of `68c494b`) found 
 | 16 | Parallel branches: join any, count, none | ⚠️ | Review round 1: F-001, F-006. |
 | 17 | Sub-cases (call another definition) | ⚠️ | Review round 1: F-002; also F-024. |
 | 18 | Events for child cases, in order | ⚠️ | Review round 1: F-015. |
-| 19 | Directory: people, groups, managers | ⚠️ | The service resolves scoped and legacy memberships and handles availability changes. The absence worker rechecks the locked holder and the current queue policy. Deployed identity checks remain open. |
+| 19 | Directory: people, groups, managers | ⚠️ | The service resolves scoped and legacy memberships and handles availability changes. The absence worker rechecks the locked holder and the current queue policy. Deployed identity checks remain open. The Oracle suite also covers separation of duty against an archived branch ledger written by an older version. |
 | 20 | Database migrations (7) | ⚠️ | Applied to Oracle 23 on the development cluster by the chart's migration job Review round 1: F-017: the change to `NCLOB` is not safe on a database with data; to be one initial migration before the first release. |
 | 21 | Dockerfile and Helm values | ✅ | Release `workflow-api`, two pods, on the development cluster |
 | 22 | Run on real Oracle, Kafka, identity server | ✅ | 2026-12-11, see the README of the service |

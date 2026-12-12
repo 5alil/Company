@@ -68,6 +68,10 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
         await db.Definitions.Where(definition => definition.Status == DefinitionStatus.Published)
             .Select(definition => definition.Key).Distinct().ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<string>> ClosedActorLedgersAsync(Guid rootId, CancellationToken cancellationToken) =>
+        await db.Cases.AsNoTracking().Where(c => c.RootCaseId == rootId && c.Id != rootId && c.ClosedAt != null && c.StepActors.Length > 2)
+            .Select(c => c.StepActors).ToListAsync(cancellationToken);
+
     public async Task<CaseWork?> LoadCaseAsync(Guid caseId, CancellationToken cancellationToken)
     {
         var target = await db.Cases.FirstOrDefaultAsync(candidate => candidate.Id == caseId, cancellationToken);
@@ -745,6 +749,11 @@ internal sealed class EfWorkflowStore(WorkflowDbContext db, IMessagePurge messag
         try
         {
             await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException error) when (error.Entries.Any(e => e.Entity is Definition)
+            && db.ChangeTracker.Entries<Definition>().Any(e => e.State == EntityState.Modified && e.Entity.Status == DefinitionStatus.Published))
+        {
+            throw new DefinitionConflictException(error);
         }
         catch (DbUpdateException error) when (error.GetBaseException() is Oracle.ManagedDataAccess.Client.OracleException { Number: 1 } duplicate
             && (duplicate.Message.Contains("UX_DEFINITIONS_KEY_VERSION", StringComparison.Ordinal)
